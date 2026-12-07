@@ -1,0 +1,142 @@
+//! Show schedules and air-date checks, independent of the schedule provider.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chrono::{Local, NaiveDate};
+
+use crate::models::Release;
+use crate::titles::{query_show, release_episodes, title_tokens};
+
+pub type Episode = (u32, u32);
+
+pub fn local_today() -> NaiveDate {
+    Local::now().date_naive()
+}
+
+#[derive(Debug)]
+pub struct EpisodeCoverage {
+    pub aired: BTreeSet<Episode>,
+    pub complete_seasons: BTreeMap<u32, BTreeSet<Episode>>,
+}
+
+/// An immutable schedule snapshot. Clones share the snapshot and its coverage cache.
+#[derive(Clone, Debug)]
+pub struct ShowSchedule(Arc<ScheduleData>);
+
+#[derive(Debug)]
+struct ScheduleData {
+    name: String,
+    tokens: Vec<String>,
+    airdates: BTreeMap<Episode, NaiveDate>,
+    status: Option<String>,
+    known_episodes: BTreeSet<Episode>,
+    coverage: Mutex<BTreeMap<NaiveDate, Arc<EpisodeCoverage>>>,
+}
+
+impl ShowSchedule {
+    pub fn new(
+        name: impl Into<String>,
+        airdates: BTreeMap<Episode, NaiveDate>,
+        status: Option<String>,
+        mut known_episodes: BTreeSet<Episode>,
+    ) -> Self {
+        let name = name.into();
+        let tokens = title_tokens(&name);
+        known_episodes.extend(airdates.keys().copied());
+        Self(Arc::new(ScheduleData {
+            name,
+            tokens,
+            airdates,
+            status,
+            known_episodes,
+            coverage: Mutex::default(),
+        }))
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    pub fn tokens(&self) -> &[String] {
+        &self.0.tokens
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        self.0.status.as_deref()
+    }
+
+    pub fn airdates(&self) -> &BTreeMap<Episode, NaiveDate> {
+        &self.0.airdates
+    }
+
+    pub fn known_episodes(&self) -> &BTreeSet<Episode> {
+        &self.0.known_episodes
+    }
+
+    pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Aired regular episodes and seasons whose every known episode has aired.
+    pub fn episode_coverage(&self, today: NaiveDate) -> Arc<EpisodeCoverage> {
+        let mut cache = self
+            .0
+            .coverage
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        cache
+            .entry(today)
+            .or_insert_with(|| {
+                let aired = self
+                    .airdates()
+                    .iter()
+                    .filter_map(|(&ep, &day)| (ep.0 > 0 && day <= today).then_some(ep))
+                    .collect::<BTreeSet<_>>();
+                let mut seasons = BTreeMap::<u32, BTreeSet<Episode>>::new();
+                for &ep in self.known_episodes().range((1, 0)..) {
+                    seasons.entry(ep.0).or_default().insert(ep);
+                }
+                seasons.retain(|_, episodes| episodes.is_subset(&aired));
+                Arc::new(EpisodeCoverage {
+                    aired,
+                    complete_seasons: seasons,
+                })
+            })
+            .clone()
+    }
+
+    /// A release is unaired only if every named episode is known and more than a day away.
+    pub fn unaired(&self, title: &str, today: NaiveDate) -> Option<NaiveDate> {
+        let (tokens, season, episodes) = release_episodes(title)?;
+        if tokens != self.tokens() {
+            return None;
+        }
+        let mut first = None;
+        for number in episodes {
+            let &day = self.airdates().get(&(season, number))?;
+            if day.signed_duration_since(today).num_days() <= 1 {
+                return None;
+            }
+            first = Some(first.map_or(day, |earliest: NaiveDate| earliest.min(day)));
+        }
+        first
+    }
+}
+
+/// An explicit TV marker is enough; a bare query needs exact matching episode evidence.
+pub fn lookup_show(query: &str, releases: &[Release]) -> Option<String> {
+    if let Some(show) = query_show(query) {
+        return Some(show);
+    }
+    let tokens = title_tokens(query);
+    if !tokens.is_empty()
+        && releases.iter().any(|release| {
+            release_episodes(&release.title).is_some_and(|(series, _, _)| series == tokens)
+        })
+    {
+        Some(query.split_whitespace().collect::<Vec<_>>().join(" "))
+    } else {
+        None
+    }
+}
