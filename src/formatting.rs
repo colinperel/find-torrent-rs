@@ -1,0 +1,213 @@
+//! Terminal-safe text, cell fitting, and shared display units.
+use crate::models::{Release, ReleaseProtocol};
+use chrono::{DateTime, Utc};
+use regex::Regex;
+use std::sync::LazyLock;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+static NONPRINTING: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{C}\p{Z}&&[^ ]]").expect("static Unicode categories"));
+pub(crate) fn printable(c: char) -> bool {
+    !NONPRINTING.is_match(c.encode_utf8(&mut [0; 4]))
+}
+pub fn terminal_text(s: &str) -> String {
+    NONPRINTING
+        .replace_all(s, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+pub fn terminal_lines(s: &str) -> Vec<String> {
+    static BREAK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\r\n|[\n\r\x0b\x0c\x1c-\x1e\x{85}\x{2028}\x{2029}]")
+            .expect("static line breaks")
+    });
+    let mut lines: Vec<_> = BREAK
+        .split(s)
+        .map(|line| {
+            let mut r = String::new();
+            let mut col = 0;
+            for c in line.chars() {
+                if c == '\t' {
+                    let n = 4 - col % 4;
+                    r.extend(std::iter::repeat_n(' ', n));
+                    col += n
+                } else {
+                    r.push(if printable(c) { c } else { ' ' });
+                    col += 1
+                }
+            }
+            r.trim_end().to_owned()
+        })
+        .collect();
+    if !s.is_empty()
+        && lines.last().is_some_and(String::is_empty)
+        && BREAK
+            .find_iter(s)
+            .last()
+            .is_some_and(|m| m.end() == s.len())
+    {
+        lines.pop();
+    }
+    lines
+}
+fn head(value: &str, budget: usize) -> String {
+    let mut used = 0;
+    value
+        .chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= budget
+        })
+        .collect()
+}
+pub fn ellipsize(value: &str, limit: usize) -> String {
+    if value.width() <= limit {
+        return value.to_owned();
+    }
+    if limit <= 1 {
+        return head(value, limit);
+    }
+    head(value, limit - 1) + "…"
+}
+pub fn ellipsize_middle(value: &str, limit: usize) -> String {
+    if limit <= 1 || value.width() <= limit {
+        return ellipsize(value, limit);
+    }
+    let tail_budget = (limit - 1) / 2;
+    let mut out = head(value, limit - 1 - tail_budget);
+    out.truncate(out.trim_end_matches('\u{200d}').len());
+    out.push('…');
+    let mut start = value.len();
+    let mut used = 0;
+    for (i, c) in value.char_indices().rev() {
+        let width = c.width().unwrap_or(0);
+        if width == 0 {
+            continue;
+        }
+        if used + width > tail_budget {
+            break;
+        }
+        used += width;
+        start = i;
+    }
+    out.push_str(&value[start..]);
+    out
+}
+fn rounded(n: u128, denominator: u128, places: u32) -> u128 {
+    let scaled = n * 10u128.pow(places);
+    let floor = scaled / denominator;
+    let rem = scaled % denominator;
+    floor + u128::from(rem * 2 > denominator || (rem * 2 == denominator && floor % 2 == 1))
+}
+fn fixed(n: u128, places: u32) -> String {
+    if places == 0 {
+        return n.to_string();
+    }
+    let scale = 10u128.pow(places);
+    format!(
+        "{}.{:0width$}",
+        n / scale,
+        n % scale,
+        width = places as usize
+    )
+}
+fn size(n: u128, compact: bool) -> String {
+    if n < if compact { 1000 } else { 1024 } {
+        return format!("{n}{}B", if compact { "" } else { " " });
+    }
+    for (i, unit) in ["K", "M", "G", "T", "P"].into_iter().enumerate() {
+        let denom = 1u128 << (10 * (i + 1));
+        if compact {
+            for places in (0..=2).rev() {
+                let v = rounded(n, denom, places);
+                if v < 1000 || (i == 4 && places == 0) {
+                    return format!("{}{unit}", fixed(v, places));
+                }
+            }
+        } else {
+            let v = rounded(n, denom, 2);
+            if v < 102400 || i == 4 {
+                return format!("{} {unit}iB", fixed(v, 2));
+            }
+        }
+    }
+    unreachable!("last unit is unbounded")
+}
+pub fn human_size(n: Option<u64>) -> String {
+    n.map_or_else(|| "?".into(), |n| size(n.into(), false))
+}
+pub fn compact_size(n: Option<u64>) -> String {
+    n.map_or_else(|| "?".into(), |n| size(n.into(), true))
+}
+pub fn human_age(published: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+    let Some(p) = published else {
+        return "?".into();
+    };
+    if p > now {
+        return "now".into();
+    }
+    let seconds = (now - p).num_seconds();
+    let (divisor, suffix) = match seconds {
+        0..=59 => return "<1m".into(),
+        60..=3599 => (60.0, "m"),
+        3600..=172799 => (3600.0, "h"),
+        172800..=5183999 => (86400.0, "d"),
+        n if (n as f64) < 24.0 * 30.44 * 86400.0 => (30.44 * 86400.0, "mo"),
+        _ => (365.25 * 86400.0, "y"),
+    };
+    format!("{}{suffix}", (seconds as f64 / divisor) as u64)
+}
+pub fn grouped(n: u64) -> String {
+    let s = n.to_string();
+    let mut output = String::new();
+    for (i, c) in s.char_indices() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            output.push(',')
+        }
+        output.push(c)
+    }
+    output
+}
+pub fn shared_target_note(omitted: usize, kept: usize) -> String {
+    format!(
+        "Result {omitted} shares a Prowlarr target with result {kept}; omitted from this batch."
+    )
+}
+pub fn shared_target_omissions(count: usize) -> String {
+    format!(
+        "{count} shared-target pick{} omitted",
+        if count == 1 { "" } else { "s" }
+    )
+}
+pub fn seeders_span(releases: &[&Release]) -> Option<String> {
+    let mut counts = releases
+        .iter()
+        .filter(|r| r.protocol == ReleaseProtocol::Torrent)
+        .filter_map(|r| r.seeders);
+    let first = counts.next()?;
+    let (lo, hi) = counts.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    Some(if lo == hi {
+        grouped(lo)
+    } else {
+        format!("{}–{}", grouped(lo), grouped(hi))
+    })
+}
+pub fn confirmation_summary(releases: &[&Release]) -> String {
+    let mut parts = vec![format!(
+        "{} release{}",
+        releases.len(),
+        if releases.len() == 1 { "" } else { "s" }
+    )];
+    if let Some(total) = releases
+        .iter()
+        .map(|r| r.size_bytes.map(u128::from))
+        .sum::<Option<u128>>()
+    {
+        parts.push(format!("{} total", size(total, false)))
+    }
+    if let Some(span) = seeders_span(releases) {
+        parts.push(format!("seeders {span}"))
+    }
+    parts.join(" · ")
+}

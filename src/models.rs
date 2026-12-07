@@ -1,0 +1,461 @@
+//! Validated domain records and shared option parsers.
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use data_encoding::{BASE32_NOPAD, HEXLOWER};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+use std::str::FromStr;
+use url::form_urlencoded;
+
+pub const DEFAULT_MIN_SEEDERS: u64 = 5;
+pub const DEFAULT_SEARCH_LIMIT: usize = 400;
+pub const DEFAULT_PROWLARR_URL: &str = "http://127.0.0.1:9696/";
+pub const DEFAULT_TVMAZE_URL: &str = "https://api.tvmaze.com/";
+pub const RESOLUTIONS: [&str; 4] = ["2160p", "1080p", "720p", "SD"];
+
+macro_rules! options {
+    ($name:ident { $($v:ident => $s:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+        pub enum $name { $($v),+ }
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$v),+];
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$v => $s),+ }
+            }
+        }
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) }
+        }
+        impl FromStr for $name {
+            type Err = String;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                Self::ALL.iter().copied().find(|v|v.as_str().eq_ignore_ascii_case(s.trim()))
+                    .ok_or_else(|| format!("must be one of: {}", [$($s),+].join(", ")))
+            }
+        }
+    };
+}
+options!(ReleaseProtocol { Torrent=>"torrent", Usenet=>"usenet", Unknown=>"unknown" });
+options!(ProtocolFilter { Torrent=>"torrent", Usenet=>"usenet", Any=>"any" });
+options!(SortOrder { Quality=>"quality", Seeders=>"seeders", Newest=>"newest", Oldest=>"oldest", Largest=>"largest", Smallest=>"smallest", Title=>"title", Indexer=>"indexer", Prowlarr=>"prowlarr" });
+
+impl ProtocolFilter {
+    pub fn matches(self, protocol: ReleaseProtocol) -> bool {
+        self == Self::Any || self.as_str() == protocol.as_str()
+    }
+}
+pub fn default_sort_order(protocol: ProtocolFilter, browse: bool) -> SortOrder {
+    match (protocol, browse) {
+        (ProtocolFilter::Torrent, false) => SortOrder::Quality,
+        (ProtocolFilter::Any | ProtocolFilter::Torrent, true) => SortOrder::Seeders,
+        _ => SortOrder::Newest,
+    }
+}
+pub fn parse_resolution(value: &str) -> Result<BTreeSet<String>, String> {
+    value
+        .split(',')
+        .map(|s| {
+            RESOLUTIONS
+                .iter()
+                .find(|r| r.eq_ignore_ascii_case(s.trim()))
+                .map(|s| s.to_string())
+                .ok_or_else(|| {
+                    "resolution must be a comma-separated set of 2160p,1080p,720p,SD".into()
+                })
+        })
+        .collect()
+}
+pub fn nonnegative_int(value: &str) -> Result<u64, String> {
+    let value = value.trim();
+    if value.starts_with('-') && value.parse::<i128>().is_ok_and(|n| n < 0) {
+        return Err("cannot be negative".into());
+    }
+    if value.starts_with('-') && value.parse::<i128>() == Ok(0) {
+        return Ok(0);
+    }
+    value.parse().map_err(|_| "must be an integer".into())
+}
+pub fn positive_int(value: &str) -> Result<usize, String> {
+    match nonnegative_int(value) {
+        Ok(0) => Err("must be 1 or greater".into()),
+        Ok(n) => n.try_into().map_err(|_| "integer out of range".into()),
+        Err(e) if e == "cannot be negative" => Err("must be 1 or greater".into()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn size_to_bytes(s: &str) -> Result<u64, String> {
+    let invalid = "must be a number with an optional unit, for example '10', '700M', or '4.5GB'";
+    let s = s.trim();
+    let end = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let (number, suffix) = s.split_at(end);
+    let (integer, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if integer.is_empty()
+        || !integer.bytes().all(|b| b.is_ascii_digit())
+        || number.ends_with('.')
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid.into());
+    }
+    let suffix = suffix
+        .trim_start_matches(|c: char| c.is_ascii_whitespace())
+        .to_ascii_lowercase();
+    let unit: u64 = match suffix.as_str() {
+        "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "" | "g" | "gb" | "gib" => 1 << 30,
+        "t" | "tb" | "tib" => 1 << 40,
+        s if s.bytes().all(|b| b.is_ascii_lowercase()) => {
+            return Err(format!(
+                "unknown size unit '{s}'; use one of: b, g, gb, gib, k, kb, kib, m, mb, mib, t, tb, tib"
+            ));
+        }
+        _ => return Err(invalid.into()),
+    };
+    // Multiply the decimal fraction from least to most significant digit.
+    // The carry is the integer portion; nonzero discarded digits require ceiling.
+    let (mut carry, mut remainder) = (0, false);
+    for digit in fraction.bytes().rev() {
+        let n = u64::from(digit - b'0') * unit + carry;
+        remainder |= !n.is_multiple_of(10);
+        carry = n / 10;
+    }
+    let whole = integer
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(unit))
+        .and_then(|n| n.checked_add(carry))
+        .ok_or("size out of range")?;
+    if whole == 0 {
+        return Err("must be a positive size of at least one byte".into());
+    }
+    whole
+        .checked_add(u64::from(remainder))
+        .ok_or_else(|| "size out of range".into())
+}
+
+pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, String> {
+    let parts: Vec<_> = s.split(',').map(str::trim).collect();
+    if parts.contains(&"") {
+        Err(format!("{label} contains an empty item"))
+    } else {
+        Ok(parts)
+    }
+}
+
+pub fn category_ids(s: &str) -> Result<Vec<u64>, String> {
+    let mut result = Vec::new();
+    for part in split_nonempty_csv(s, "category list")? {
+        let id=match part.to_ascii_lowercase().as_str(){
+            "console"|"games"=>1000,"movie"|"movies"=>2000,"audio"|"music"=>3000,
+            "apps"|"pc"|"software"=>4000,"tv"=>5000,"xxx"=>6000,"book"|"books"=>7000,"other"=>8000,
+            _=> nonnegative_int(part).map_err(|err| if err=="cannot be negative" {"category ids cannot be negative".to_owned()} else {format!("'{part}' is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx")})?,
+        };
+        if !result.contains(&id) {
+            result.push(id)
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigDefaults {
+    pub min_seeders: Option<u64>,
+    pub max_size_bytes: Option<u64>,
+    pub resolution: Option<BTreeSet<String>>,
+    pub protocol_filter: Option<ProtocolFilter>,
+    pub sort_order: Option<SortOrder>,
+    pub english_only: Option<bool>,
+    pub hide_suspect: Option<bool>,
+    pub hide_in_library: Option<bool>,
+    pub season_only: Option<bool>,
+    pub categories: Option<Vec<u64>>,
+}
+
+#[derive(Clone)]
+pub struct Settings {
+    pub base_url: url::Url,
+    pub api_key: String,
+    pub movies_dir: Option<std::path::PathBuf>,
+    pub movies_dir_explicit: bool,
+    pub tv_dir: Option<std::path::PathBuf>,
+    pub tv_dir_explicit: bool,
+    pub media_dir: Option<std::path::PathBuf>,
+    pub history: bool,
+    pub history_path: Option<std::path::PathBuf>,
+    pub tvmaze_url: Option<url::Url>,
+    pub defaults: ConfigDefaults,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Release {
+    pub title: String,
+    pub indexer: String,
+    pub protocol: ReleaseProtocol,
+    pub seeders: Option<u64>,
+    pub size_bytes: Option<u64>,
+    pub published: Option<DateTime<Utc>>,
+    pub info_hash: Option<String>,
+    pub guid: Option<String>,
+    pub indexer_id: Option<u64>,
+    pub leechers: Option<u64>,
+    pub files: Option<u64>,
+    pub category: Option<String>,
+    pub magnet_url: Option<String>,
+    pub download_url: Option<String>,
+    pub info_url: Option<String>,
+}
+
+// Opaque links and GUIDs may contain tracker credentials.
+impl fmt::Debug for Release {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Release")
+            .field("title", &self.title)
+            .field("indexer", &self.indexer)
+            .field("protocol", &self.protocol)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum ContentKey {
+    Hash(String),
+    Listing(ReleaseProtocol, u64, String, String, BTreeSet<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexerRef {
+    pub indexer_id: u64,
+    pub name: String,
+    pub enabled: bool,
+}
+#[derive(Debug)]
+pub struct ParsedRows<T> {
+    pub rows: Vec<T>,
+    pub skipped: usize,
+}
+
+fn wire_text(v: &Value) -> Option<&str> {
+    v.as_str()
+        .map(|s| s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)))
+        .filter(|s| !s.is_empty())
+}
+fn visible(v: &Value) -> Option<String> {
+    wire_text(v)
+        .filter(|s| {
+            s.chars()
+                .any(|c| crate::formatting::printable(c) && !c.is_whitespace())
+        })
+        .map(str::to_owned)
+}
+fn parse_datetime(v: &Value) -> Option<DateTime<Utc>> {
+    let s = wire_text(v)?;
+    let d = DateTime::parse_from_rfc3339(s)
+        .ok()
+        .map(|d| d.with_timezone(&Utc))
+        .or_else(|| {
+            [
+                "%Y-%m-%dT%H:%M:%S%.f",
+                "%Y-%m-%d %H:%M:%S%.f",
+                "%Y-%m-%dT%H:%M",
+                "%Y-%m-%d %H:%M",
+            ]
+            .iter()
+            .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
+            .or_else(|| {
+                NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                    .ok()?
+                    .and_hms_opt(0, 0, 0)
+            })
+            .map(|d| d.and_utc())
+        })?;
+    (2000..=9999).contains(&d.year()).then_some(d)
+}
+fn normalized_hash(s: &str) -> Option<String> {
+    if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(s.to_ascii_lowercase());
+    }
+    if s.len() != 32 {
+        return None;
+    }
+    BASE32_NOPAD
+        .decode(s.to_ascii_uppercase().as_bytes())
+        .ok()
+        .map(|v| HEXLOWER.encode(&v))
+}
+fn magnet_hashes(value: Option<&str>) -> Vec<String> {
+    let Some(s) = value else { return vec![] };
+    if !s
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:?"))
+        || s.contains(['\t', '\r', '\n'])
+    {
+        return vec![];
+    }
+    form_urlencoded::parse(s[8..].split('#').next().unwrap_or("").as_bytes())
+        .filter_map(|(k, v)| {
+            (k == "xt"
+                && v.get(..9)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("urn:btih:")))
+            .then(|| normalized_hash(&v[9..]))
+            .flatten()
+        })
+        .collect()
+}
+impl Release {
+    pub fn from_payload(v: &Value) -> Option<Self> {
+        let text = |k: &str| wire_text(&v[k]).map(str::to_owned);
+        let positive = |k: &str| v[k].as_u64().filter(|n| *n > 0);
+        let (guid, magnet_url, download_url, info_hash) = (
+            text("guid"),
+            text("magnetUrl"),
+            text("downloadUrl"),
+            text("infoHash"),
+        );
+        let protocol = match text("protocol").as_deref().and_then(|s| s.parse().ok()) {
+            Some(ReleaseProtocol::Torrent) => ReleaseProtocol::Torrent,
+            Some(ReleaseProtocol::Usenet) => ReleaseProtocol::Usenet,
+            _ if info_hash.is_some()
+                || guid.as_deref().is_some_and(|s| {
+                    s.get(..7)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+                })
+                || !magnet_hashes(magnet_url.as_deref()).is_empty()
+                || !magnet_hashes(download_url.as_deref()).is_empty() =>
+            {
+                ReleaseProtocol::Torrent
+            }
+            _ => ReleaseProtocol::Unknown,
+        };
+        Some(Self {
+            title: visible(&v["title"])?,
+            indexer: text("indexer").unwrap_or_else(|| "?".into()),
+            protocol,
+            seeders: v["seeders"].as_u64(),
+            size_bytes: positive("size"),
+            published: parse_datetime(&v["publishDate"]),
+            leechers: v["leechers"].as_u64(),
+            files: positive("files"),
+            category: v["categories"]
+                .as_array()
+                .and_then(|rows| rows.iter().find_map(|r| wire_text(&r["name"])))
+                .map(str::to_owned),
+            guid,
+            magnet_url,
+            download_url,
+            info_hash,
+            indexer_id: positive("indexerId"),
+            info_url: text("infoUrl"),
+        })
+    }
+    pub fn grab_target(&self) -> Option<(u64, &str)> {
+        Some((self.indexer_id?, self.guid.as_deref()?))
+    }
+    pub fn can_grab(&self) -> bool {
+        self.grab_target().is_some()
+    }
+    pub fn content_key(&self) -> Option<ContentKey> {
+        let mut hashes = BTreeSet::new();
+        if self.protocol == ReleaseProtocol::Torrent {
+            hashes.extend(self.info_hash.as_deref().and_then(normalized_hash));
+            for url in [&self.guid, &self.magnet_url, &self.download_url] {
+                hashes.extend(magnet_hashes(url.as_deref()))
+            }
+            if hashes.len() == 1 {
+                return hashes.pop_first().map(ContentKey::Hash);
+            }
+        }
+        let (id, guid) = self.grab_target()?;
+        Some(ContentKey::Listing(
+            self.protocol,
+            id,
+            guid.to_owned(),
+            self.title.clone(),
+            hashes,
+        ))
+    }
+    pub fn as_json(
+        &self,
+        position: usize,
+        library_match: Option<&str>,
+        suspect: Option<&str>,
+        languages: &[String],
+        kind: Option<&str>,
+    ) -> Value {
+        let published = self.published.map(|d| {
+            d.to_rfc3339_opts(
+                if d.timestamp_subsec_micros() == 0 {
+                    SecondsFormat::Secs
+                } else {
+                    SecondsFormat::Micros
+                },
+                false,
+            )
+        });
+        json!({"position":position,"title":self.title,"indexer":self.indexer,"protocol":self.protocol.as_str(),"seeders":self.seeders,"size":self.size_bytes,"publishDate":published,"infoHash":self.info_hash,"canGrab":self.can_grab(),"inLibrary":library_match.is_some(),"libraryMatch":library_match,"suspect":suspect,"languages":languages,"kind":kind})
+    }
+}
+
+pub fn invalid_rows_note(kind: &str, count: usize) -> String {
+    format!(
+        "skipped {count} invalid {kind} row{}",
+        if count == 1 { "" } else { "s" }
+    )
+}
+fn parse_rows<T>(
+    v: &Value,
+    endpoint: &str,
+    kind: &str,
+    to_row: impl Fn(&Value) -> Option<T>,
+) -> Result<ParsedRows<T>, String> {
+    let items = v
+        .as_array()
+        .ok_or_else(|| format!("unexpected {endpoint} response: expected a JSON list"))?;
+    let rows: Vec<_> = items.iter().filter_map(to_row).collect();
+    let skipped = items.len() - rows.len();
+    if skipped > 0 && rows.is_empty() {
+        return Err(format!(
+            "unexpected {endpoint} response: no valid {kind} rows; {} in this response",
+            invalid_rows_note(kind, skipped)
+        ));
+    }
+    Ok(ParsedRows { rows, skipped })
+}
+pub fn parse_search_payload(v: &Value) -> Result<ParsedRows<Release>, String> {
+    parse_rows(v, "search", "release", Release::from_payload)
+}
+pub fn parse_indexer_payload(v: &Value) -> Result<ParsedRows<IndexerRef>, String> {
+    parse_rows(v, "indexer", "indexer", |v| {
+        Some(IndexerRef {
+            indexer_id: v["id"].as_u64().filter(|n| *n > 0)?,
+            name: visible(&v["name"])?,
+            enabled: v["enable"].as_bool()?,
+        })
+    })
+}
+#[derive(Debug, Default)]
+pub struct GrabPlan {
+    pub send: Vec<usize>,
+    pub ungrabbable: Vec<usize>,
+    pub shared: Vec<(usize, usize)>,
+}
+/// IDs supplied by the caller are retained so confirmations can name the original picks.
+pub fn plan_grabs<'a>(picks: impl IntoIterator<Item = (usize, &'a Release)>) -> GrabPlan {
+    use std::collections::hash_map::Entry;
+    let mut first = HashMap::new();
+    let mut plan = GrabPlan::default();
+    for (id, r) in picks {
+        match r.grab_target().map(|target| first.entry(target)) {
+            None => plan.ungrabbable.push(id),
+            Some(Entry::Occupied(e)) => plan.shared.push((id, *e.get())),
+            Some(Entry::Vacant(e)) => {
+                e.insert(id);
+                plan.send.push(id)
+            }
+        }
+    }
+    plan
+}
