@@ -129,27 +129,37 @@ fn language_prefix(tokens: &[&str], season: u32, episode: bool) -> bool {
     true
 }
 
+/// Named audio, subtitles and unnamed tracks claimed by release metadata.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LanguageEvidence {
+    /// Canonical names explicitly tagged as audio.
     pub audio: BTreeSet<&'static str>,
+    /// Canonical names explicitly tagged as subtitles.
     pub subtitles: BTreeSet<&'static str>,
+    /// Other tracks are signaled without their languages being named.
     pub unnamed_audio: bool,
 }
 
 impl LanguageEvidence {
+    /// Whether an audio tag explicitly names English.
     pub fn english_audio(&self) -> bool {
         self.audio.contains("English")
     }
 
+    /// Whether there is named non-English audio and neither English nor
+    /// unnamed audio evidence. Subtitle evidence does not affect this test.
     pub fn foreign_audio(&self) -> bool {
         !self.audio.is_empty() && !(self.english_audio() || self.unnamed_audio)
     }
 }
 
+/// Returns only named audio languages, not subtitles or unnamed tracks.
 pub fn release_languages(title: &str) -> BTreeSet<&'static str> {
     language_evidence(title).audio
 }
 
+/// Reads language tags in the release metadata, excluding title text,
+/// unconfirmed episode-name tags, and uploader group names.
 pub fn language_evidence(title: &str) -> LanguageEvidence {
     parse_evidence(title).unwrap_or_default()
 }

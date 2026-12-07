@@ -1,4 +1,7 @@
 //! Release-title parsing for matching, filtering, ranking, and presentation.
+//!
+//! Parsers read at most [`TITLE_PARSE_CHARS`] Unicode scalar values unless
+//! documented otherwise. Release names are evidence, not proof of contents.
 
 mod encode_identity;
 mod episodes;
@@ -33,26 +36,35 @@ pub use tokens::{
 // word class also includes combining marks/joiners and drops some numbers.
 // Python whitespace includes four extra information separators. Its
 // case-insensitive `i` also includes dotted/dotless I, explicit in rules.
-fn whitespace_pattern(source: &str) -> String {
-    source.replace(r"\s", r"[\p{White_Space}\x1c-\x1f]")
+fn title_classes(source: &str) -> String {
+    // Rust's `(?i)` folds Unicode category classes too. Python's word
+    // membership does not: U+0345, for example, folds to a letter but is
+    // still a separator in the original title.
+    [r"[\pL\pN]", r"[\pL\pN_]", r"[^\pL\pN]", r"[^\pL\pN_]"]
+        .into_iter()
+        .fold(
+            source.replace(r"\s", r"[\p{White_Space}\x1c-\x1f]"),
+            |source, class| source.replace(class, &format!("(?-i:{class})")),
+        )
 }
 
 fn title_pattern(source: &str) -> String {
-    whitespace_pattern(source).replace(
+    title_classes(&source.replace(
         r"\b",
         r"(?:(?<![\pL\pN_])(?=[\pL\pN_])|(?<=[\pL\pN_])(?![\pL\pN_]))",
-    )
+    ))
 }
 
 // Compile static patterns once. Fancy regex has a bounded backtracking budget.
 macro_rules! pattern {
-    ($visibility:vis $name:ident: fancy_regex = $source:expr) => {
+    ($(#[$attribute:meta])* $visibility:vis $name:ident: fancy_regex = $source:expr) => {
+        $(#[$attribute])*
         $visibility static $name: std::sync::LazyLock<fancy_regex::Regex> =
             std::sync::LazyLock::new(|| fancy_regex::Regex::new(&super::title_pattern($source)).expect(stringify!($name)));
     };
     ($visibility:vis $name:ident: regex = $source:expr) => {
         $visibility static $name: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| regex::Regex::new(&super::whitespace_pattern($source)).expect(stringify!($name)));
+            std::sync::LazyLock::new(|| regex::Regex::new(&super::title_classes($source)).expect(stringify!($name)));
     };
 }
 use pattern;

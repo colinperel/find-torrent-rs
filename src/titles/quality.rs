@@ -91,8 +91,12 @@ macro_rules! dolby_vision {
     };
 }
 
+/// A matching pattern and the canonical label it supplies.
 pub type QualityRule = (Regex, &'static str);
+/// One canonical label per recognized role; absent roles have no evidence.
 pub type QualityLabels = BTreeMap<&'static str, &'static str>;
+/// Role names in display order, parallel to [`QUALITY_GROUPS`]. Use this
+/// order rather than the map's key order when rendering [`QualityLabels`].
 pub const QUALITY_ROLES: [&str; 6] = ["resolution", "source", "dv", "hdr", "codec", "audio"];
 
 /// The first matching rule per group supplies the quality label. The spans
@@ -239,9 +243,13 @@ pub static QUALITY_GROUPS: LazyLock<[Vec<QualityRule>; 6]> = LazyLock::new(|| {
 /// Byte offsets into the original title (not Unicode scalar indices).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct QualityToken {
+    /// First byte of the recognized token, inclusive.
     pub start: usize,
+    /// Byte immediately after the recognized token, exclusive.
     pub end: usize,
+    /// Matching domain, one of [`QUALITY_ROLES`].
     pub role: &'static str,
+    /// Canonical quality name, not the token's original spelling.
     pub label: &'static str,
 }
 
@@ -255,6 +263,8 @@ fn token_span(found: &Captures<'_>) -> Option<(usize, usize)> {
         .map(|m| (m.start(), m.end()))
 }
 
+/// Returns every recognized quality span in byte order, including overlaps
+/// and lower-priority matches. Context read by a rule is not part of its token.
 pub fn quality_tokens(title: &str) -> Vec<QualityToken> {
     let normalized = parsed_title(title).replace('_', " ");
     let mut tokens = Vec::new();
@@ -279,8 +289,9 @@ pub fn quality_tokens(title: &str) -> Vec<QualityToken> {
 pattern!(RELEASE_WORD_PATTERN: regex = r"[(\[{]*(?:[^\s._\-\u2026()\[\]{}]+[)\]}]*|[)\]}]+)|[(\[{]+");
 pattern!(NUMBER_RUN: fancy_regex = r"(?<![\pL\pN_])\d{1,2}(?:[ .]\d{1,2}(?=(?:ch)?(?![\pL\pN_])))+(?:ch(?![\pL\pN_]))?");
 
-/// Logical token spans, in byte offsets. Keep separated pieces of an audio
-/// layout, quality tag, or short run of numbers together when cutting titles.
+/// Logical token spans as ordered `(start, end)` byte offsets into the raw
+/// title, with exclusive ends. Separators split words except within a shared
+/// quality tag or short number run, which remain intact.
 pub fn release_token_spans(title: &str) -> Vec<(usize, usize)> {
     let normalized = parsed_title(title).replace('_', " ");
     let mut whole: Vec<_> = quality_tokens(title)
@@ -322,6 +333,7 @@ fn quality_label(probe: &str, rules: &[QualityRule]) -> Option<&'static str> {
         .map(|(_, label)| *label)
 }
 
+/// Returns only the first matching label in precedence order for each role.
 pub fn quality_labels(title: &str) -> QualityLabels {
     let normalized = parsed_title(title).replace('_', " ");
     QUALITY_ROLES
@@ -331,8 +343,10 @@ pub fn quality_labels(title: &str) -> QualityLabels {
         .collect()
 }
 
+/// Resolution ranking by canonical label, higher is better (unknown: 0).
 pub static RESOLUTION_RANK: LazyLock<BTreeMap<&str, u8>> =
     LazyLock::new(|| BTreeMap::from([("2160p", 4), ("1080p", 3), ("720p", 2), ("SD", 1)]));
+/// Source ranking by canonical label (unknown: 0); CAM/TS is handled separately.
 pub static SOURCE_RANK: LazyLock<BTreeMap<&str, u8>> = LazyLock::new(|| {
     BTreeMap::from([
         ("REMUX", 7),
@@ -344,8 +358,10 @@ pub static SOURCE_RANK: LazyLock<BTreeMap<&str, u8>> = LazyLock::new(|| {
         ("DVD", 1),
     ])
 });
+/// Video codec ranking by canonical label (unknown or unranked: 1).
 pub static CODEC_RANK: LazyLock<BTreeMap<&str, u8>> =
     LazyLock::new(|| BTreeMap::from([("AV1", 3), ("HEVC", 3), ("H.264", 2), ("XviD", 0)]));
+/// Audio ranking by canonical label (unknown or unranked: 0).
 pub static AUDIO_RANK: LazyLock<BTreeMap<&str, u8>> = LazyLock::new(|| {
     BTreeMap::from([
         ("Atmos", 5),
@@ -357,6 +373,7 @@ pub static AUDIO_RANK: LazyLock<BTreeMap<&str, u8>> = LazyLock::new(|| {
     ])
 });
 
+/// Ranks DV plus HDR, HDR, DV, no tag, then DV profile 5 (lowest even with HDR).
 pub fn hdr_rank(labels: &QualityLabels) -> u8 {
     let dv = labels.get("dv").copied();
     let hdr = matches!(labels.get("hdr").copied(), Some("HDR" | "HDR10+"));
@@ -369,6 +386,8 @@ pub fn hdr_rank(labels: &QualityLabels) -> u8 {
     }
 }
 
+/// Flags a known byte size below 8 GiB for 2160p or 2 GiB for 1080p.
+/// Missing sizes, other resolutions, and episode-shaped releases are exempt.
 pub fn implausible_movie_size(title: &str, size: Option<u64>) -> bool {
     let Some(size) = size else { return false };
     let normalized = parsed_title(title).replace('_', " ");
@@ -384,6 +403,8 @@ pattern!(UPSCALE_PATTERN: fancy_regex = concat!(
     r"(?i)(?:", screener_anchor!(), r"|\bS\d{1,2}E\d{1,3}).*\b(?:a[iİı][ ._-]?)?upscaled?\b"
 ));
 
+/// Detects an `Upscale`/`Upscaled` claim only after a year, resolution or
+/// episode marker, not in the name before it.
 pub fn upscaled(title: &str) -> bool {
     UPSCALE_PATTERN
         .is_match(&parsed_title(title).replace('_', " "))

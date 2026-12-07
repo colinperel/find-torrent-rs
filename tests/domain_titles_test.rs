@@ -1772,6 +1772,32 @@ fn unicode_regex_delimiters_agree_with_word_and_space_rules() {
 }
 
 #[test]
+fn regex_word_classes_do_not_fold_combining_marks_into_letters() {
+    // U+0345 is a combining mark even though it case-folds to an iota.
+    let season = "Show S02\u{345} 1080p";
+    assert_eq!(query_season(season), Some(2));
+    assert_eq!(kind_marker(season, false), "S02");
+    assert_eq!(release_kind("Show complete series\u{345}"), Kind::Pack);
+
+    let movie = "Movie 2019 1080p\u{345}";
+    assert_eq!(quality_labels(movie)["resolution"], "1080p");
+    assert_eq!(
+        encode_identity(movie),
+        Some(("movie".to_owned(), 2019, vec![]))
+    );
+    assert_eq!(
+        quality_labels("Movie 2019 1080p DD 5.1\u{345}")["audio"],
+        "DD"
+    );
+    assert_eq!(quality_labels("Movie 2019 1080p DV \u{345} P5")["dv"], "DV");
+    assert_eq!(
+        release_languages("Show S02\u{345} FRENCH 1080p"),
+        BTreeSet::from(["French"])
+    );
+    assert_eq!(encode_identity("Show S01E01 1080p Part1\u{345}"), None);
+}
+
+#[test]
 fn logical_release_tokens_keep_channels_and_numbers_whole() {
     for (title, expected) in [
         (

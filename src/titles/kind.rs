@@ -5,18 +5,26 @@ use super::seasons::{SEASON_BARE, SEASON_CHAIN, query_season, query_show, season
 use super::tokens::WORD_TOKEN;
 use super::{EPISODE_PATTERN, decimal, has_episode_marker, parsed_title, pattern, title_tokens};
 
+/// Title evidence about whether a release is a pack or a single episode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
+    /// A season marker or explicit complete series/season wording.
     Pack,
+    /// One episode marker identifying a single episode.
     Episode,
+    /// No clear evidence for either, including multi-episode runs.
     Unknown,
 }
 
+/// Which known kinds to keep; unknown releases always remain eligible.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KindFilter {
+    /// Keep all releases.
     #[default]
     All,
+    /// Exclude known single episodes.
     Packs,
+    /// Exclude known packs.
     Episodes,
 }
 
@@ -111,6 +119,8 @@ pub(super) fn has_loose_episode(title: &str) -> bool {
     false
 }
 
+/// Classifies a release without assuming that a multi-episode run is a pack.
+/// Pack classification alone does not claim complete season ownership.
 pub fn release_kind(title: &str) -> Kind {
     let probe = parsed_title(title);
     match EPISODE_PATTERN.captures(probe) {
@@ -146,6 +156,9 @@ fn expanded_seasons(marker: &str) -> BTreeSet<u32> {
     marked
 }
 
+/// Returns exact series tokens and explicitly covered seasons of a numbered
+/// pack, expanding inclusive ranges. Partial packs, added content, ambiguous
+/// bundles, and unnumbered complete-series packs return `None`.
 pub fn pack_seasons(title: &str) -> Option<(Vec<String>, BTreeSet<u32>)> {
     if release_kind(title) != Kind::Pack {
         return None;
@@ -186,6 +199,9 @@ pub fn pack_seasons(title: &str) -> Option<(Vec<String>, BTreeSet<u32>)> {
     (!marked.is_empty()).then(|| (title_tokens(&name), marked))
 }
 
+/// Returns a display marker, or an empty string if none can be read. With
+/// `full`, the final endpoint repeats its prefix (`S01–S03`, `S01E01–E03`);
+/// otherwise that prefix is omitted. Disjoint season lists use `+`.
 pub fn kind_marker(title: &str, full: bool) -> String {
     let probe = parsed_title(title);
     if let Ok(Some(found)) = EPISODE_PATTERN.captures(probe) {
@@ -238,6 +254,8 @@ pub fn kind_marker(title: &str, full: bool) -> String {
     .to_owned()
 }
 
+/// Borrows the whole episode, season or complete-pack token at the start of
+/// the title, preserving its spelling and recognized episode version suffix.
 pub fn leading_kind_token(title: &str) -> Option<&str> {
     let probe = parsed_title(title);
     let end = if let Some(episode) = EPISODE_PATTERN.find(probe).ok()?.filter(|m| m.start() == 0) {
@@ -266,6 +284,7 @@ pub fn leading_kind_token(title: &str) -> Option<&str> {
     Some(&probe[..end])
 }
 
+/// Rejects only a known kind excluded by the filter; unknowns pass.
 pub fn keeps_kind(title: &str, kind: KindFilter) -> bool {
     let expected = match kind {
         KindFilter::All => return true,
@@ -276,6 +295,8 @@ pub fn keeps_kind(title: &str, kind: KindFilter) -> bool {
     found == Kind::Unknown || found == expected
 }
 
+/// Defaults to packs for a query with one clear season and no episode clue;
+/// otherwise defaults to all releases.
 pub fn query_kind(query: &str) -> KindFilter {
     if query_season(query).is_some()
         && !has_episode_marker(query)

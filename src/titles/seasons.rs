@@ -25,8 +25,9 @@ pattern!(pub(super) SEASON_CHAIN: fancy_regex = concat!(
 ));
 pattern!(SEASON_AUDIO: fancy_regex = r"(?i)\A\.\d(?:ch(?![\pL\pN_])|[^\pL\pN_]|\z)");
 
-/// Explicit season numbers and inclusive ranges. Unlabelled releases
-/// provide no evidence about season coverage.
+/// Returns explicitly named seasons and inclusive `(low, high)` ranges.
+/// The set includes named endpoints but does not expand ranges. Unlabelled
+/// releases yield an empty set and list.
 pub fn season_markers(title: &str) -> (BTreeSet<u32>, Vec<(u32, u32)>) {
     // Underscores separate tokens in release names, even at a word boundary.
     let probe = parsed_title(title).replace('_', " ");
@@ -77,6 +78,8 @@ pub fn season_markers(title: &str) -> (BTreeSet<u32>, Vec<(u32, u32)>) {
     (marked, ranges)
 }
 
+/// Returns the query's sole explicit season, if it names exactly one season
+/// and no range. An episode marker can supply that season.
 pub fn query_season(query: &str) -> Option<u32> {
     let (marked, ranges) = season_markers(query);
     (marked.len() == 1 && ranges.is_empty())
@@ -84,6 +87,9 @@ pub fn query_season(query: &str) -> Option<u32> {
         .flatten()
 }
 
+/// Returns the name text before the first season or episode marker, with
+/// underscores read as spaces and outer space/dot/dash separators trimmed.
+/// Returns `None` without both a marker and a tokenizable name.
 pub fn query_show(query: &str) -> Option<String> {
     let probe = parsed_title(query).replace('_', " ");
     let start = [
@@ -98,6 +104,8 @@ pub fn query_show(query: &str) -> Option<String> {
     (!title_tokens(name).is_empty()).then(|| name.to_owned())
 }
 
+/// Keeps releases with no season evidence, an explicit match, or a range
+/// covering the requested season. Rejects only known nonmatches.
 pub fn keeps_season(title: &str, season: u32) -> bool {
     let (marked, ranges) = season_markers(title);
     marked.contains(&season)

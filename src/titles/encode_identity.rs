@@ -18,7 +18,8 @@ pattern!(EXTRA_CONTENT: fancy_regex = concat!(
 ));
 const MARKER_SEPARATORS: [char; 8] = [' ', '.', '_', '-', '(', ')', '[', ']'];
 
-/// Name, season (or film year), and exact episodes (empty for films).
+/// Casefolded, NFC name with normalized separators; season (or film year);
+/// and exact episodes (empty for films). Other name punctuation is preserved.
 pub type EncodeIdentity = (String, u32, Vec<u32>);
 
 fn name(value: &str) -> String {
@@ -39,8 +40,9 @@ fn plain_suffix(tail: &str) -> bool {
     seasons.is_empty() && ranges.is_empty() && !has_loose_episode(tail)
 }
 
-/// Only an exact episode/span or film with video metadata at the identity
-/// boundary is eligible. Uncertain identities stay on separate rows.
+/// Identifies alternate encodes only when an exact episode/span or film year
+/// meets video metadata at the identity boundary. Packs, sparse episode runs,
+/// extra-content clues and titles past the parse limit remain ungrouped.
 pub fn encode_identity(title: &str) -> Option<EncodeIdentity> {
     if parsed_title(title).len() != title.len() {
         return None;
