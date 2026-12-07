@@ -269,6 +269,53 @@ fn language_and_suspect_filters_apply_before_display_limit() {
 }
 
 #[test]
+fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
+    use find_torrent::airdates::ShowSchedule;
+    let today = NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
+    let single = row("MobLand S02E07 Ace of Spades 1080p AMZN WEB-DL");
+    let batch = [
+        single.clone(),
+        row("MobLand S02E07-E08 1080p WEB-DL"),
+        row("MobLand S02E08 1080p WEB-DL"),
+        row("MobLand S02E08 1080p rar"),
+    ];
+    for (day, hidden) in [(29, false), (30, false), (31, true)] {
+        let date = NaiveDate::from_ymd_opt(2026, 10, day).unwrap();
+        let future = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
+        let schedule = ShowSchedule::new(
+            "MobLand",
+            [((2, 7), date), ((2, 8), future)].into(),
+            None,
+            Default::default(),
+        );
+        let suspect = |r: &Release| suspicion(r, Some(&schedule), today);
+        let r = filter_results(
+            &batch,
+            &list(),
+            Overlays {
+                suspect: Some(&suspect),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            r.count(ExclusionReason::Suspect),
+            if hidden { 4 } else { 2 }
+        );
+        assert_eq!(r.kept, if hidden { vec![] } else { vec![0, 1] });
+        assert_eq!(
+            r.flags[2].as_ref().unwrap().describe(),
+            "unaired, airs 2026-11-06"
+        );
+        assert_eq!(r.flags[3], Some(Suspicion::Archive("rar")));
+        assert_eq!(
+            schedule.episode_coverage(today).aired.contains(&(2, 7)),
+            day == 29
+        );
+    }
+    assert_eq!(suspicion(&single, None, today), None);
+}
+
+#[test]
 fn quality_ranking_prioritizes_genuine_rips_with_plausible_movie_sizes() {
     let gib = 1u64 << 30;
     let rows = [
