@@ -214,10 +214,12 @@ pub enum ExclusionReason {
     Library,
 }
 
+pub type SuspectCheck<'a> = dyn Fn(&Release) -> Option<Suspicion> + 'a;
+
 /// Flags may be needed for display even when the row is not hidden.
 #[derive(Default)]
 pub struct Overlays<'a> {
-    pub suspect: Option<&'a dyn Fn(&Release) -> Option<Suspicion>>,
+    pub suspect: Option<&'a SuspectCheck<'a>>,
     pub in_library: Option<&'a dyn Fn(&Release) -> bool>,
     pub prefer_listing: Option<&'a dyn Fn(&Release) -> bool>,
 }
