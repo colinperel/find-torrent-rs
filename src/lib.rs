@@ -2,3 +2,4 @@
 
 pub mod formatting;
 pub mod models;
+pub mod titles;
