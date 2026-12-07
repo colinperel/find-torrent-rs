@@ -1,0 +1,411 @@
+//! Shared CLI/TUI exclusion pipeline. Indices refer to the original response,
+//! so local sorts and filters never change which listing is selected.
+use crate::airdates::ShowSchedule;
+use crate::models::{ProtocolFilter, Release, ReleaseProtocol, SortOrder};
+use crate::titles::{self, KindFilter};
+use chrono::{DateTime, NaiveDate};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Suspicion {
+    Archive(&'static str),
+    Unaired(NaiveDate),
+}
+impl Suspicion {
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Archive(_) => "archive",
+            Self::Unaired(_) => "unaired",
+        }
+    }
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Archive(t) => format!("archive token “{t}”"),
+            Self::Unaired(d) => format!("unaired, airs {d}"),
+        }
+    }
+}
+pub fn suspicion(
+    r: &Release,
+    schedule: Option<&ShowSchedule>,
+    today: NaiveDate,
+) -> Option<Suspicion> {
+    titles::archive_token(&r.title)
+        .map(Suspicion::Archive)
+        .or_else(|| schedule?.unaired(&r.title, today).map(Suspicion::Unaired))
+}
+
+fn quality_rank(r: &Release) -> [u8; 9] {
+    let labels = titles::quality_labels(&r.title);
+    let label = |key| labels.get(key).copied().unwrap_or("");
+    [
+        u8::from(label("source") != "CAM/TS"),
+        titles::RESOLUTION_RANK
+            .get(label("resolution"))
+            .copied()
+            .unwrap_or(0),
+        u8::from(!titles::implausible_movie_size(&r.title, r.size_bytes)),
+        u8::from(!titles::upscaled(&r.title)),
+        titles::SOURCE_RANK
+            .get(label("source"))
+            .copied()
+            .unwrap_or(0),
+        titles::hdr_rank(&labels),
+        titles::CODEC_RANK.get(label("codec")).copied().unwrap_or(1),
+        titles::AUDIO_RANK.get(label("audio")).copied().unwrap_or(0),
+        u8::from(
+            !titles::title_tokens(&r.title)
+                .iter()
+                .any(|t| t == "yts" || t == "yify"),
+        ),
+    ]
+}
+
+fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
+    match order {
+        SortOrder::Prowlarr => (),
+        SortOrder::Quality => indices.sort_by_cached_key(|&i| {
+            let r = &releases[i];
+            Reverse((
+                quality_rank(r),
+                r.seeders,
+                r.published.unwrap_or(DateTime::UNIX_EPOCH),
+            ))
+        }),
+        SortOrder::Seeders => indices.sort_by_key(|&i| {
+            let r = &releases[i];
+            Reverse((r.seeders, r.published.unwrap_or(DateTime::UNIX_EPOCH)))
+        }),
+        SortOrder::Newest => indices.sort_by_key(|&i| {
+            let r = &releases[i];
+            Reverse((r.published, r.seeders))
+        }),
+        SortOrder::Oldest => indices.sort_by_key(|&i| {
+            let r = &releases[i];
+            (r.published.is_none(), r.published, Reverse(r.seeders))
+        }),
+        SortOrder::Largest => indices.sort_by_key(|&i| {
+            let r = &releases[i];
+            Reverse((
+                r.size_bytes,
+                r.seeders,
+                r.published.unwrap_or(DateTime::UNIX_EPOCH),
+            ))
+        }),
+        SortOrder::Smallest => indices.sort_by_key(|&i| {
+            let r = &releases[i];
+            (r.size_bytes.is_none(), r.size_bytes, Reverse(r.seeders))
+        }),
+        SortOrder::Title => indices.sort_by_cached_key(|&i| {
+            let r = &releases[i];
+            (titles::casefold(&r.title), Reverse(r.seeders))
+        }),
+        SortOrder::Indexer => indices.sort_by_cached_key(|&i| {
+            let r = &releases[i];
+            (titles::casefold(&r.indexer), titles::casefold(&r.title))
+        }),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filters {
+    pub protocol_filter: ProtocolFilter,
+    pub sort_order: SortOrder,
+    pub min_seeders: u64,
+    pub max_size_bytes: Option<u64>,
+    pub prefer_english: bool,
+    pub title_contains: String,
+    pub season: Option<u32>,
+    pub hide_suspect: bool,
+    pub english_only: bool,
+    pub kind: KindFilter,
+    pub resolution: BTreeSet<String>,
+}
+impl Default for Filters {
+    fn default() -> Self {
+        Self {
+            protocol_filter: ProtocolFilter::Torrent,
+            sort_order: SortOrder::Quality,
+            min_seeders: crate::models::DEFAULT_MIN_SEEDERS,
+            max_size_bytes: None,
+            prefer_english: false,
+            title_contains: String::new(),
+            season: None,
+            hide_suspect: true,
+            english_only: false,
+            kind: KindFilter::All,
+            resolution: BTreeSet::new(),
+        }
+    }
+}
+
+/// Resolve an explicit launch flag before its TOML default. Only a chosen
+/// sort is sticky across TUI mode changes; an implicit sort follows the mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchFilters {
+    pub filters: Filters,
+    pub categories: Option<Vec<u64>>,
+    pub sort_explicit: bool,
+    pub hide_in_library: bool,
+    pub season_only: bool,
+}
+
+impl LaunchFilters {
+    pub fn resolve(
+        flags: &crate::models::ConfigDefaults,
+        config: &crate::models::ConfigDefaults,
+        browse: bool,
+        tui: bool,
+        kind: Option<KindFilter>,
+    ) -> Self {
+        let protocol_filter = flags
+            .protocol_filter
+            .or(config.protocol_filter)
+            .unwrap_or(ProtocolFilter::Torrent);
+        let sort = flags.sort_order.or(config.sort_order);
+        let sort_order =
+            sort.unwrap_or_else(|| crate::models::default_sort_order(protocol_filter, browse));
+        Self {
+            filters: Filters {
+                protocol_filter,
+                sort_order,
+                prefer_english: sort.is_none() && !browse,
+                min_seeders: flags
+                    .min_seeders
+                    .or(config.min_seeders)
+                    .unwrap_or(crate::models::DEFAULT_MIN_SEEDERS),
+                max_size_bytes: flags.max_size_bytes.or(config.max_size_bytes),
+                resolution: flags
+                    .resolution
+                    .as_ref()
+                    .or(config.resolution.as_ref())
+                    .cloned()
+                    .unwrap_or_default(),
+                english_only: flags.english_only.or(config.english_only).unwrap_or(tui),
+                hide_suspect: flags.hide_suspect.or(config.hide_suspect).unwrap_or(true),
+                kind: kind.unwrap_or(KindFilter::All),
+                ..Filters::default()
+            },
+            categories: flags
+                .categories
+                .as_ref()
+                .or(config.categories.as_ref())
+                .cloned(),
+            sort_explicit: sort.is_some(),
+            hide_in_library: config.hide_in_library.unwrap_or(true),
+            season_only: config.season_only.unwrap_or(true),
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExclusionReason {
+    Protocol,
+    Seeders,
+    Size,
+    Duplicate,
+    Title,
+    Season,
+    Suspect,
+    English,
+    Kind,
+    Resolution,
+    Library,
+}
+
+/// Flags may be needed for display even when the row is not hidden.
+#[derive(Default)]
+pub struct Overlays<'a> {
+    pub suspect: Option<&'a dyn Fn(&Release) -> Option<Suspicion>>,
+    pub in_library: Option<&'a dyn Fn(&Release) -> bool>,
+    pub prefer_listing: Option<&'a dyn Fn(&Release) -> bool>,
+}
+
+#[derive(Debug)]
+pub struct FilteredResults {
+    pub kept: Vec<usize>,
+    pub unhidden: Vec<usize>,
+    pub hidden: BTreeMap<ExclusionReason, usize>,
+    pub flags: Vec<Option<Suspicion>>,
+    pub received_count: usize,
+    pub filtered_count: usize,
+    pub deduplicated_count: usize,
+    pub suspect_total: usize,
+    pub foreign_total: usize,
+}
+impl FilteredResults {
+    pub fn count(&self, reason: ExclusionReason) -> usize {
+        self.hidden.get(&reason).copied().unwrap_or(0)
+    }
+    pub fn displayed(&self, show: usize) -> &[usize] {
+        &self.kept[..self.kept.len().min(show)]
+    }
+}
+/// Before identity is assigned, count excluded rows. Afterward each reason
+/// counts only content for which it removed the *last* eligible mirror.
+struct Candidates {
+    rows: Vec<usize>,
+    hidden: BTreeMap<ExclusionReason, usize>,
+    content: Option<Vec<usize>>,
+    distinct: usize,
+}
+impl Candidates {
+    fn exclude(&mut self, reason: ExclusionReason, test: impl Fn(usize) -> bool) {
+        let before = self.rows.len();
+        self.rows.retain(|&i| !test(i));
+        let mut count = before - self.rows.len();
+        if count > 0
+            && let Some(keys) = &self.content
+        {
+            let now = self
+                .rows
+                .iter()
+                .map(|&i| keys[i])
+                .collect::<HashSet<_>>()
+                .len();
+            count = self.distinct - now;
+            self.distinct = now;
+        }
+        self.hidden.insert(reason, count);
+    }
+    fn identify(&mut self, releases: &[Release]) {
+        let mut matched = HashMap::new();
+        let mut keys = vec![0; releases.len()];
+        for &i in &self.rows {
+            keys[i] = releases[i]
+                .content_key()
+                .map(|k| *matched.entry(k).or_insert(i))
+                .unwrap_or(i);
+        }
+        self.distinct = self
+            .rows
+            .iter()
+            .map(|&i| keys[i])
+            .collect::<HashSet<_>>()
+            .len();
+        self.hidden
+            .insert(ExclusionReason::Duplicate, self.rows.len() - self.distinct);
+        self.content = Some(keys);
+    }
+    fn key(&self, i: usize) -> usize {
+        self.content.as_ref().map_or(i, |keys| keys[i])
+    }
+    fn representatives(
+        &self,
+        releases: &[Release],
+        prefer: Option<&dyn Fn(&Release) -> bool>,
+    ) -> Vec<usize> {
+        let mut winners = HashMap::new();
+        for (order, &i) in self.rows.iter().enumerate() {
+            let r = &releases[i];
+            let priority = (
+                r.can_grab(),
+                prefer.is_some_and(|test| test(r)),
+                Reverse(order),
+            );
+            let current = winners.entry(self.key(i)).or_insert((priority, i));
+            if priority > current.0 {
+                *current = (priority, i)
+            }
+        }
+        self.rows
+            .iter()
+            .copied()
+            .filter(|&i| winners.get(&self.key(i)).is_some_and(|&(_, j)| i == j))
+            .collect()
+    }
+}
+pub fn filter_results(
+    releases: &[Release],
+    f: &Filters,
+    overlays: Overlays<'_>,
+) -> FilteredResults {
+    use ExclusionReason::*;
+    let mut c = Candidates {
+        rows: (0..releases.len()).collect(),
+        hidden: BTreeMap::new(),
+        content: None,
+        distinct: 0,
+    };
+    c.exclude(Protocol, |i| {
+        !f.protocol_filter.matches(releases[i].protocol)
+    });
+    c.exclude(Seeders, |i| {
+        let r = &releases[i];
+        r.protocol == ReleaseProtocol::Torrent && r.seeders.is_some_and(|n| n < f.min_seeders)
+    });
+    c.exclude(Size, |i| {
+        f.max_size_bytes
+            .is_some_and(|max| releases[i].size_bytes.is_none_or(|n| n > max))
+    });
+    let filtered_count = c.rows.len();
+    c.identify(releases);
+    let deduplicated_count = c.distinct;
+    let needle = titles::casefold(f.title_contains.trim());
+    c.exclude(Title, |i| {
+        !needle.is_empty() && !titles::casefold(&releases[i].title).contains(&needle)
+    });
+    c.exclude(Season, |i| {
+        f.season
+            .is_some_and(|s| !titles::keeps_season(&releases[i].title, s))
+    });
+    let mut flags = vec![None; releases.len()];
+    for &i in &c.rows {
+        flags[i] = overlays.suspect.and_then(|flag| flag(&releases[i]))
+    }
+    let suspect_total = c
+        .rows
+        .iter()
+        .filter(|&&i| flags[i].is_some())
+        .map(|&i| c.key(i))
+        .collect::<HashSet<_>>()
+        .len();
+    c.exclude(Suspect, |i| f.hide_suspect && flags[i].is_some());
+    let mut foreign = HashSet::new();
+    let mut english = HashSet::new();
+    for &i in &c.rows {
+        let evidence = titles::language_evidence(&releases[i].title);
+        if evidence.foreign_audio() {
+            foreign.insert(i);
+        }
+        if evidence.english_audio() {
+            english.insert(i);
+        }
+    }
+    let foreign_total = foreign
+        .iter()
+        .map(|&i| c.key(i))
+        .collect::<HashSet<_>>()
+        .len();
+    c.exclude(English, |i| f.english_only && foreign.contains(&i));
+    c.exclude(Kind, |i| !titles::keeps_kind(&releases[i].title, f.kind));
+    c.exclude(Resolution, |i| {
+        !f.resolution.is_empty()
+            && titles::quality_labels(&releases[i].title)
+                .get("resolution")
+                .is_none_or(|r| !f.resolution.contains(*r))
+    });
+    rank(&mut c.rows, releases, f.sort_order);
+    if f.prefer_english {
+        c.rows.sort_by_key(|i| !english.contains(i))
+    }
+    let unhidden = c.representatives(releases, overlays.prefer_listing);
+    let kept = if let Some(test) = overlays.in_library {
+        c.exclude(Library, |i| test(&releases[i]));
+        c.representatives(releases, overlays.prefer_listing)
+    } else {
+        unhidden.clone()
+    };
+    FilteredResults {
+        kept,
+        unhidden,
+        hidden: c.hidden,
+        flags,
+        received_count: releases.len(),
+        filtered_count,
+        deduplicated_count,
+        suspect_total,
+        foreign_total,
+    }
+}
