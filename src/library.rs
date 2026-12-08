@@ -483,7 +483,7 @@ fn render_status(
             .iter()
             .filter_map(|ep| schedule.airdates().get(ep))
             .max();
-        let groups = episode_groups(&progress.missing, aired);
+        let groups = episode_groups(progress.missing.iter().copied(), aired.iter().copied());
         // Python measures each joined line with Rich, not the sum of its parts.
         if let Some(latest) = latest {
             let dated = format!(" ({} {latest})", if new { "aired" } else { "latest aired" });
@@ -501,16 +501,20 @@ fn render_status(
     ellipsize(&format!("{prefix}{body}{tail}"), width)
 }
 
-fn episode_groups(missing: &BTreeSet<Episode>, aired: &BTreeSet<Episode>) -> Vec<(String, usize)> {
+/// Compress missing episodes against the aired list; both streams are sorted and unique.
+fn episode_groups(
+    missing: impl Iterator<Item = Episode>,
+    aired: impl Iterator<Item = Episode>,
+) -> Vec<(String, usize)> {
     let mut groups = Vec::new();
-    let mut all = aired.iter().peekable();
-    let mut missing = missing.iter().peekable();
-    while let Some(&(season, first)) = missing.next() {
+    let mut all = aired.peekable();
+    let mut missing = missing.peekable();
+    while let Some((season, first)) = missing.next() {
         let numbers: Vec<_> = std::iter::once(first)
             .chain(std::iter::from_fn(|| {
                 missing
                     .next_if(|(s, _)| *s == season)
-                    .map(|&(_, number)| number)
+                    .map(|(_, number)| number)
             }))
             .collect();
         while all.next_if(|(s, _)| *s < season).is_some() {}
@@ -542,13 +546,13 @@ fn episode_groups(missing: &BTreeSet<Episode>, aired: &BTreeSet<Episode>) -> Vec
     groups
 }
 
-fn fit_episode_groups(groups: &[(String, usize)], budget: usize) -> Option<String> {
+fn fit_episode_groups(groups: &[(impl AsRef<str>, usize)], budget: usize) -> Option<String> {
     // Measure each candidate once; only allocate and join the winning prefix.
     let mut omitted: usize = groups.iter().map(|(_, count)| count).sum();
     let mut used = 0;
     let mut best = None;
     for (i, (label, count)) in groups.iter().enumerate() {
-        used += cell_len(label) + if i == 0 { 0 } else { 2 };
+        used += cell_len(label.as_ref()) + if i == 0 { 0 } else { 2 };
         if used > budget {
             break;
         }
@@ -564,7 +568,7 @@ fn fit_episode_groups(groups: &[(String, usize)], budget: usize) -> Option<Strin
     let (len, omitted) = best?;
     let mut fitted = groups[..len]
         .iter()
-        .map(|(label, _)| label.as_str())
+        .map(|(label, _)| label.as_ref())
         .collect::<Vec<_>>()
         .join(", ");
     if omitted > 0 {
@@ -598,4 +602,43 @@ fn scan_warning(kind: &str, path: &Path) -> String {
         "{kind} library check skipped: {} is not a readable directory",
         terminal_text(&path.to_string_lossy())
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::{episode_groups, fit_episode_groups};
+
+    #[test]
+    fn large_episode_status_groups_once_and_measures_only_the_needed_prefix() {
+        let aired = (1..=60).flat_map(|s| (1..=250).map(move |e| (s, e)));
+        let missing = aired.clone().filter(|&(_, e)| e % 2 == 0);
+        let (mut missing_visits, mut aired_visits) = (0, 0);
+        let groups = episode_groups(
+            missing.inspect(|_| missing_visits += 1),
+            aired.inspect(|_| aired_visits += 1),
+        );
+        assert_eq!((missing_visits, aired_visits), (7_500, 15_000));
+
+        struct CountedLabel<'a>(&'a str, &'a Cell<usize>);
+        impl AsRef<str> for CountedLabel<'_> {
+            fn as_ref(&self) -> &str {
+                self.1.set(self.1.get() + self.0.len());
+                self.0
+            }
+        }
+        let bytes_read = Cell::new(0);
+        let groups: Vec<_> = groups
+            .iter()
+            .map(|(label, count)| (CountedLabel(label, &bytes_read), *count))
+            .collect();
+        assert_eq!(
+            fit_episode_groups(&groups, 43).as_deref(),
+            Some("S01E02, S01E04, S01E06, S01E08, +7496 more")
+        );
+        // Four labels fit; allow reading six to find the cutoff, then four
+        // more to join the result. Do not process the 7,000+ omitted labels.
+        assert!(bytes_read.get() <= 10 * "S01E02".len());
+    }
 }

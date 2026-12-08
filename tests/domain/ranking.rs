@@ -202,15 +202,8 @@ fn choose_eligible_mirror_at_its_own_rank() {
         sort_order: SortOrder::Seeders,
         ..list()
     };
-    let r = filter_results(
-        &rows,
-        &f,
-        Overlays {
-            prefer_listing: Some(&|r| r.indexer_id.is_none()),
-            ..Overlays::default()
-        },
-    );
-    assert_eq!(r.kept, [2, 1]);
+    let r = view(&rows, &f);
+    assert_eq!(r.displayed(3), [2, 1]);
     assert_eq!(r.count(ExclusionReason::Duplicate), 1);
 }
 
@@ -265,10 +258,13 @@ fn language_and_suspect_filters_apply_before_display_limit() {
         suspicion(&row(&(prefix.clone() + ".mkv")), None, today),
         None
     );
+    let raw_title = prefix + ".mkv.[RAR]";
+    let archive = row(&raw_title);
     assert_eq!(
-        suspicion(&row(&(prefix + ".mkv.[RAR]")), None, today),
+        suspicion(&archive, None, today),
         Some(Suspicion::Archive("rar"))
     );
+    assert_eq!(archive.title, raw_title);
 }
 
 #[test]

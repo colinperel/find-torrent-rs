@@ -1,5 +1,6 @@
 //! Prowlarr client behavior against real loopback servers with fake keys.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,11 +28,16 @@ const SECRET: &str = "https://tracker.invalid/FAKE_PATH?passkey=FAKE_TRACKER_SEC
 /// Generous bound for operations that must finish "promptly".
 const PROMPT: Duration = Duration::from_secs(10);
 
-async fn serve(router: Router) -> Url {
+async fn loopback() -> (TcpListener, Url) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    (listener, Url::parse(&format!("http://{address}/")).unwrap())
+}
+
+async fn serve(router: Router) -> Url {
+    let (listener, url) = loopback().await;
     tokio::spawn(async move { axum::serve(listener, router).await });
-    Url::parse(&format!("http://{address}/")).unwrap()
+    url
 }
 
 /// A server whose every connection is handled by `handle`, for wire-level faults.
@@ -40,14 +46,13 @@ where
     F: Fn(TcpStream) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, url) = loopback().await;
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             tokio::spawn(handle(stream));
         }
     });
-    Url::parse(&format!("http://{address}/")).unwrap()
+    url
 }
 
 /// One request's head and body, or `None` once the peer closes.
@@ -272,6 +277,42 @@ async fn grab_posts_the_exact_target_and_never_reads_the_acknowledgment_body() {
         serde_json::from_slice::<Value>(body).unwrap(),
         json!({"guid": guid, "indexerId": 2})
     );
+}
+
+#[tokio::test]
+async fn grab_error_statuses_do_not_wait_for_an_unavailable_body() {
+    for (status, outcome, expected) in [
+        (
+            "400 Bad Request",
+            GrabOutcome::Rejected,
+            "rejected the grab (HTTP 400)",
+        ),
+        (
+            "502 Bad Gateway",
+            GrabOutcome::Unknown,
+            "HTTP 502 while grabbing",
+        ),
+    ] {
+        let (listener, url) = loopback().await;
+        let prowlarr = client(&url);
+        let target = release(SECRET);
+        let head = format!("HTTP/1.1 {status}\r\nContent-Length: 1024\r\n\r\n");
+        let (error, ()) = tokio::time::timeout(PROMPT, async {
+            tokio::join!(prowlarr.grab(&target), held_open(listener, &head, &[]))
+        })
+        .await
+        .expect("grab waited for an unused error body or did not abandon it");
+        let error = error.unwrap_err();
+        assert_eq!(error.outcome, outcome, "{status}");
+        assert!(error.message.contains(expected), "{}", error.message);
+        assert_eq!(
+            error
+                .message
+                .contains("check Prowlarr history before retrying"),
+            outcome == GrabOutcome::Unknown,
+        );
+        assert_scrubbed(&error.message);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -522,51 +563,45 @@ async fn a_request_timeout_is_reported_by_kind() {
     );
 }
 
-/// A server that sends `head` and `body`, then holds the connection open.
-async fn held_open(head: String, body: Vec<u8>) -> Url {
-    let body = Arc::new(body);
-    raw_server(move |mut stream| {
-        let (head, body) = (head.clone(), body.clone());
-        async move {
-            let _ = read_request(&mut stream).await;
-            let _ = stream.write_all(head.as_bytes()).await;
-            let _ = stream.write_all(&body).await;
-            std::future::pending::<()>().await;
-        }
-    })
-    .await
+/// Send an incomplete response and keep the server side open until the client closes.
+async fn held_open(listener: TcpListener, head: &str, body: &[u8]) {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    read_request(&mut stream).await.unwrap();
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    assert_peer_closed(&mut stream).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn bodies_are_abandoned_at_the_wire_and_decoded_caps() {
-    let limit = "Prowlarr response exceeds the 8,388,608-byte limit while searching";
-    // Over the wire cap, with more promised: the read stops at the cap.
-    let wire = vec![b' '; MAX_JSON_RESPONSE_BYTES + 1];
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
-        wire.len() + 10
-    );
-    let url = held_open(head, wire).await;
-    let error = tokio::time::timeout(PROMPT, client(&url).search("big", 10, &[], &[], None))
-        .await
-        .expect("waited for more bytes past the wire cap")
-        .unwrap_err();
-    assert_eq!(error, limit);
+async fn assert_peer_closed(stream: &mut TcpStream) {
+    assert_eq!(stream.read(&mut [0]).await.unwrap(), 0, "expected peer EOF");
+}
 
-    // A small gzip member that inflates past the cap is abandoned while more
-    // compressed data is still pending.
-    let bomb = gzip(&vec![b' '; MAX_JSON_RESPONSE_BYTES + 1]);
+#[tokio::test]
+async fn chunked_bodies_are_abandoned_at_the_wire_and_decoded_caps() {
+    let limit = "Prowlarr response exceeds the 8,388,608-byte limit while searching";
+    let plain = vec![b' '; MAX_JSON_RESPONSE_BYTES + 1];
+    let bomb = gzip(&plain);
     assert!(bomb.len() < MAX_JSON_RESPONSE_BYTES / 100);
-    let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
-        bomb.len() * 2
-    );
-    let url = held_open(head, bomb).await;
-    let error = tokio::time::timeout(PROMPT, client(&url).search("bomb", 10, &[], &[], None))
+
+    for (encoding, wire) in [("identity", plain), ("gzip", bomb)] {
+        // No Content-Length, nor even the end of the first chunk. The gzip
+        // member crosses the decoded limit well before the wire limit.
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: {encoding}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+            wire.len() + 10
+        );
+        let (listener, url) = loopback().await;
+        let prowlarr = client(&url);
+        let (result, ()) = tokio::time::timeout(PROMPT, async {
+            tokio::join!(
+                prowlarr.search("big", 10, &[], &[], None),
+                held_open(listener, &head, &wire),
+            )
+        })
         .await
-        .expect("waited for more bytes past the decoded cap")
-        .unwrap_err();
-    assert_eq!(error, limit);
+        .unwrap_or_else(|_| panic!("{encoding}: did not abandon the over-cap stream"));
+        assert_eq!(result.unwrap_err(), limit, "{encoding}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -799,6 +834,47 @@ async fn cancelled_or_dropped_fan_outs_stop_queued_work() {
     }
 }
 
+#[tokio::test]
+async fn cancellation_wakes_a_consumer_before_any_worker_answers() {
+    let targets: Vec<_> = (1..=37).map(|id| indexer(id, &format!("ix{id}"))).collect();
+    let (listener, url) = loopback().await;
+    let prowlarr = client(&url);
+    let cancel = CancellationToken::new();
+    let mut answers = search_each(&prowlarr, &targets, &request("q"), &cancel);
+    tokio::time::timeout(PROMPT, async {
+        let end = answers.next();
+        tokio::pin!(end);
+        // Poll the consumer before accepting the final request. No worker can
+        // answer: the fixture sends no response on any of these sockets.
+        let (mut parked, requested) = tokio::select! {
+            biased;
+            _ = &mut end => panic!("consumer ended before cancellation"),
+            ready = async {
+                let mut parked = Vec::new();
+                let mut requested = BTreeSet::new();
+                for _ in 0..16 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let (head, _) = read_request(&mut stream).await.unwrap();
+                    let (_, query) = head.lines().next().unwrap().split_once('?').unwrap();
+                    requested.insert(indexer_id(query.split_once(' ').unwrap().0));
+                    parked.push(stream);
+                }
+                (parked, requested)
+            } => ready,
+        };
+        assert_eq!(requested, (1..=16).collect());
+        cancel.cancel();
+        assert!(end.await.is_none(), "an answer escaped cancellation");
+        for stream in &mut parked {
+            assert_peer_closed(stream).await;
+        }
+        let extra = listener.into_std().unwrap().accept().unwrap_err();
+        assert_eq!(extra.kind(), std::io::ErrorKind::WouldBlock, "{extra}");
+    })
+    .await
+    .expect("workers did not park or cancellation did not close the fan-out promptly");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn partial_failures_keep_answers_and_total_failure_names_each_cause() {
     let url = serve(Router::new().route(
@@ -914,6 +990,66 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
     );
     grab_own_pool.expect("the grab pool was starved").unwrap();
     assert_eq!(parked.load(Ordering::SeqCst), MAX_CONNECTIONS);
+}
+
+#[tokio::test]
+async fn a_host_reuses_only_twenty_idle_connections() {
+    // Each wave needs 21 distinct connections because no request is answered
+    // until all 21 arrive. The server returns a stable ID per connection.
+    let gate = Arc::new(tokio::sync::Barrier::new(21));
+    let evicted = Arc::new(tokio::sync::Notify::new());
+    let closed = evicted.clone();
+    let next_id = AtomicUsize::new(0);
+    let url = raw_server(move |mut stream| {
+        let gate = gate.clone();
+        let closed = closed.clone();
+        let id = next_id.fetch_add(1, Ordering::Relaxed);
+        async move {
+            let body = json!([row(&id.to_string(), 1)]).to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            while read_request(&mut stream).await.is_some() {
+                gate.wait().await;
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            closed.notify_one();
+        }
+    })
+    .await;
+    let prowlarr = client(&url);
+    let wave = || async {
+        let mut searches = tokio::task::JoinSet::new();
+        for _ in 0..21 {
+            let prowlarr = prowlarr.clone();
+            searches.spawn(async move {
+                prowlarr
+                    .search("q", 10, &[], &[], None)
+                    .await
+                    .unwrap()
+                    .rows
+                    .remove(0)
+                    .title
+            });
+        }
+        let mut ids = BTreeSet::new();
+        while let Some(answer) = searches.join_next().await {
+            assert!(ids.insert(answer.unwrap()));
+        }
+        ids
+    };
+    // Finish before normal 5 s idle expiry, so an idle timeout cannot stand
+    // in for eviction. Observing the eviction also establishes pool readiness.
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let first = wave().await;
+        evicted.notified().await;
+        let second = wave().await;
+        assert_eq!(first.intersection(&second).count(), 20);
+        assert_eq!(second.difference(&first).count(), 1);
+    })
+    .await
+    .expect("idle-pool eviction and reuse did not complete before idle expiry");
 }
 
 const PROXY_CHILD: &str = "FIND_TORRENT_TEST_PROXY_CHILD";
