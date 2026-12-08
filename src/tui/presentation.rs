@@ -346,14 +346,21 @@ pub fn hanging_indent(lead: &Line<'_>, body: &Line<'_>, width: usize) -> Vec<Lin
     wrap_text(body, width.saturating_sub(indent))
         .into_iter()
         .enumerate()
-        .map(|(i, mut line)| {
-            let mut head = if i == 0 {
+        .map(|(i, line)| {
+            let head = if i == 0 {
                 line_slice(lead, 0..usize::MAX)
             } else {
                 Line::raw(" ".repeat(indent))
             };
-            head.spans.append(&mut line.spans);
-            head
+            // An output line has just one base style. Keep the two source
+            // styles scoped to their own spans when combining them.
+            let spans = [head, line].into_iter().flat_map(|part| {
+                part.spans.into_iter().map(move |mut span| {
+                    span.style = part.style.patch(span.style);
+                    span
+                })
+            });
+            Line::from_iter(spans)
         })
         .collect()
 }
@@ -500,4 +507,32 @@ pub fn quality_cell(title: &str, width: usize) -> Line<'static> {
         line.push_span(if line.spans.is_empty() { "…" } else { " …" });
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hanging_indent_keeps_warning_color_and_key_weight_on_their_own_text() {
+        let lead = Line::styled("d  ", BOLD);
+        let warning = Line::styled("danger beyond retry", WARNING);
+        let wrapped = hanging_indent(&lead, &warning, 10);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 10, 3));
+        for (y, line) in wrapped.iter().enumerate() {
+            draw_line(&mut buf, Rect::new(0, y as u16, 10, 1), line, false);
+        }
+
+        assert_eq!(buf[(0, 0)].symbol(), "d");
+        assert!(buf[(0, 0)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(0, 0)].fg, Color::Reset);
+        for (y, first) in ["d", "b", "r"].into_iter().enumerate() {
+            let cell = &buf[(3, y as u16)];
+            assert_eq!(cell.symbol(), first);
+            assert_eq!(Some(cell.fg), WARNING.fg);
+            assert!(!cell.modifier.contains(Modifier::BOLD));
+        }
+        assert_eq!(buf[(0, 1)].fg, Color::Reset);
+        assert_eq!(buf[(0, 1)].symbol(), " ");
+    }
 }
