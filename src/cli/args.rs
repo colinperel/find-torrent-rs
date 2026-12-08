@@ -220,6 +220,59 @@ fn command() -> Command {
     })
 }
 
+/// argparse recognizes a numeric *prefix* (including Unicode decimal digits),
+/// not just a complete ASCII negative number. It also treats an otherwise
+/// unknown option containing a literal space as a word. Protect those words
+/// before clap interprets the dash, without allowing arbitrary unknown flags.
+fn cli_words(command: &Command, args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut args = args.into_iter();
+    let mut words: Vec<_> = args.next().into_iter().collect();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            words.push(arg);
+            // An empty final positional run still matters for the contiguous
+            // query check (e.g. `q --no-color --` versus `--no-color q --`).
+            let before = words.len();
+            words.extend(args);
+            if before == words.len() {
+                words.push(OsString::new());
+            }
+            break;
+        }
+        let literal = arg
+            .to_str()
+            .and_then(|s| s.strip_prefix('-'))
+            .is_some_and(|tail| {
+                let numeric = tail
+                    .strip_prefix('.')
+                    .unwrap_or(tail)
+                    .chars()
+                    .next()
+                    .and_then(crate::titles::decimal_digit)
+                    .is_some();
+                let spaced = tail.contains(' ')
+                    && !command.get_arguments().any(|a| {
+                        if let Some(long) = tail.strip_prefix('-') {
+                            a.get_long() == Some(long.split('=').next().unwrap_or(long))
+                        } else {
+                            a.get_short().is_some_and(|short| tail.starts_with(short))
+                        }
+                    });
+                numeric || spaced
+            });
+        if literal {
+            // The parser trims query and filter words; a protective leading
+            // space prevents clap from consuming this word as an option.
+            let mut value = OsString::from(" ");
+            value.push(arg);
+            words.push(value);
+        } else {
+            words.push(arg);
+        }
+    }
+    words
+}
+
 /// Parse full argv, including the program name. Help and version are returned
 /// as clap errors with exit code 0 and stdout as their destination.
 pub fn parse_args<I, T>(args: I) -> Result<Arguments, clap::Error>
@@ -228,7 +281,9 @@ where
     T: Into<OsString> + Clone,
 {
     let mut command = command();
-    let mut matches = command.try_get_matches_from_mut(args)?;
+    command.build();
+    let words = cli_words(&command, args.into_iter().map(Into::into));
+    let mut matches = command.try_get_matches_from_mut(words)?;
     // argparse consumes one contiguous run of positional search terms. Don't
     // silently search for a different title after an intervening option.
     if let Some(indices) = matches.indices_of("query") {
@@ -252,6 +307,7 @@ where
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
+    args.grab_spec = args.grab_spec.map(|s| python_strip(&s).to_owned());
     args.indexer = args
         .indexer
         .map(|indexer| python_strip(&indexer).to_owned());

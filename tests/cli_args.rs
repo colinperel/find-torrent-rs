@@ -354,7 +354,39 @@ fn selection_is_bounded_distinct_and_keeps_input_order() {
 
 #[test]
 fn negative_numbers_are_values_and_query_words_stay_together() {
-    assert_eq!(parse(["movie", "-1"]).unwrap().query, "movie -1");
+    for word in [
+        "-1",
+        "-.5",
+        "-٠",
+        "-０xF",
+        "-1_000",
+        "-2.Film.2026",
+        "-? 2024",
+    ] {
+        assert_eq!(
+            parse(["movie", word]).unwrap().query,
+            format!("movie {word}")
+        );
+        assert_eq!(
+            parse(["q", "--indexer", word]).unwrap().indexer.as_deref(),
+            Some(word)
+        );
+        assert_eq!(
+            parse(["q", "--grab", word]).unwrap().grab_spec.as_deref(),
+            Some(word)
+        );
+    }
+    assert_eq!(
+        parse(["q", "--min-seeders", "-０"]).unwrap().min_seeders,
+        Some(0)
+    );
+    assert_eq!(
+        parse(["-iFoo Bar", "q"]).unwrap().indexer.as_deref(),
+        Some("Foo Bar")
+    );
+    assert!(parse(["q", "--no-color", "--"]).is_err());
+    assert_eq!(parse(["--no-color", "q", "--"]).unwrap().query, "q");
+    assert_eq!(parse(["q", "--", "--"]).unwrap().query, "q --");
     assert_eq!(parse(["film", "--", "-x"]).unwrap().query, "film -x");
     assert_eq!(
         parse(["film", "--grab", "-1"])
