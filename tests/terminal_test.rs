@@ -14,7 +14,9 @@ use find_torrent::models::{
 use find_torrent::results::{
     ExclusionReason, FilteredResults, LaunchFilters, Overlays, Suspicion, filter_results,
 };
-use find_torrent::terminal::{Activity, DisplayRow, Listing, TerminalEnv, TerminalUi};
+use find_torrent::terminal::{
+    Activity, ColumnsProbe, DisplayRow, Listing, TerminalEnv, TerminalUi,
+};
 use find_torrent::titles::KindFilter;
 
 #[derive(Clone, Default)]
@@ -52,6 +54,10 @@ fn harness(env: TerminalEnv, no_color: bool) -> Harness {
     Harness { ui, out, err }
 }
 
+fn columns(width: usize) -> ColumnsProbe {
+    Arc::new(move || Some(width))
+}
+
 fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -71,7 +77,7 @@ fn plain(width: usize, piped: bool, columns_env: bool) -> Harness {
             stdin_tty: !piped,
             stdout_tty: !piped,
             stderr_tty: !piped,
-            terminal_columns: Some(width),
+            terminal_columns: Some(columns(width)),
             vars: env_vars.into_iter().collect(),
         },
         true,
@@ -84,7 +90,7 @@ fn color_tty(pairs: &[(&str, &str)]) -> Harness {
             stdin_tty: true,
             stdout_tty: true,
             stderr_tty: true,
-            terminal_columns: Some(100),
+            terminal_columns: Some(columns(100)),
             vars: vars(pairs),
         },
         false,
@@ -516,6 +522,40 @@ fn colored(output: &str) -> bool {
     })
 }
 
+/// Each visible character with the SGR attributes in force for it, as
+/// `c[1;36]`; spaces show unstyled, since bold, dim, and foreground color
+/// do not change how a space looks. Escape grouping is not compared.
+fn styled_cells(output: &str) -> String {
+    let mut active: BTreeSet<String> = BTreeSet::new();
+    let mut shown = String::new();
+    let mut rest = output;
+    while let Some(c) = rest.chars().next() {
+        if let Some(tail) = rest.strip_prefix("\x1b[") {
+            let end = tail.find('m').expect("SGR");
+            for code in tail[..end].split(';') {
+                match code {
+                    "" | "0" => active.clear(),
+                    code => {
+                        if code.starts_with('3') {
+                            active.retain(|held| !held.starts_with('3'));
+                        }
+                        active.insert(code.to_owned());
+                    }
+                }
+            }
+            rest = &tail[end + 1..];
+            continue;
+        }
+        shown.push(c);
+        if !c.is_whitespace() && !active.is_empty() {
+            let codes: Vec<_> = active.iter().cloned().collect();
+            shown.push_str(&format!("[{}]", codes.join(";")));
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    shown
+}
+
 fn strip_sgr(output: &str) -> String {
     let mut plain = String::new();
     let mut rest = output;
@@ -584,7 +624,7 @@ fn widths_follow_terminal_pipe_and_environment_rules() {
         harness(
             TerminalEnv {
                 stdout_tty,
-                terminal_columns: Some(120),
+                terminal_columns: Some(columns(120)),
                 vars: vars(pairs),
                 ..Default::default()
             },
@@ -643,7 +683,7 @@ async fn extreme_widths_stay_bounded() {
                 stdin_tty: stdout_tty,
                 stdout_tty,
                 stderr_tty: stdout_tty,
-                terminal_columns: Some(120),
+                terminal_columns: Some(self::columns(120)),
                 vars: vars(&pairs),
             },
             false,
@@ -678,6 +718,183 @@ async fn extreme_widths_stay_bounded() {
             .max()
             .unwrap_or(0);
         assert!(widest <= expected.max(70), "COLUMNS={columns}: {widest}");
+    }
+}
+
+#[test]
+fn unpinned_terminal_widths_follow_resizes() {
+    let current = Arc::new(std::sync::atomic::AtomicUsize::new(100));
+    let probe: ColumnsProbe = {
+        let current = current.clone();
+        Arc::new(move || Some(current.load(std::sync::atomic::Ordering::Relaxed)))
+    };
+    let ui = |pairs: &[(&str, &str)], stdout_tty| {
+        TerminalUi::with_env(
+            false,
+            false,
+            &TerminalEnv {
+                stdout_tty,
+                terminal_columns: Some(probe.clone()),
+                vars: vars(pairs),
+                ..Default::default()
+            },
+            Box::new(io::sink()),
+            Box::new(io::sink()),
+        )
+    };
+    let (follows, pinned, dumb, piped) = (
+        ui(&[], true),
+        ui(&[("COLUMNS", "70")], true),
+        ui(&[("TERM", "dumb")], true),
+        ui(&[], false),
+    );
+    current.store(50, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(follows.width(), 50);
+    assert_eq!(pinned.width(), 70);
+    assert_eq!(dumb.width(), 80);
+    assert_eq!(piped.width(), 200);
+    // A terminal reporting no size falls back to 80.
+    current.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(follows.width(), 80);
+}
+
+/// Every styled span, with and without `NO_COLOR`, against the reference.
+#[test]
+fn styled_output_matches_the_reference() {
+    let releases = base_releases();
+    let rows = base_rows(&releases);
+    let unflagged: Vec<_> = rows
+        .iter()
+        .map(|row| DisplayRow {
+            suspect: None,
+            ..row.clone()
+        })
+        .collect();
+    let show = [release(
+        "Show.S01.1080p.WEB-DL.ENG-GRP",
+        "Idx",
+        ReleaseProtocol::Torrent,
+        Some(50),
+        Some(1_500_000_000),
+        None,
+        None,
+        true,
+    )];
+    let show_rows = [DisplayRow {
+        release: &show[0],
+        library_match: None,
+        suspect: None,
+    }];
+    let library = LibraryScan::new(None, None);
+    let any = launch(
+        ConfigDefaults {
+            protocol_filter: Some(ProtocolFilter::Any),
+            ..Default::default()
+        },
+        false,
+        None,
+    );
+    let active = launch(
+        ConfigDefaults {
+            resolution: Some(["1080p".into(), "2160p".into()].into()),
+            english_only: Some(true),
+            hide_suspect: Some(false),
+            max_size_bytes: Some(4_831_838_208),
+            categories: Some(vec![5000, 2000]),
+            min_seeders: Some(1234),
+            ..Default::default()
+        },
+        false,
+        Some(KindFilter::Packs),
+    );
+    let browse = launch(
+        ConfigDefaults {
+            categories: Some(vec![2000]),
+            ..Default::default()
+        },
+        true,
+        None,
+    );
+    let indexers = [IndexerRef {
+        indexer_id: 1,
+        name: "Alpha".into(),
+        enabled: true,
+    }];
+    use ExclusionReason::*;
+    for (name, no_color) in [("styled_color", ""), ("styled_nocolor", "1")] {
+        let h = harness(
+            TerminalEnv {
+                stdin_tty: true,
+                stdout_tty: true,
+                stderr_tty: true,
+                terminal_columns: Some(columns(80)),
+                vars: vars(&[("TERM", "xterm"), ("NO_COLOR", no_color)]),
+            },
+            false,
+        );
+        let ui = &h.ui;
+        let listing = |rows, query, browse, launch, results, matched_indexers| Listing {
+            rows,
+            query,
+            browse,
+            launch,
+            results,
+            matched_indexers,
+            library: &library,
+        };
+        let five = counts(5, 5, 5, &[]);
+        let none = counts(0, 0, 0, &[]);
+        ui.render_results(&listing(&rows, "movie", false, &any, &five, None))
+            .unwrap();
+        let full = counts(
+            1500,
+            1400,
+            1300,
+            &[(Suspect, 1), (English, 1001), (Kind, 1), (Resolution, 2)],
+        );
+        ui.render_results(&listing(
+            &show_rows,
+            "Show",
+            false,
+            &active,
+            &full,
+            Some(&indexers),
+        ))
+        .unwrap();
+        ui.render_results(&listing(&[], "", true, &browse, &none, None))
+            .unwrap();
+        ui.render_selection_list(&unflagged).unwrap();
+        ui.invalid_selection("bad value").unwrap();
+        ui.render_confirmation(&unflagged, &[0, 1, 2, 3, 4])
+            .unwrap();
+        ui.cancelled().unwrap();
+        ui.grab_succeeded(1, &releases[0]).unwrap();
+        ui.grab_failed(2, &releases[1], "outcome is unknown")
+            .unwrap();
+        for (requested, attempted, succeeded, skipped, shared) in [(3, 2, 1, 1, 1), (1, 1, 1, 0, 0)]
+        {
+            ui.final_summary(&GrabSummary {
+                requested,
+                attempted,
+                succeeded,
+                skipped,
+                shared,
+            })
+            .unwrap();
+        }
+        ui.show_status("on disk").unwrap();
+        ui.warning("careful\nsecond").unwrap();
+        ui.error("bad thing").unwrap();
+        for (actual, expected) in [
+            (h.out.text(), golden(name)),
+            (h.err.text(), golden(&format!("{name}_err"))),
+        ] {
+            let (actual, expected) = (styled_cells(&actual), styled_cells(&expected));
+            for (line, (actual, expected)) in actual.lines().zip(expected.lines()).enumerate() {
+                assert_eq!(actual, expected, "{name} line {}", line + 1);
+            }
+            assert_eq!(actual.lines().count(), expected.lines().count(), "{name}");
+        }
     }
 }
 
@@ -769,12 +986,24 @@ async fn spinner_runs_only_on_an_interactive_stdout() {
         plain.contains("⠋ Searching Prowlarr for “movie”…"),
         "{plain:?}"
     );
-    assert!(shown.starts_with("\x1b[?25l") && shown.ends_with("\r\x1b[2K\x1b[?25h"));
+    // The cursor is never hidden, so an interrupt cannot leave it hidden.
+    assert!(!shown.contains("\x1b[?25"), "{shown:?}");
+    assert!(shown.ends_with("\r\x1b[2K"), "{shown:?}");
 
     for env in [
         TerminalEnv {
             stdout_tty: true,
             vars: vars(&[("TERM", "dumb")]),
+            ..Default::default()
+        },
+        TerminalEnv {
+            stdout_tty: true,
+            vars: vars(&[("TERM", "xterm"), ("TTY_INTERACTIVE", "0")]),
+            ..Default::default()
+        },
+        // Spinners need a terminal stdout even when interactivity is forced.
+        TerminalEnv {
+            vars: vars(&[("TTY_INTERACTIVE", "1"), ("FORCE_COLOR", "1")]),
             ..Default::default()
         },
         TerminalEnv::default(),
@@ -798,19 +1027,31 @@ mod pty {
 
     const CHILD: &str = "FIND_TORRENT_PROMPT_CHILD";
 
-    /// Runs inside the child process: two selection prompts, then a
-    /// confirmation, reporting each answer.
+    /// Runs inside the child process. `prompts`: two selection prompts and
+    /// a confirmation, reporting each answer. `width`: the listing width
+    /// before and after a line of input, across which the test resizes.
     #[test]
     fn prompt_child() {
-        if std::env::var_os(CHILD).is_none() {
+        let Some(mode) = std::env::var_os(CHILD) else {
             return;
-        }
+        };
         let ui = TerminalUi::new(false, false);
         assert!(ui.can_prompt());
-        let first = ui.ask_selection(5).unwrap();
+        if mode == "width" {
+            println!("WIDTH {}", ui.width());
+            let _ = ui.ask_selection(5).unwrap();
+            println!("WIDTH {}", ui.width());
+            println!("RESULT");
+            return;
+        }
+        let first = ui.ask_selection(5);
+        if let Err(error) = &first {
+            println!("RESULT {:?}", error.kind());
+            return;
+        }
         let second = ui.ask_selection(5).unwrap();
         let confirm = ui.confirm().unwrap();
-        println!("RESULT {first:?} {second:?} {confirm:?}");
+        println!("RESULT {:?} {second:?} {confirm:?}", first.unwrap());
     }
 
     struct Session {
@@ -820,7 +1061,13 @@ mod pty {
     }
 
     impl Session {
-        fn start(term: &str, prequeued: &str) -> Self {
+        fn start(vars: &[(&str, &str)], prequeued: &str) -> Self {
+            Self::start_mode("prompts", vars, prequeued)
+        }
+
+        /// The child sees only `vars` (and the mode), never the developer's
+        /// own color or width settings.
+        fn start_mode(mode: &str, vars: &[(&str, &str)], prequeued: &str) -> Self {
             let size = Winsize {
                 ws_row: 24,
                 ws_col: 100,
@@ -838,11 +1085,9 @@ mod pty {
                     "--nocapture",
                     "--test-threads=1",
                 ])
-                .env(CHILD, "1")
-                .env("TERM", term)
-                .env_remove("NO_COLOR")
-                .env_remove("COLUMNS")
-                .env_remove("LINES")
+                .env_clear()
+                .env(CHILD, mode)
+                .envs(vars.iter().copied())
                 .stdin(Stdio::from(slave.try_clone().unwrap()))
                 .stdout(Stdio::from(slave.try_clone().unwrap()))
                 .stderr(Stdio::from(slave))
@@ -884,7 +1129,11 @@ mod pty {
             }
         }
 
-        fn send(&mut self, keys: &str) {
+        /// Send keys once the `count`th `prompt` is up.
+        fn answer(&mut self, prompt: &str, count: usize, keys: &str) {
+            self.wait_for(prompt, count);
+            // Let the editor take the terminal before typing.
+            std::thread::sleep(StdDuration::from_millis(100));
             self.writer.write_all(keys.as_bytes()).unwrap();
         }
 
@@ -896,31 +1145,100 @@ mod pty {
     }
 
     const SELECT: &str = "Select releases to grab";
+    const PROCEED: &str = "Proceed?";
     const LEFT: &str = "\x1b[D";
+    const RIGHT: &str = "\x1b[C";
     const UP: &str = "\x1b[A";
+    const DELETE: &str = "\x1b[3~";
+
+    fn edited(vars: &[(&str, &str)]) -> String {
+        let mut session = Session::start(vars, "");
+        // 1-3,5 → (4 left, backspace) -3,5 → x-3,5 → (2 right, delete) x-35
+        session.answer(
+            SELECT,
+            1,
+            &format!("1-3,5{LEFT}{LEFT}{LEFT}{LEFT}\x7fx{RIGHT}{RIGHT}{DELETE}\r"),
+        );
+        // Recall it, then edit both ends: Ctrl-A y, Ctrl-E z.
+        session.answer(SELECT, 2, &format!("{UP}\x01y\x05z\r"));
+        session.answer(PROCEED, 1, "y\r");
+        session.finish()
+    }
+
+    /// The reference (libedit through Python's readline) gives the same
+    /// answers on both terminals.
+    #[test]
+    fn prompts_edit_lines_and_recall_history_on_every_terminal() {
+        for vars in [
+            &[("TERM", "xterm")][..],
+            &[("TERM", "dumb")],
+            &[("TERM", "xterm"), ("TTY_COMPATIBLE", "0")],
+        ] {
+            let output = edited(vars);
+            assert!(
+                output.contains(r#"RESULT Some("x-35") Some("yx-35z") Proceed"#),
+                "{vars:?}: {output:?}"
+            );
+        }
+    }
 
     #[test]
-    fn prompts_edit_lines_and_recall_session_history() {
-        let mut session = Session::start("xterm", "");
-        session.wait_for(SELECT, 1);
-        session.send(&format!("15{LEFT}2\r"));
-        session.wait_for(SELECT, 2);
-        // Up recalls the previous answer; Backspace edits it.
-        session.send(&format!("{UP}\x7f\r"));
-        session.wait_for("Proceed?", 1);
-        session.send("y\r");
+    fn insertion_mid_line_and_recall_match_the_reference() {
+        for term in ["xterm", "dumb"] {
+            let mut session = Session::start(&[("TERM", term)], "");
+            session.answer(SELECT, 1, &format!("15{LEFT}2\r"));
+            session.answer(SELECT, 2, &format!("{UP}\r"));
+            session.answer(PROCEED, 1, "y\r");
+            let output = session.finish();
+            assert!(
+                output.contains(r#"RESULT Some("125") Some("125") Proceed"#),
+                "{term}: {output:?}"
+            );
+            // libedit's redraw on both terminals: reprint and back up.
+            assert!(output.contains("15\x082"), "{term}: {output:?}");
+        }
+    }
+
+    #[test]
+    fn input_wrapping_past_the_margin_edits_in_place() {
+        let mut session = Session::start(&[("TERM", "xterm")], "");
+        let long = "1".repeat(60);
+        session.answer(SELECT, 1, &format!("{long}\x01,{}2\r", RIGHT.repeat(60)));
+        session.answer(SELECT, 2, "\r");
+        session.answer(PROCEED, 1, "n\r");
         let output = session.finish();
         assert!(
-            output.contains(r#"RESULT Some("125") Some("12") Proceed"#),
-            "{output}"
+            output.contains(&format!(r#"RESULT Some(",{long}2") None Cancel"#)),
+            "{output:?}"
         );
-        assert!(output.contains("\x1b[1mSelect releases to grab\x1b[0m"));
+        // Home crossed back to the prompt's row with relative movement.
+        assert!(output.contains("\x1b[1A\r\x1b[69C"), "{output:?}");
+    }
+
+    /// Prompt attributes survive `NO_COLOR` as in the reference, and vanish
+    /// where escapes are off.
+    #[test]
+    fn prompts_are_styled_like_the_reference() {
+        const STYLED: &str = "\x1b[1mSelect releases to grab\x1b[0m\x1b[1;2m (1-5, ranges or 'all'; Enter or q exits): \x1b[0m";
+        for (vars, styled) in [
+            (&[("TERM", "xterm")][..], true),
+            (&[("TERM", "xterm"), ("NO_COLOR", "1")], true),
+            (&[("TERM", "xterm"), ("TTY_COMPATIBLE", "0")], false),
+            (&[("TERM", "dumb")], false),
+        ] {
+            let output = Session::start(vars, "\x04\x04\x04").finish();
+            assert_eq!(output.contains(STYLED), styled, "{vars:?}: {output:?}");
+            assert!(output.contains("RESULT None None Cancel"), "{output:?}");
+            if !styled {
+                assert!(!output.contains('\x1b'), "{vars:?}: {output:?}");
+            }
+        }
     }
 
     #[test]
     fn typed_ahead_answers_carry_across_prompts() {
         for term in ["dumb", "xterm"] {
-            let session = Session::start(term, "zzz\n2\nmaybe\ny\n");
+            let session = Session::start(&[("TERM", term)], "zzz\n2\nmaybe\ny\n");
             let output = session.finish();
             assert!(
                 output.contains(r#"RESULT Some("zzz") Some("2") Proceed"#),
@@ -932,13 +1250,38 @@ mod pty {
 
     #[test]
     fn end_of_input_leaves_every_prompt() {
-        let session = Session::start("dumb", "\x04");
-        let mut session = session;
-        session.wait_for(SELECT, 2);
-        session.send("\x04");
-        session.wait_for("Proceed?", 1);
-        session.send("\x04");
+        let mut session = Session::start(&[("TERM", "dumb")], "\x04");
+        session.answer(SELECT, 2, "\x04");
+        session.answer(PROCEED, 1, "\x04");
         let output = session.finish();
         assert!(output.contains("RESULT None None Cancel"), "{output}");
+    }
+
+    #[test]
+    fn interrupt_is_reported_to_the_caller() {
+        let mut session = Session::start(&[("TERM", "xterm")], "");
+        session.answer(SELECT, 1, "12\x03");
+        let output = session.finish();
+        assert!(output.contains("RESULT Interrupted"), "{output:?}");
+    }
+
+    #[test]
+    fn listing_width_follows_a_terminal_resize() {
+        let mut session = Session::start_mode("width", &[("TERM", "xterm")], "");
+        session.wait_for(SELECT, 1);
+        rustix::termios::tcsetwinsize(
+            &session.writer,
+            rustix::termios::Winsize {
+                ws_row: 24,
+                ws_col: 50,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        session.answer(SELECT, 1, "\r");
+        let output = session.finish();
+        assert!(output.contains("WIDTH 100"), "{output:?}");
+        assert!(output.contains("WIDTH 50"), "{output:?}");
     }
 }

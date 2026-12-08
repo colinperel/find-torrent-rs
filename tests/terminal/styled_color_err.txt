@@ -1,0 +1,5 @@
+[1;31m✗ [0m[1;36m2. [0m[1;31mAmélie.2001.1080p.WEB-DL[0m
+  [31moutcome is unknown[0m
+[1;33mwarning: [0mcareful
+second
+[1;31merror: [0mbad thing

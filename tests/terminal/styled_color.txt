@@ -1,0 +1,58 @@
+[1mProwlarr results  [0m[1;36m“movie”[0m
+[1m #[0m[1m [0m [1m [0m[1mRelease           [0m[1m [0m [1m [0m[1mProtoc…[0m[1m [0m [1m [0m[1m Seeds[0m[1m [0m [1m [0m[1m      Size[0m[1m [0m [1m [0m[1mAge[0m[1m [0m [1m [0m[1mIndexer         [0m
+────────────────────────────────────────────────────────────────────────────────
+[2m 1[0m[2m [0m  Movi…OOD             [36mtorrent[0m   [1;32m   300[0m   [36m  2.79 GiB[0m   10d  [2m [0m[2mTorrentLeech    [0m
+[2m 2[0m[2m [0m  Amél…-DL             [36mtorrent[0m   [1;32m 1,234[0m   [36m1023.95 M…[0m   13…  [2m [0m[2mPirate          [0m
+[2m 3[0m[2m [0m  映画…END             [36mtorrent[0m   [33m     ?[0m   [36m         ?[0m     ?  [2m [0m[2mX               [0m
+[2m 4[0m[2m [0m  Usen…020             [35musenet [0m   [2m     –[0m   [36m     512 B[0m   24h  [2m [0m[2mNZBgeek         [0m
+[2m 5[0m[2m [0m  Unkn…ing             [33munknown[0m   [33m     ?[0m   [36m  2.00 KiB[0m     ?  [2m [0m[2mSome Very Long I[0m
+[1m5 shown[0m[2m · 5 unique matches[0m[2m · 5 returned by Prowlarr[0m[33m · 1 already in library[0m[31m · 1 [0m
+[31msuspect (likely fake)[0m
+[2mFilters: protocol any[0m[2m · [0m[2msort newest[0m[2m · [0m[2mtorrent seeders ≥ 5[0m[2m · [0m[2mhiding suspect[0m
+[1mProwlarr results  [0m[1;36m“Show”[0m
+[1m  #[0m[1m [0m [1m [0m[1mRelease                        [0m[1m [0m [1m [0m[1m   Seeds[0m[1m [0m [1m [0m[1m       Size[0m[1m [0m [1m [0m[1m  Age[0m[1m [0m [1m [0m[1mIndexer[0m
+────────────────────────────────────────────────────────────────────────────────
+[2m  1[0m[2m [0m  Show.S01.1080p.WEB-DL.ENG-GRP     [32m      50[0m   [36m   1.40 GiB[0m       ?  [2m [0m[2mIdx    [0m
+[1m1 shown[0m[2m · 1,300 unique matches[0m[2m · 1,500 returned by Prowlarr[0m[2m · 100 duplicates [0m
+[2mremoved[0m[2m · 294 more not shown — use -n 295[0m
+[2m1,001 foreign language hidden[0m
+[2m1 episode hidden[0m
+[2m2 releases at other resolutions hidden[0m
+[33m1 suspect release hidden (unaired episode or archive file) — --include-suspect [0m
+[33mshows them[0m
+[2mFilters: protocol torrent[0m[2m · [0m[2msort quality[0m[2m · [0m[2mtorrent seeders ≥ 1,234[0m[2m · [0m[2m≤ 4.50 GiB[0m[2m [0m
+[2m· [0m[2mresolution 2160p,1080p[0m[2m · [0m[2mkind packs[0m[2m · [0m[2mEnglish only[0m[2m · [0m[2mincluding suspect[0m[2m · [0m
+[2mcategories 5000,2000[0m[2m · [0m[2mindexers [0m[2;36m“Alpha”[0m
+[1mProwlarr results  [0m[1;36mrecent releases[0m
+[33mNo releases matched.[0m
+[1m0 shown[0m[2m · 0 unique matches[0m[2m · 0 returned by Prowlarr[0m
+[2mFilters: protocol torrent[0m[2m · [0m[2msort seeders[0m[2m · [0m[2mtorrent seeders ≥ 5[0m[2m · [0m[2mhiding suspect[0m[2m [0m
+[2m· [0m[2mcategories 2000[0m
+
+[2m  1  Movie.2012.1080p.BluRay.x264-GOOD[0m[2m · [0m[2;36m2.79 GiB[0m[2m · [0m[1;2;32m300 seeds[0m[2m · [0m[2mTorrentLeech[0m
+[2m  2  Amélie.2001.1080p.WEB-DL[0m[2m · [0m[2;36m1023.95 MiB[0m[2m · [0m[1;2;32m1,234 seeds[0m[2m · [0m[2mPirate[0m
+[2m  3  映画映画映画映画映画映画映画…画映画映画映画映画映画XYZEND[0m[2m · [0m[2;36m?[0m[2m · [0m[2;36mtorrent[0m[2m · [0m[2mX[0m
+[2m  4  Usenet.Thing.2020[0m[2m · [0m[2;36m512 B[0m[2m · [0m[2;35musenet[0m[2m · [0m[2mNZBgeek[0m
+[2m  5  Unknown.Proto.Thing[0m[2m · [0m[2;36m2.00 KiB[0m[2m · [0m[2;33munknown[0m[2m · [0m[2mSome Very Long Indexe…[0m
+[1;33mInvalid selection: bad value[0m
+
+[1mReady to grab [0m[1;36m5[0m[1m releases[0m
+[1;36m   1[0m[1;36m [0m[1mMovie.2012.1080p.BluRay.x264-GOOD                                          [0m
+[1;36m     [0m[32m300 seeds[0m[2m · [0m[36m2.79 GiB[0m[2m · [0m10d[2m · [0m[2mTorrentLeech[0m[2m · hash [0m[2maaaaaaaaaaaa[0m              
+[1;36m   2[0m[1;36m [0m[1mAmélie.2001.1080p.WEB-DL                                                   [0m
+[1;36m     [0m[32m1,234 seeds[0m[2m · [0m[36m1023.95 MiB[0m[2m · [0m13mo[2m · [0m[2mPirate[0m[1;33m · in library: [0m[33mAmélie (2001)[0m      
+[1;36m   3[0m[1;36m [0m[1m映画映画映画映画映画映画映画映画映画映画映画映画映画映…映画映画映画映画映 …[0m
+[1;36m     [0m[33m? seeds[0m[2m · [0m[36m?[0m[2m · [0m?[2m · [0m[2mX[0m                                                        
+[1;36m   4[0m[1;36m [0m[1mUsenet.Thing.2020                                                          [0m
+[1;36m     [0m[35musenet[0m[2m · [0m[36m512 B[0m[2m · [0m24h[2m · [0m[2mNZBgeek[0m                                             
+[1;36m   5[0m[1;36m [0m[1mUnknown.Proto.Thing                                                        [0m
+[1;36m     [0m[33munknown protocol[0m[2m · [0m[36m2.00 KiB[0m[2m · [0m?[2m · [0m[2mSome Very Long Indexer Name Here[0m         
+
+[2m5 releases · seeders 300–1,234[0m
+[33mCancelled.[0m
+[1;32m✓ [0m[1;36m1. [0m[1;32mMovie.2012.1080p.BluRay.x264-GOOD[0m
+
+[1;33m1 handed to Prowlarr[0m[1;39m · 1 skipped[0m[1;39m · 1 failed[0m[1;39m · 1 shared-target pick omitted[0m
+
+[1;32m1 handed to Prowlarr[0m[1;39m · 0 skipped[0m[1;39m · 0 failed[0m
+[2mon disk[0m

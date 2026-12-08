@@ -20,8 +20,11 @@
 //! `divide_line`), `cells.py` (`set_cell_size`, `chop_cells`), `text.py`
 //! (`Text.wrap`, `truncate`, `rstrip_end`, `__rich_measure__`),
 //! `containers.py` (`Lines.justify`), `measure.py` (`Measurement`), and
-//! `padding.py`; the "dots" spinner frames and interval come from Rich's
-//! `_spinners.py`. Changes from the original: translated to Rust; reduced to
+//! `padding.py`. The "dots" spinner frames and interval come from Rich's
+//! `_spinners.py`, which takes them from cli-spinners
+//! (<https://github.com/sindresorhus/cli-spinners>), Copyright (c) Sindre
+//! Sorhus, MIT License; see `third_party/licenses/cli-spinners-MIT.txt`.
+//! Changes from the original: translated to Rust; reduced to
 //! the two table shapes used here (headed SIMPLE_HEAD without edges, and a
 //! collapsed-padding grid) with horizontal padding only; the all-unwrappable
 //! collapse path only; styles reduced to bold, dim, and standard foreground
@@ -39,15 +42,13 @@ use crate::models::{
 use crate::results::{ExclusionReason, FilteredResults, LaunchFilters, Suspicion};
 use crate::titles::{KindFilter, casefold};
 use chrono::Utc;
-use rustyline::error::ReadlineError;
-use rustyline::history::DefaultHistory;
-use rustyline::{Config, Editor};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+mod editor;
 use unicode_width::UnicodeWidthChar;
 
 /// Width of piped output when `COLUMNS` is unset.
@@ -58,6 +59,7 @@ const MAX_TITLE_LEN: usize = 110;
 /// Widest console honored. Terminals report at most `u16::MAX` columns; an
 /// explicit `COLUMNS` beyond it would only pad lines toward unbounded memory.
 const MAX_CONSOLE_WIDTH: usize = u16::MAX as usize;
+/// Rich's "dots" spinner, from cli-spinners (see the module notice).
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
@@ -97,25 +99,31 @@ pub struct Listing<'a> {
     pub library: &'a LibraryScan,
 }
 
+/// Reports the controlling terminal's current column count.
+pub type ColumnsProbe = Arc<dyn Fn() -> Option<usize> + Send + Sync>;
+
 /// Terminal facts that decide color, width, spinners, and prompting.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TerminalEnv {
     pub stdin_tty: bool,
     pub stdout_tty: bool,
     pub stderr_tty: bool,
-    /// Columns reported by the controlling terminal, when there is one.
-    pub terminal_columns: Option<usize>,
-    /// `TERM`, `NO_COLOR`, `COLUMNS`, `LINES`, `FORCE_COLOR`, `TTY_COMPATIBLE`.
+    /// Asked at each render, so output follows terminal resizes unless a
+    /// width is pinned (`COLUMNS`, pipes, dumb terminals).
+    pub terminal_columns: Option<ColumnsProbe>,
+    /// `TERM`, `NO_COLOR`, `COLUMNS`, `LINES`, `FORCE_COLOR`,
+    /// `TTY_COMPATIBLE`, `TTY_INTERACTIVE`.
     pub vars: BTreeMap<String, String>,
 }
 
-const ENV_VARS: [&str; 6] = [
+const ENV_VARS: [&str; 7] = [
     "TERM",
     "NO_COLOR",
     "COLUMNS",
     "LINES",
     "FORCE_COLOR",
     "TTY_COMPATIBLE",
+    "TTY_INTERACTIVE",
 ];
 
 impl TerminalEnv {
@@ -127,11 +135,13 @@ impl TerminalEnv {
         );
         // Only ask when a standard stream is a terminal: the size probe
         // otherwise falls back to spawning `tput`.
-        let terminal_columns = (stdin_tty || stdout_tty || stderr_tty)
-            .then(|| crossterm::terminal::size().ok())
-            .flatten()
-            .map(|(columns, _)| usize::from(columns))
-            .filter(|&columns| columns > 0);
+        let terminal_columns = (stdin_tty || stdout_tty || stderr_tty).then(|| {
+            Arc::new(|| {
+                crossterm::terminal::size()
+                    .ok()
+                    .map(|(columns, _)| usize::from(columns))
+            }) as ColumnsProbe
+        });
         let vars = ENV_VARS
             .iter()
             .filter_map(|&name| {
@@ -189,19 +199,37 @@ impl TerminalEnv {
         }
     }
 
-    /// Pipes default to a wide fixed width so logs keep whole titles; an
-    /// explicit `COLUMNS` wins; a dumb terminal without `LINES` is 80 wide.
-    fn width(&self, is_tty: bool) -> usize {
+    /// Rich's interactivity: a non-dumb terminal unless `TTY_INTERACTIVE`
+    /// forces it either way.
+    fn interactive(&self, is_tty: bool) -> bool {
+        match self.var("TTY_INTERACTIVE") {
+            Some("0") => false,
+            Some("1") => true,
+            _ => self.escapes(is_tty) && !self.dumb(is_tty),
+        }
+    }
+
+    /// A pinned width, or `None` to follow the terminal. Pipes default to a
+    /// wide fixed width so logs keep whole titles; an explicit `COLUMNS`
+    /// wins; a dumb terminal without `LINES` is 80 wide.
+    fn width(&self, is_tty: bool) -> Option<usize> {
         let fixed = if is_tty || self.var("COLUMNS").is_some() {
             self.number("COLUMNS")
         } else {
             Some(PIPE_WIDTH)
         };
         match fixed {
-            Some(width) if self.number("LINES").is_some() => width,
-            _ if self.dumb(is_tty) => 80,
-            Some(width) => width,
-            None => self.terminal_columns.unwrap_or(80),
+            Some(width) if self.number("LINES").is_some() => Some(width),
+            _ if self.dumb(is_tty) => Some(80),
+            fixed => fixed,
+        }
+    }
+
+    fn console(&self, is_tty: bool, no_color: bool) -> Console {
+        Console {
+            fixed: Mutex::new(self.width(is_tty)),
+            probe: self.terminal_columns.clone(),
+            ansi: self.ansi(is_tty, no_color),
         }
     }
 }
@@ -217,7 +245,7 @@ pub struct TerminalUi {
     err_console: Console,
     out: Mutex<Box<dyn Write + Send>>,
     err: Mutex<Box<dyn Write + Send>>,
-    editor: Mutex<Option<Editor<PromptHelper, DefaultHistory>>>,
+    editor: Mutex<editor::LineEditor>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -249,18 +277,12 @@ impl TerminalUi {
             stdin_tty: env.stdin_tty,
             stdout_tty: env.stdout_tty,
             columns_env: env.var("COLUMNS").is_some(),
-            spinner: !json && env.stdout_tty && env.escapes(true) && !env.dumb(env.stdout_tty),
-            out_console: Console::new(
-                env.width(env.stdout_tty),
-                env.ansi(env.stdout_tty, no_color),
-            ),
-            err_console: Console::new(
-                env.width(env.stderr_tty),
-                env.ansi(env.stderr_tty, no_color),
-            ),
+            spinner: !json && env.stdout_tty && env.interactive(env.stdout_tty),
+            out_console: env.console(env.stdout_tty, no_color),
+            err_console: env.console(env.stderr_tty, no_color),
             out: Mutex::new(out),
             err: Mutex::new(err),
-            editor: Mutex::new(None),
+            editor: Mutex::default(),
         }
     }
 
@@ -291,29 +313,30 @@ impl TerminalUi {
     }
 
     /// Await `work` behind a transient spinner on an interactive stdout.
-    /// Spinner drawing is cosmetic, so its write errors are ignored.
+    /// Spinner drawing is cosmetic, so its write errors are ignored. The
+    /// cursor stays visible: hiding it would need signal handling to undo
+    /// on Ctrl-C.
     pub async fn spin<F: Future>(&self, activity: Activity<'_>, work: F) -> F::Output {
         if !self.spinner {
             return work.await;
         }
-        struct Restore<'a>(&'a TerminalUi);
-        impl Drop for Restore<'_> {
+        struct Clear<'a>(&'a TerminalUi);
+        impl Drop for Clear<'_> {
             fn drop(&mut self) {
-                let _ = self.0.write_out("\r\x1b[2K\x1b[?25h");
+                let _ = self.0.write_out("\r\x1b[2K");
             }
         }
         let message = activity.text();
         let mut work = std::pin::pin!(work);
         let mut ticker = tokio::time::interval(SPINNER_INTERVAL);
-        let _ = self.write_out("\x1b[?25l");
-        let _restore = Restore(self);
+        let _clear = Clear(self);
         for frame in SPINNER_FRAMES.iter().cycle() {
             tokio::select! {
                 biased;
                 output = &mut work => return output,
                 _ = ticker.tick() => {
-                    let mut line = Text::styled(frame, GREEN);
-                    line.push(" ", PLAIN).extend(&message);
+                    let mut line = Text::default();
+                    line.push(frame, GREEN).push(" ", PLAIN).extend(&message);
                     let width = self.width().saturating_sub(1) as isize;
                     let line = set_cell_size(&line, width.min(line.cells() as isize));
                     let _ = self.write_out(&format!(
@@ -537,7 +560,8 @@ impl TerminalUi {
         let count = |n: usize| grouped(n as u64);
         let plural = |n: usize, suffix: &'static str| if n == 1 { "" } else { suffix };
 
-        let mut summary = Text::styled(&format!("{} shown", count(shown)), BOLD);
+        let mut summary = Text::default();
+        summary.push(&format!("{} shown", count(shown)), BOLD);
         summary.push(
             &format!(" · {} unique match{}", count(unique), plural(unique, "es")),
             DIM,
@@ -876,26 +900,19 @@ impl TerminalUi {
         }
     }
 
-    /// One edited line from the shared session editor; `None` at end of input.
+    /// One edited line from the session editor; `None` at end of input.
     /// Ctrl-C surfaces as `io::ErrorKind::Interrupted`.
     fn read_line(&self, prompt: &Text) -> io::Result<Option<String>> {
-        lock(&self.out).flush()?;
-        let styled = self.out_console.ansi.render(prompt);
-        let mut editor = lock(&self.editor);
-        let editor = match &mut *editor {
-            Some(editor) => editor,
-            empty => {
-                let config = Config::builder().auto_add_history(true).build();
-                let mut created = Editor::with_config(config).map_err(readline_error)?;
-                created.set_helper(Some(PromptHelper));
-                empty.insert(created)
-            }
+        let console = &self.out_console;
+        let width = console.width();
+        let layout = editor::Layout {
+            origin: prompt.cells() % width.max(1),
+            width,
+            addressable: console.ansi != Ansi::Off,
         };
-        match editor.readline(&(prompt.plain(), styled)) {
-            Ok(line) => Ok(Some(line)),
-            Err(ReadlineError::Eof) => Ok(None),
-            Err(error) => Err(readline_error(error)),
-        }
+        let mut out = lock(&self.out);
+        out.write_all(console.ansi.render(prompt).as_bytes())?;
+        lock(&self.editor).read_line(&mut **out, layout)
     }
 
     pub fn cancelled(&self) -> io::Result<()> {
@@ -957,26 +974,6 @@ impl TerminalUi {
         self.write_out(&buf)
     }
 }
-
-fn readline_error(error: ReadlineError) -> io::Error {
-    match error {
-        ReadlineError::Io(error) => error,
-        ReadlineError::Interrupted => io::Error::new(io::ErrorKind::Interrupted, "interrupted"),
-        other => io::Error::other(other),
-    }
-}
-
-/// Lets the editor draw the styled prompt; no completion, hints, or validation.
-struct PromptHelper;
-impl rustyline::completion::Completer for PromptHelper {
-    type Candidate = String;
-}
-impl rustyline::hint::Hinter for PromptHelper {
-    type Hint = String;
-}
-impl rustyline::highlight::Highlighter for PromptHelper {}
-impl rustyline::validate::Validator for PromptHelper {}
-impl rustyline::Helper for PromptHelper {}
 
 impl Activity<'_> {
     fn text(self) -> Text {
@@ -1150,22 +1147,27 @@ fn cell_len(s: &str) -> usize {
     s.chars().map(char_cells).sum()
 }
 
-/// Characters with their resolved styles.
+/// Characters with their resolved styles, plus the text's own base style,
+/// which (as with Rich's `Text(..., style=...)`) underlies everything later
+/// appended to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Text(Vec<(char, Style)>);
+struct Text(Vec<(char, Style)>, Style);
 
 impl Text {
     fn styled(s: &str, style: Style) -> Self {
-        Self(s.chars().map(|c| (c, style)).collect())
+        Self(s.chars().map(|c| (c, style)).collect(), style)
     }
 
     fn push(&mut self, s: &str, style: Style) -> &mut Self {
+        let style = style.over(self.1);
         self.0.extend(s.chars().map(|c| (c, style)));
         self
     }
 
     fn extend(&mut self, other: &Text) -> &mut Self {
-        self.0.extend_from_slice(&other.0);
+        let base = self.1;
+        self.0
+            .extend(other.0.iter().map(|&(c, style)| (c, style.over(base))));
         self
     }
 
@@ -1185,7 +1187,7 @@ impl Text {
     }
 
     fn spaces(count: usize) -> Self {
-        Self(vec![(' ', PLAIN); count])
+        Self(vec![(' ', PLAIN); count], PLAIN)
     }
 
     /// Strip up to `excess` trailing whitespace characters once the text is
@@ -1359,7 +1361,7 @@ fn wrap(
             .into_iter()
             .chain([chars.len()])
         {
-            let mut line = Text(text.0[start..end].to_vec());
+            let mut line = Text(text.0[start..end].to_vec(), text.1);
             line.rstrip_end(width.max(0) as usize);
             lines.push(line);
             start = end;
@@ -1395,25 +1397,28 @@ fn wrap(
 
 /// One output stream's width and styling.
 struct Console {
-    width: AtomicUsize,
+    /// A pinned width; `None` asks the terminal each time.
+    fixed: Mutex<Option<usize>>,
+    probe: Option<ColumnsProbe>,
     ansi: Ansi,
 }
 
 impl Console {
-    fn new(width: usize, ansi: Ansi) -> Self {
-        Self {
-            width: AtomicUsize::new(width.min(MAX_CONSOLE_WIDTH)),
-            ansi,
-        }
-    }
-
     fn width(&self) -> usize {
-        self.width.load(Ordering::Relaxed)
+        let width = match *lock(&self.fixed) {
+            Some(width) => width,
+            None => self
+                .probe
+                .as_ref()
+                .and_then(|probe| probe())
+                .filter(|&columns| columns > 0)
+                .unwrap_or(80),
+        };
+        width.min(MAX_CONSOLE_WIDTH)
     }
 
     fn set_width(&self, width: usize) {
-        self.width
-            .store(width.min(MAX_CONSOLE_WIDTH), Ordering::Relaxed)
+        *lock(&self.fixed) = Some(width);
     }
 
     fn blank(&self, buf: &mut String) {

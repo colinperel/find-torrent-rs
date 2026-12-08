@@ -98,6 +98,38 @@ ui.render_confirmation(base, [0, 2], [None]*5)
 ui.warning("a long warning message that certainly needs to wrap across several lines of output")
 out["interactive40"] = buf.getvalue()
 out["interactive40_err"] = ebuf.getvalue()
+# Styled renders: color terminals with and without NO_COLOR.
+def ui_styled(width, no_color):
+    os.environ.pop("COLUMNS", None)
+    ui = TerminalUI(no_color=no_color, json_output=False)
+    buf = io.StringIO(); ebuf = io.StringIO()
+    kw = dict(force_terminal=True, color_system="standard", no_color=no_color, highlight=False, markup=False, width=width)
+    ui.console = Console(file=buf, **kw)
+    ui.error_console = Console(file=ebuf, **kw)
+    ui.stdout_piped = False
+    return ui, buf, ebuf
+
+for suffix, no_color in [("color", False), ("nocolor", True)]:
+    ui, buf, ebuf = ui_styled(80, no_color)
+    results(ui, base, parse_args(["movie", "--protocol", "any"]), lib=[None, "Amélie (2001)", None, None, None], sus=[None, None, Suspicion(SuspectReason.ARCHIVE, "iso"), None, None])
+    results(ui, [rel("Show.S01.1080p.WEB-DL.ENG-GRP")], parse_args(["Show", "--resolution", "1080p,2160p", "--kind", "packs", "--english-only", "--include-suspect", "--max-size", "4.5G", "--categories", "tv,2000", "--min-seeders", "1234"]),
+       prep=dict(received_count=1500, filtered_count=1400, deduplicated_count=1300, suspect_count=1, foreign_count=1001, kind_count=1, resolution_count=2),
+       matched=[IndexerRef(1, "Alpha", True)])
+    results(ui, [], parse_args(["--browse", "-c", "movies"]), prep=dict(received_count=0, filtered_count=0, deduplicated_count=0))
+    ui.render_selection_list(base)
+    ui.invalid_selection("bad value")
+    ui.render_confirmation(base, [0, 1, 2, 3, 4], [None, "Amélie (2001)", None, None, None])
+    ui.cancelled()
+    ui.grab_succeeded(1, base[0])
+    ui.grab_failed(2, base[1], "outcome is unknown")
+    ui.final_summary(GrabSummary(requested=3, attempted=2, succeeded=1, skipped=1, shared=1))
+    ui.final_summary(GrabSummary(requested=1, attempted=1, succeeded=1, skipped=0, shared=0))
+    ui.show_status("on disk")
+    ui.warning("careful\nsecond")
+    ui.error("bad thing")
+    out[f"styled_{suffix}"] = buf.getvalue()
+    out[f"styled_{suffix}_err"] = ebuf.getvalue()
+
 for name, value in out.items():
     if isinstance(value, str):
         with open(os.path.join(sys.argv[1], f"{name}.txt"), "w", encoding="utf-8") as golden:
