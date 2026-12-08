@@ -1,0 +1,1034 @@
+//! The rows on screen: the cached response narrowed by the local filters,
+//! plus the picks, encode groups, library matches and suspect flags.
+//! No terminal, no network.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use chrono::NaiveDate;
+
+use crate::airdates::{ShowSchedule, local_today};
+use crate::formatting::grouped;
+use crate::library::LibraryScan;
+use crate::models::{ContentKey, Magnitude, Release};
+use crate::results::{ExclusionReason, Filters, Overlays, Suspicion, filter_results, suspicion};
+use crate::titles::{
+    EncodeIdentity, Kind, KindFilter, casefold, encode_identity, query_season, release_kind,
+};
+use crate::tui::state::{ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key};
+
+/// The most rows `+` can show.
+pub const SHOW_CEILING: usize = 500;
+
+/// Counts the summary reports for the derived rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreparedCounts {
+    /// Every derived row, folded alternates included.
+    pub displayed: usize,
+    /// Listings received, counting those that named another episode.
+    pub received_count: usize,
+    pub filtered_count: usize,
+    pub deduplicated_count: usize,
+}
+
+/// Where the cursor was, by listing identity, so it can follow the same
+/// release across a re-rank, a re-filter or a streamed reply.
+#[derive(Clone)]
+pub struct CursorAnchor {
+    id: ReleaseId,
+    listing: Option<ListingKey>,
+    group: Option<EncodeIdentity>,
+    content: Option<ContentKey>,
+    selected: bool,
+}
+
+// Listing and content keys may carry tracker credentials.
+impl std::fmt::Debug for CursorAnchor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CursorAnchor")
+            .field("id", &self.id)
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CursorAnchor {
+    pub fn of(row: &ResultRow) -> Self {
+        Self {
+            id: row.id,
+            listing: listing_key(&row.release),
+            group: row
+                .group
+                .clone()
+                .or_else(|| encode_identity(&row.release.title)),
+            content: row.release.content_key(),
+            selected: row.selected,
+        }
+    }
+}
+
+/// For rows arriving from a search: a cursor still on the first row stays on
+/// the first row (the best so far) instead of following that release down the
+/// list, unless that release is picked.
+pub fn keep_top(anchor: Option<CursorAnchor>, cursor_row: usize) -> Option<CursorAnchor> {
+    anchor.filter(|anchor| cursor_row != 0 || anchor.selected)
+}
+
+struct MatchCache {
+    library: Option<Arc<LibraryScan>>,
+    schedule: Option<ShowSchedule>,
+    today: NaiveDate,
+    matches: HashMap<String, Option<String>>,
+}
+
+impl MatchCache {
+    fn same_context(
+        &self,
+        library: &Arc<LibraryScan>,
+        schedule: Option<&ShowSchedule>,
+        today: NaiveDate,
+    ) -> bool {
+        self.library
+            .as_ref()
+            .is_some_and(|cached| Arc::ptr_eq(cached, library))
+            && match (&self.schedule, schedule) {
+                (None, None) => true,
+                (Some(cached), Some(schedule)) => cached.same_snapshot(schedule),
+                _ => false,
+            }
+            && self.today == today
+    }
+}
+
+pub struct RowModel {
+    pub library: Option<Arc<LibraryScan>>,
+    pub library_warnings: Vec<String>,
+    pub show_limit: usize,
+    /// The first `+`/`-` (or `--show`) fixes the row count for the session.
+    pub show_manual: bool,
+    pub has_packs_and_episodes: bool,
+    pub hidden_reasons: Vec<String>,
+    /// Suspects among the rows that reached the suspect filter, and how many
+    /// of them it hid (0 while `x` shows them).
+    pub suspect_total: usize,
+    pub suspect_hidden: usize,
+    pub foreign_total: usize,
+    pub foreign_hidden: usize,
+    pub library_hidden: usize,
+    pub kind_hidden: usize,
+    pub resolution_hidden: usize,
+    pub season_hidden: usize,
+    outcome: Option<SearchOutcome>,
+    prepared: Option<PreparedCounts>,
+    /// Kept rows with the library hide undone, capped like the rows.
+    unhidden: usize,
+    /// Marks survive hiding: rows are rebuilt from these listings.
+    selected_keys: HashSet<ListingKey>,
+    expanded_groups: HashSet<EncodeIdentity>,
+    /// Every derived row, by encode group; the head first.
+    groups: Vec<Vec<ResultRow>>,
+    /// `(group, member)` of each row on screen, in table order.
+    visible: Vec<(usize, usize)>,
+    clock: Box<dyn Fn() -> NaiveDate + Send>,
+    today: NaiveDate,
+    matches: RefCell<Option<MatchCache>>,
+}
+
+impl RowModel {
+    pub fn new(show_limit: usize, show_explicit: bool) -> Self {
+        Self {
+            library: None,
+            library_warnings: Vec::new(),
+            show_limit,
+            show_manual: show_explicit,
+            has_packs_and_episodes: false,
+            hidden_reasons: Vec::new(),
+            suspect_total: 0,
+            suspect_hidden: 0,
+            foreign_total: 0,
+            foreign_hidden: 0,
+            library_hidden: 0,
+            kind_hidden: 0,
+            resolution_hidden: 0,
+            season_hidden: 0,
+            outcome: None,
+            prepared: None,
+            unhidden: 0,
+            selected_keys: HashSet::new(),
+            expanded_groups: HashSet::new(),
+            groups: Vec::new(),
+            visible: Vec::new(),
+            clock: Box::new(local_today),
+            today: local_today(),
+            matches: RefCell::new(None),
+        }
+    }
+
+    /// Today, for the unaired check; replaceable so tests pin the date.
+    pub fn set_clock(&mut self, clock: Box<dyn Fn() -> NaiveDate + Send>) {
+        self.today = clock();
+        self.clock = clock;
+    }
+
+    /// The date the current rows were derived against.
+    pub fn today(&self) -> NaiveDate {
+        self.today
+    }
+
+    /// The clock's date now (Up Next compares it to its cache).
+    pub fn clock_today(&self) -> NaiveDate {
+        (self.clock)()
+    }
+
+    pub fn outcome(&self) -> Option<&SearchOutcome> {
+        self.outcome.as_ref()
+    }
+
+    pub fn prepared(&self) -> Option<&PreparedCounts> {
+        self.prepared.as_ref()
+    }
+
+    /// How many rows would show with the library hide undone.
+    pub fn unhidden_count(&self) -> usize {
+        self.unhidden
+    }
+
+    // ── rows on screen ───────────────────────────────────────────────
+
+    pub fn rows(&self) -> impl ExactSizeIterator<Item = &ResultRow> + '_ {
+        self.visible.iter().map(|&(g, m)| &self.groups[g][m])
+    }
+
+    pub fn row(&self, index: usize) -> Option<&ResultRow> {
+        let &(g, m) = self.visible.get(index)?;
+        Some(&self.groups[g][m])
+    }
+
+    pub fn len(&self) -> usize {
+        self.visible.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.visible.is_empty()
+    }
+
+    /// Alternates hidden in collapsed groups.
+    pub fn folded_count(&self) -> usize {
+        self.groups.iter().map(Vec::len).sum::<usize>() - self.visible.len()
+    }
+
+    // ── suspects ─────────────────────────────────────────────────────
+
+    /// Why `release` looks fake, against this outcome's TVmaze answer.
+    pub fn suspect(&self, release: &Release) -> Option<Suspicion> {
+        let schedule = self.outcome.as_ref().and_then(|o| o.schedule.as_ref());
+        suspicion(release, schedule, self.today)
+    }
+
+    pub fn suspect_shown_count(&self) -> usize {
+        self.rows().filter(|row| row.suspect.is_some()).count()
+    }
+
+    // ── library ──────────────────────────────────────────────────────
+
+    /// The TVmaze progress line for the outcome's show, if any.
+    pub fn show_status(&self, width: usize) -> Option<Arc<str>> {
+        let library = self.library.as_ref()?;
+        let outcome = self.outcome.as_ref()?;
+        library.show_status(outcome.schedule.as_ref(), self.today, width)
+    }
+
+    /// True once a scan has run and at least one root was readable.
+    pub fn library_check_active(&self) -> bool {
+        self.library
+            .as_ref()
+            .is_some_and(|library| library.describe().is_some())
+    }
+
+    pub fn library_match(&self, release: &Release) -> Option<String> {
+        if !self.library_check_active() {
+            return None;
+        }
+        let library = self.library.as_ref()?;
+        let schedule = self.outcome.as_ref().and_then(|o| o.schedule.as_ref());
+        let mut cache = self.matches.borrow_mut();
+        if !cache
+            .as_ref()
+            .is_some_and(|cache| cache.same_context(library, schedule, self.today))
+        {
+            *cache = Some(MatchCache {
+                library: Some(library.clone()),
+                schedule: schedule.cloned(),
+                today: self.today,
+                matches: HashMap::new(),
+            });
+        }
+        let cache = cache.as_mut()?;
+        cache
+            .matches
+            .entry(release.title.clone())
+            .or_insert_with(|| library.match_title(&release.title, schedule, Some(self.today)))
+            .clone()
+    }
+
+    /// Library matches among the rows on screen: the rows that carry ◆.
+    /// Hidden matches are "N hidden in library" instead.
+    pub fn in_library_count(&self) -> usize {
+        if !self.library_check_active() {
+            return 0;
+        }
+        self.rows()
+            .filter(|row| self.library_match(&row.release).is_some())
+            .count()
+    }
+
+    // ── deriving ─────────────────────────────────────────────────────
+
+    /// The season the rows' own request names, when filtering is on.
+    pub fn query_season(&self, filters: &TuiFilters) -> Option<u32> {
+        if !filters.season_only {
+            return None;
+        }
+        query_season(&self.outcome.as_ref()?.request.query)
+    }
+
+    /// Re-rank and re-narrow `outcome`: local, never a request.
+    ///
+    /// `default_rows` runs once the outcome and today's date are installed
+    /// (the show status it budgets for depends on both), and only while the
+    /// row count is automatic.
+    pub fn derive(
+        &mut self,
+        outcome: Option<SearchOutcome>,
+        filters: &TuiFilters,
+        default_rows: impl FnOnce(&RowModel) -> usize,
+    ) {
+        let same = match (&self.outcome, &outcome) {
+            (Some(old), Some(new)) => old.same_listings(new),
+            _ => false,
+        };
+        if !same {
+            *self.matches.get_mut() = None;
+        }
+        self.outcome = outcome;
+        self.hidden_reasons.clear();
+        self.suspect_total = 0;
+        self.suspect_hidden = 0;
+        self.foreign_total = 0;
+        self.foreign_hidden = 0;
+        self.library_hidden = 0;
+        self.kind_hidden = 0;
+        self.resolution_hidden = 0;
+        self.season_hidden = 0;
+        self.today = (self.clock)();
+        self.has_packs_and_episodes = false;
+        let Some(outcome) = self.outcome.clone() else {
+            self.prepared = None;
+            self.groups.clear();
+            self.visible.clear();
+            self.unhidden = 0;
+            return;
+        };
+        let (mut packs, mut episodes) = (false, false);
+        for release in outcome.releases.iter() {
+            match release_kind(&release.title) {
+                Kind::Pack => packs = true,
+                Kind::Episode => episodes = true,
+                _ => {}
+            }
+            if packs && episodes {
+                self.has_packs_and_episodes = true;
+                break;
+            }
+        }
+        if !self.show_manual {
+            let available = default_rows(self);
+            self.show_limit = available.min(outcome.releases.len());
+        }
+        let releases = &outcome.releases[..];
+        let hide = filters.hide_in_library && self.library_check_active();
+        let filtered = {
+            let schedule = outcome.schedule.as_ref();
+            let today = self.today;
+            let suspect = move |release: &Release| suspicion(release, schedule, today);
+            let in_library = |release: &Release| self.library_match(release).is_some();
+            let marked = |release: &Release| self.is_marked(release);
+            filter_results(
+                releases,
+                &Filters {
+                    protocol_filter: filters.protocol_filter,
+                    sort_order: filters.sort_order,
+                    min_seeders: filters.min_seeders.clone(),
+                    max_size_bytes: filters.max_size_bytes.clone(),
+                    prefer_english: !(outcome.request.browse || filters.sort_explicit),
+                    title_contains: filters.title_contains.clone(),
+                    season: self.query_season(filters),
+                    hide_suspect: filters.hide_suspect,
+                    english_only: filters.english_only,
+                    kind: filters.kind,
+                    resolution: filters.resolution.clone(),
+                },
+                Overlays {
+                    suspect: Some(&suspect),
+                    in_library: hide.then_some(&in_library as &dyn Fn(&Release) -> bool),
+                    prefer_listing: (!self.selected_keys.is_empty())
+                        .then_some(&marked as &dyn Fn(&Release) -> bool),
+                },
+            )
+        };
+        use ExclusionReason as Reason;
+        self.suspect_total = filtered.suspect_total;
+        self.suspect_hidden = filtered.count(Reason::Suspect);
+        self.foreign_total = filtered.foreign_total;
+        self.foreign_hidden = filtered.count(Reason::English);
+        self.season_hidden = filtered.count(Reason::Season);
+        self.kind_hidden = filtered.count(Reason::Kind);
+        self.resolution_hidden = filtered.count(Reason::Resolution);
+        self.library_hidden = filtered.count(Reason::Library);
+        let kind_label = if filters.kind == KindFilter::Packs {
+            "episode"
+        } else {
+            "pack"
+        };
+        let suffix = if self.kind_hidden != 1 { "s" } else { "" };
+        // "(l)" names the key that shows them, as "(+)" does for the cap.
+        let label = |reason: Reason| match reason {
+            Reason::Protocol => format!("non-{}", filters.protocol_filter.as_str()),
+            Reason::Seeders => format!("under {} seeders", grouped(&filters.min_seeders)),
+            Reason::Size => "over size / unknown".into(),
+            Reason::Duplicate => "duplicates".into(),
+            Reason::Title => "not title match".into(),
+            Reason::Season => "other seasons".into(),
+            Reason::Suspect => "suspect".into(),
+            Reason::English => "foreign language".into(),
+            Reason::Kind => format!("{kind_label}{suffix} hidden"),
+            Reason::Resolution => "at other resolutions hidden (v)".into(),
+            Reason::Library => "hidden in library (l)".into(),
+        };
+        self.hidden_reasons = filtered
+            .hidden
+            .iter()
+            .filter(|&(_, &count)| count > 0)
+            .map(|(&reason, &count)| format!("{} {}", grouped(count), label(reason)))
+            .collect();
+        if outcome.other_episodes > 0 {
+            self.hidden_reasons.insert(
+                0,
+                format!("{} not exact episode", grouped(outcome.other_episodes)),
+            );
+        }
+        let groups = encode_groups(releases, &filtered.kept);
+        let mut show = self.show_limit;
+        if !self.show_manual {
+            for (position, (_, members)) in groups.iter().enumerate() {
+                if position + 1 > show && members.iter().any(|&i| self.is_marked(&releases[i])) {
+                    show = position + 1;
+                }
+            }
+            self.show_limit = show;
+        }
+        let over = groups.len().saturating_sub(show);
+        if over > 0 {
+            self.hidden_reasons
+                .push(format!("{} over row cap (+)", grouped(over)));
+        }
+        self.unhidden = filtered.unhidden.len().min(show);
+        self.groups = groups
+            .iter()
+            .take(show)
+            .map(|(key, members)| {
+                members
+                    .iter()
+                    .enumerate()
+                    .map(|(member, &i)| ResultRow {
+                        position: 0,
+                        release: releases[i].clone(),
+                        id: outcome.release_ids[i],
+                        selected: self.is_marked(&releases[i]),
+                        suspect: filtered.flags[i].clone(),
+                        group: key.clone(),
+                        group_size: members.len(),
+                        alternate_number: member,
+                        expanded: false,
+                        folded_picks: 0,
+                    })
+                    .collect()
+            })
+            .collect();
+        self.project_rows();
+        self.prepared = Some(PreparedCounts {
+            displayed: self.groups.iter().map(Vec::len).sum(),
+            received_count: releases.len() + outcome.other_episodes,
+            filtered_count: filtered.filtered_count,
+            deduplicated_count: filtered.deduplicated_count,
+        });
+    }
+
+    fn project_rows(&mut self) {
+        self.visible.clear();
+        for (g, group) in self.groups.iter_mut().enumerate() {
+            let Some((head, alternates)) = group.split_first_mut() else {
+                continue;
+            };
+            head.expanded = head
+                .group
+                .as_ref()
+                .is_some_and(|key| self.expanded_groups.contains(key));
+            head.folded_picks = if head.expanded {
+                0
+            } else {
+                alternates.iter().filter(|row| row.selected).count()
+            };
+            head.position = self.visible.len() + 1;
+            self.visible.push((g, 0));
+            for (m, row) in alternates.iter_mut().enumerate() {
+                row.expanded = head.expanded;
+                if row.expanded {
+                    row.position = self.visible.len() + 1;
+                    self.visible.push((g, m + 1));
+                } else {
+                    row.position = head.position;
+                }
+            }
+        }
+    }
+
+    /// `z` on a grouped row: expand or fold its encodes. False when the row
+    /// is not in a group.
+    pub fn toggle_group(&mut self, index: usize) -> bool {
+        let Some(key) = self.row(index).and_then(|row| row.group.clone()) else {
+            return false;
+        };
+        if !self.expanded_groups.remove(&key) {
+            self.expanded_groups.insert(key);
+        }
+        self.project_rows();
+        true
+    }
+
+    /// Whether the session expanded this encode group.
+    pub fn is_expanded(&self, group: &EncodeIdentity) -> bool {
+        self.expanded_groups.contains(group)
+    }
+
+    // ── picks ────────────────────────────────────────────────────────
+
+    /// Every picked row, folded alternates included. Collapsing a group is
+    /// display only; filters and the cap can make a pick unavailable, never
+    /// reassign it.
+    pub fn picked(&self) -> Vec<&ResultRow> {
+        self.groups
+            .iter()
+            .flatten()
+            .filter(|row| row.selected)
+            .collect()
+    }
+
+    /// Whether any listing is marked, shown or not.
+    pub fn has_marks(&self) -> bool {
+        !self.selected_keys.is_empty()
+    }
+
+    fn is_marked(&self, release: &Release) -> bool {
+        !self.selected_keys.is_empty()
+            && listing_key(release).is_some_and(|key| self.selected_keys.contains(&key))
+    }
+
+    /// Mark or unmark the row on screen at `index`. False (and unchanged)
+    /// when it cannot be grabbed.
+    pub fn set_selected(&mut self, index: usize, selected: bool) -> bool {
+        let Some(&(g, m)) = self.visible.get(index) else {
+            return false;
+        };
+        let row = &mut self.groups[g][m];
+        let Some(key) = listing_key(&row.release) else {
+            return false;
+        };
+        row.selected = selected;
+        if selected {
+            self.selected_keys.insert(key);
+        } else {
+            self.selected_keys.remove(&key);
+        }
+        true
+    }
+
+    /// `a`: mark every grabbable row on screen. Returns how many were not
+    /// grabbable and so skipped.
+    pub fn select_all(&mut self) -> usize {
+        let mut skipped = 0;
+        for index in 0..self.visible.len() {
+            if !self.set_selected(index, true) {
+                skipped += 1;
+            }
+        }
+        skipped
+    }
+
+    /// Unmark a finished batch's picks. Returns the rows on screen whose
+    /// mark or badge changed.
+    pub fn finish_picks<'a>(
+        &mut self,
+        picks: impl IntoIterator<Item = &'a ResultRow>,
+    ) -> Vec<usize> {
+        let keys: HashSet<ListingKey> = picks
+            .into_iter()
+            .filter_map(ResultRow::listing_key)
+            .collect();
+        for key in &keys {
+            self.selected_keys.remove(key);
+        }
+        let mut refresh = Vec::new();
+        for (g, group) in self.groups.iter_mut().enumerate() {
+            let mut finished = Vec::new();
+            for (m, row) in group.iter_mut().enumerate() {
+                if row.listing_key().is_some_and(|key| keys.contains(&key)) {
+                    row.selected = false;
+                    finished.push((g, m));
+                }
+            }
+            if finished.is_empty() {
+                continue;
+            }
+            // A finished folded pick changes the head's badge, not its mark.
+            if group[0].expanded {
+                refresh.extend(finished);
+            } else {
+                refresh.push((g, 0));
+            }
+        }
+        self.project_rows();
+        refresh
+            .into_iter()
+            .filter_map(|cell| self.visible.iter().position(|&shown| shown == cell))
+            .collect()
+    }
+
+    /// A new search: picks and expansion belonged to the old results.
+    pub fn reset_view(&mut self) {
+        self.clear_marks();
+        self.expanded_groups.clear();
+    }
+
+    pub fn clear_marks(&mut self) {
+        self.selected_keys.clear();
+        for row in self.groups.iter_mut().flatten() {
+            row.selected = false;
+            row.folded_picks = 0;
+        }
+    }
+
+    // ── the row cap ──────────────────────────────────────────────────
+
+    /// `+`/`-`: change the row cap within the cached response. Returns the
+    /// ceiling when the cap changed (and is now fixed for the session); the
+    /// caller re-derives.
+    pub fn bump_show(&mut self, delta: isize) -> Option<usize> {
+        let outcome = self.outcome.as_ref()?;
+        let ceiling = SHOW_CEILING.min(outcome.releases.len());
+        let new_limit = if delta > 0 {
+            if self.show_limit >= ceiling {
+                return None;
+            }
+            self.show_limit
+                .saturating_add(delta.unsigned_abs())
+                .min(ceiling)
+        } else {
+            self.show_limit
+                .min(ceiling)
+                .saturating_sub(delta.unsigned_abs())
+                .max(1)
+        };
+        if new_limit == self.show_limit {
+            return None;
+        }
+        self.show_limit = new_limit;
+        self.show_manual = true;
+        Some(ceiling)
+    }
+
+    // ── cursor identity ──────────────────────────────────────────────
+
+    pub fn anchor(&self, index: usize) -> Option<CursorAnchor> {
+        self.row(index).map(CursorAnchor::of)
+    }
+
+    /// The row the cursor belongs on: the anchor's exact listing, else its
+    /// encode group (when the alternate is folded), else a mirror of the same
+    /// content; the top otherwise.
+    pub fn anchor_index(&self, anchor: Option<&CursorAnchor>) -> usize {
+        let Some(anchor) = anchor else { return 0 };
+        let rows: Vec<&ResultRow> = self.rows().collect();
+        if let Some(index) = rows.iter().position(|row| {
+            row.id == anchor.id
+                || anchor
+                    .listing
+                    .as_ref()
+                    .is_some_and(|key| listing_key(&row.release).as_ref() == Some(key))
+        }) {
+            return index;
+        }
+        if let Some(group) = &anchor.group
+            && let Some(index) = rows
+                .iter()
+                .position(|row| row.group.as_ref() == Some(group))
+        {
+            return index;
+        }
+        // A duplicate may replace the row in the results, but never its pick.
+        if let Some(content) = &anchor.content
+            && let Some(index) = rows
+                .iter()
+                .position(|row| row.release.content_key().as_ref() == Some(content))
+        {
+            return index;
+        }
+        0
+    }
+}
+
+type Group = (Option<EncodeIdentity>, Vec<usize>);
+
+/// Group ranked releases (indices into `releases`, in rank order) without
+/// treating ambiguous listings as encodes.
+fn encode_groups(releases: &[Release], ranked: &[usize]) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut by_media: HashMap<EncodeIdentity, usize> = HashMap::new();
+    for &i in ranked {
+        match encode_identity(&releases[i].title) {
+            None => groups.push((None, vec![i])),
+            Some(media) => match by_media.get(&media) {
+                Some(&at) => groups[at].1.push(i),
+                None => {
+                    by_media.insert(media.clone(), groups.len());
+                    groups.push((Some(media), vec![i]));
+                }
+            },
+        }
+    }
+    let mut distinct: Vec<Group> = Vec::new();
+    for (media, mut members) in groups {
+        if members.len() == 1 {
+            distinct.push((None, members));
+            continue;
+        }
+        // Repeated encode names or download targets aren't evidence of a
+        // new encode. Leave those listings separately accessible.
+        members.sort_by_key(|&i| !releases[i].can_grab());
+        let mut names: HashSet<String> = HashSet::new();
+        let mut targets: HashSet<(&Magnitude, &str)> = HashSet::new();
+        let mut encodes = Vec::new();
+        for i in members {
+            let release = &releases[i];
+            let name = casefold(&release.title);
+            let target = release.grab_target();
+            if names.contains(&name) || target.is_some_and(|t| targets.contains(&t)) {
+                distinct.push((None, vec![i]));
+                continue;
+            }
+            encodes.push(i);
+            names.insert(name);
+            targets.extend(target);
+        }
+        distinct.push((media.filter(|_| encodes.len() > 1), encodes));
+    }
+    let rank: HashMap<usize, usize> = ranked
+        .iter()
+        .enumerate()
+        .map(|(position, &i)| (i, position))
+        .collect();
+    distinct.sort_by_key(|(_, members)| rank[&members[0]]);
+    distinct
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ProtocolFilter, ReleaseProtocol, SortOrder};
+    use crate::tui::state::SearchRequest;
+
+    fn release(title: &str, guid: &str, seeders: u64, hash: Option<String>) -> Release {
+        let mut payload = serde_json::json!({
+            "title": title, "indexer": "Fixture", "protocol": "torrent",
+            "guid": guid, "indexerId": 1, "seeders": seeders, "size": 1_000_000_000u64,
+        });
+        if let Some(hash) = hash {
+            payload["infoHash"] = hash.into();
+        }
+        Release::from_payload(&payload).expect("valid fixture")
+    }
+
+    fn filters() -> TuiFilters {
+        let mut filters =
+            TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 0u64.into(), None);
+        filters.english_only = false;
+        filters
+    }
+
+    fn outcome(releases: Vec<Release>, browse: bool) -> SearchOutcome {
+        SearchOutcome::new(SearchRequest::new("", browse, None, None), releases, None)
+    }
+
+    fn titles(model: &RowModel) -> Vec<&str> {
+        model.rows().map(|row| row.release.title.as_str()).collect()
+    }
+
+    fn model() -> RowModel {
+        let mut model = RowModel::new(10, true);
+        model.set_clock(Box::new(|| {
+            NaiveDate::from_ymd_opt(2026, 10, 23).unwrap_or_default()
+        }));
+        model
+    }
+
+    // Oracle: test_encode_group_requires_exact_unambiguous_media.
+    #[test]
+    fn encode_groups_require_exact_unambiguous_media() {
+        let cases = [
+            ("Show.S01E02.1080p", "show S1E002 720p", true),
+            ("Show.S01E01-E03.1080p", "Show.S01E01E02E03.720p", true),
+            ("Show.S01E01-E03.1080p", "Show.S01E01E03.720p", false),
+            ("Show.S01E01.1080p", "Show.S02E01.720p", false),
+            ("Show.S01.1080p", "Show.S01.720p", false),
+            (
+                "Film.Part.Two.2024.1080p",
+                "film part two (2024) 720p",
+                true,
+            ),
+            ("1917.2019.1080p", "1917 (2019) 720p", true),
+            ("Movie.2024.1080p", "Movie.2013.720p", false),
+            ("Movie.2024.1080p", "Movie.2024.720p.Directors.Cut", false),
+            ("News.2024.09.10.1080p", "News.2024.09.10.720p", false),
+            ("C++.2024.1080p", "C.2024.720p", false),
+        ];
+        for (left, right, same) in cases {
+            let releases = vec![
+                release(left, "release-1", 10, Some(format!("{:040x}", 1))),
+                release(right, "release-2", 10, Some(format!("{:040x}", 2))),
+            ];
+            let mut model = model();
+            model.derive(Some(outcome(releases, true)), &filters(), |_| 10);
+            if same {
+                assert_eq!(model.len(), 1, "{left} / {right}");
+                assert!(model.toggle_group(0));
+            }
+            let mut shown = titles(&model);
+            shown.sort_unstable();
+            let mut expected = vec![left, right];
+            expected.sort_unstable();
+            assert_eq!(shown, expected, "{left} / {right}");
+        }
+    }
+
+    // Oracle: test_conflicting_claims_at_same_target_do_not_share_pick.
+    #[test]
+    fn conflicting_claims_at_same_target_do_not_share_a_pick() {
+        let mut first = release(
+            "Fixture Film 2024 1080p",
+            "fixture-target",
+            10,
+            Some("a".repeat(40)),
+        );
+        first.magnet_url = Some(format!("magnet:?xt=urn:btih:{}", "b".repeat(40)));
+        let mut second = first.clone();
+        second.info_hash = Some("c".repeat(40));
+        second.seeders = Some(80u64.into());
+        let outcome = outcome(vec![first.clone(), second.clone()], true);
+        let mut model = model();
+        model.derive(Some(outcome.clone()), &filters(), |_| 10);
+        let shown: Vec<_> = model.rows().map(|row| row.release.clone()).collect();
+        assert!(shown == [second, first.clone()]);
+        assert!(model.set_selected(1, true));
+        model.derive(Some(outcome), &filters(), |_| 10);
+        let picked: Vec<_> = model
+            .picked()
+            .into_iter()
+            .map(|row| row.release.clone())
+            .collect();
+        assert!(picked == [first]);
+    }
+
+    // Oracle: test_row_model_caches_raw_pack_and_episode_availability.
+    #[test]
+    fn packs_and_episodes_are_noted_before_filters() {
+        let titles = [
+            "Fixture.Show.S01.1080p",
+            "Fixture.Show.S01E01.1080p",
+            "Another.Movie.2024",
+        ];
+        let releases: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(i, title)| release(title, &format!("g{i}"), 10, None))
+            .collect();
+        let mut filters = filters();
+        filters.title_contains = "no match".into();
+        let mut model = model();
+        let full = SearchOutcome::new(
+            SearchRequest::new("show", false, None, None),
+            releases.clone(),
+            None,
+        );
+        model.derive(Some(full.clone()), &filters, |_| 10);
+        assert!(model.has_packs_and_episodes && model.is_empty());
+        model.derive(
+            Some(outcome(releases[..1].to_vec(), false)),
+            &filters,
+            |_| 10,
+        );
+        assert!(!model.has_packs_and_episodes);
+        model.derive(Some(full), &filters, |_| 10);
+        model.derive(None, &filters, |_| 10);
+        assert!(!model.has_packs_and_episodes && model.prepared().is_none());
+    }
+
+    #[test]
+    fn group_expands_past_the_cap_and_keeps_the_exact_pick() {
+        let releases = vec![
+            release(
+                "Fixture Film 2024 1080p WEB-DL x264-BEST",
+                "encode-1",
+                80,
+                Some(format!("{:040x}", 1)),
+            ),
+            release(
+                "Fixture Film 2024 720p WEB-DL x265-ALT",
+                "encode-2",
+                40,
+                Some(format!("{:040x}", 2)),
+            ),
+            release(
+                "Other Film 2024 1080p WEB-DL x264-OTHER",
+                "encode-3",
+                60,
+                Some(format!("{:040x}", 3)),
+            ),
+        ];
+        let outcome = outcome(releases, false);
+        let mut model = RowModel::new(2, true);
+        let filters = filters();
+        model.derive(Some(outcome.clone()), &filters, |_| 10);
+        assert_eq!(
+            titles(&model),
+            [&outcome.releases[0].title, &outcome.releases[2].title]
+        );
+        let head = model.row(0).cloned();
+        assert!(
+            head.as_ref()
+                .is_some_and(|h| h.group_size == 2 && !h.expanded)
+        );
+        assert_eq!(model.folded_count(), 1);
+        assert!(model.toggle_group(0) && model.len() == 3);
+        assert_eq!(
+            model.row(1).map(|r| (r.position, r.alternate_number)),
+            Some((2, 1))
+        );
+        assert!(model.set_selected(1, true));
+        assert!(model.toggle_group(0));
+        assert_eq!(
+            model.row(0).map(|r| (r.selected, r.folded_picks)),
+            Some((false, 1))
+        );
+        let picked: Vec<_> = model
+            .picked()
+            .iter()
+            .map(|r| r.release.title.clone())
+            .collect();
+        assert_eq!(picked, [outcome.releases[1].title.clone()]);
+        // The alternate's anchor follows it into the folded group's head.
+        model.toggle_group(0);
+        let anchor = model.anchor(1);
+        model.toggle_group(0);
+        assert_eq!(model.anchor_index(anchor.as_ref()), 0);
+        let batch: Vec<ResultRow> = model.picked().into_iter().cloned().collect();
+        assert_eq!(model.finish_picks(&batch), vec![0]);
+        assert!(model.picked().is_empty() && !model.has_marks());
+        assert_eq!(model.row(0).map(|r| r.folded_picks), Some(0));
+    }
+
+    #[test]
+    fn automatic_cap_grows_to_keep_a_pick_and_reports_the_rest() {
+        let releases: Vec<_> = (0..6u64)
+            .map(|i| {
+                release(
+                    &format!("Distinct{i} 2024 1080p"),
+                    &format!("g{i}"),
+                    100 - i,
+                    Some(format!("{i:040x}")),
+                )
+            })
+            .collect();
+        let outcome = outcome(releases, true);
+        let filters = filters();
+        let mut model = RowModel::new(10, false);
+        model.derive(Some(outcome.clone()), &filters, |_| 6);
+        assert!(model.set_selected(4, true));
+        model.derive(Some(outcome.clone()), &filters, |model| {
+            assert!(model.outcome().is_some());
+            2
+        });
+        assert_eq!(model.len(), 5);
+        assert_eq!(model.show_limit, 5);
+        assert_eq!(model.hidden_reasons, ["1 over row cap (+)"]);
+        assert_eq!(model.bump_show(1), Some(6));
+        assert!(model.show_manual && model.bump_show(1).is_none());
+        assert_eq!(model.bump_show(-10), Some(6));
+        assert_eq!(model.show_limit, 1);
+    }
+
+    #[test]
+    fn hidden_reasons_name_each_exclusion_in_pipeline_order() {
+        let mut usenet = release("Usenet Film 2024 1080p", "u", 0, None);
+        usenet.protocol = ReleaseProtocol::Usenet;
+        let releases = vec![
+            release("Film.2024.1080p", "a", 50, Some("a".repeat(40))),
+            release("Film.2024.720p", "b", 2, None),
+            release("Film.2024.720p.rar", "c", 40, None),
+            usenet,
+        ];
+        let mut filters = TuiFilters::new(
+            ProtocolFilter::Torrent,
+            SortOrder::Seeders,
+            5u64.into(),
+            None,
+        );
+        filters.english_only = false;
+        let mut model = model();
+        model.derive(Some(outcome(releases, false)), &filters, |_| 10);
+        assert_eq!(
+            model.hidden_reasons,
+            ["1 non-torrent", "1 under 5 seeders", "1 suspect"]
+        );
+        assert_eq!((model.suspect_total, model.suspect_hidden), (1, 1));
+        assert_eq!(model.prepared().map(|p| p.received_count), Some(4));
+    }
+
+    #[test]
+    fn cursor_follows_exact_listing_and_top_stays_unless_picked() {
+        let low = release("Low 2024 1080p", "low", 10, Some("1".repeat(40)));
+        let high = release("High 2024 1080p", "high", 90, Some("2".repeat(40)));
+        let first = outcome(vec![low.clone()], true);
+        let mut model = model();
+        let filters = filters();
+        model.derive(Some(first.clone()), &filters, |_| 10);
+        let anchor = model.anchor(0);
+        // A streamed better row: the untouched top cursor stays on top.
+        let mut both = first.clone();
+        let mut releases = first.releases.to_vec();
+        releases.push(high);
+        both.releases = releases.into();
+        let mut ids = first.release_ids.to_vec();
+        ids.extend(ReleaseId::fresh(1));
+        both.release_ids = ids.into();
+        model.derive(Some(both.clone()), &filters, |_| 10);
+        assert_eq!(model.anchor_index(keep_top(anchor.clone(), 0).as_ref()), 0);
+        // A moved (or picked) cursor follows its release.
+        assert_eq!(model.anchor_index(anchor.as_ref()), 1);
+        model.derive(Some(first), &filters, |_| 10);
+        assert!(model.set_selected(0, true));
+        let picked = model.anchor(0);
+        model.derive(Some(both), &filters, |_| 10);
+        assert_eq!(model.anchor_index(keep_top(picked, 0).as_ref()), 1);
+    }
+}
