@@ -707,6 +707,10 @@ fn decode_xml(bytes: &[u8]) -> Option<Cow<'_, str>> {
 fn valid_xml_processing_instructions(doc: &roxmltree::Document<'_>) -> bool {
     doc.root().descendants().all(|node| {
         let Some(pi) = node.pi() else { return true };
+        // XML Namespaces requires a PI target to be an unprefixed name.
+        if pi.target.contains(':') {
+            return false;
+        }
         let range = node.range();
         let tail = doc
             .input_text()

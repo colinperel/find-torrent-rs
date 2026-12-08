@@ -52,6 +52,8 @@ Supply the key through `PROWLARR_API_KEY`, an explicitly named
 `$XDG_CONFIG_HOME/find-torrent/config.toml` (normally
 `~/.config/find-torrent/config.toml`). Use `chmod 600` for a TOML file
 containing a key. A broken explicit XML path is an error, not a fallback.
+Rust accepts XML 1.0 Fifth Edition names, including some element, attribute,
+and processing-instruction names that the Python reference's Expat rejects.
 Host applications can pass `find_torrent::config::HostDefaults` to
 `load_settings` to provide an optional Prowlarr XML path and a media root
 containing `Movies` and `TV Shows`. No Python adapter is needed.

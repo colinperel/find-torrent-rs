@@ -468,11 +468,11 @@ fn xml_validates_processing_instruction_boundaries_and_reserved_targets() {
     }
     for declaration in ["<?xml\tversion='1.0'?>", "<?xml\nversion='1.0'?>"] {
         let xml = format!(
-            "{declaration}<?fixture?><Config><ApiKey><!-- <?xml!?> -->synthetic<?étude\tdata?><![CDATA[<?xml!?>]]>-key</ApiKey></Config><?fixture\n?>"
+            "{declaration}<?fixture?><Config xmlns:p='urn:fixture'><p:Note/><ApiKey><!-- <?a:b?> -->synthetic:<?étude\tdata:ok?><![CDATA[<?xml!?>]]>-key</ApiKey></Config><?fixture\n?>"
         );
         for bytes in encodings(&xml) {
             fs::write(&path, bytes).unwrap();
-            assert_eq!(f.load(false).api_key, "synthetic<?xml!?>-key");
+            assert_eq!(f.load(false).api_key, "synthetic:<?xml!?>-key");
         }
     }
 
@@ -482,6 +482,10 @@ fn xml_validates_processing_instruction_boundaries_and_reserved_targets() {
         ("<?xml\u{a0}version='1.0'?>", false),
         ("<?fixture=note?>", false),
         ("<?étude/data?>", false),
+        ("<?a:b?>", false),
+        ("<?:b data?>", false),
+        ("<?b:?>", false),
+        ("<?xml:foo data?>", false),
         ("<?xMl\tversion='1.0'?>", false),
         ("<?xml\nversion='1.0'?>", true),
     ] {
