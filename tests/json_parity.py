@@ -26,7 +26,8 @@ CASES = [
     ("movie", "--protocol", "usenet"),
     ("movie", "--max-size", "900M", "--sort", "smallest"),
     ("movie", "--indexer", "pirate", "--show", "1"),
-    ("movie", "--min-seeders", "999999"),
+    ("movie", "--min-seeders", "999999"),  # unknown swarm sizes remain eligible
+    ("movie", "--protocol", "usenet", "--max-size", "1B"),
     ("--browse", "-c", "movies"),
     ("--browse", "-c", "tv", "-p", "any", "--sort", "newest"),
     ("usable-duplicate", "--sort", "seeders"),
@@ -118,7 +119,8 @@ def compare(rust, oracle, root):
         assert {r["suspect"] for r in seen[("VisionQuest S01E05", "--show", "30")]} >= {"archive", "unaired", None}
         assert [r["title"] for r in seen[("usable-duplicate", "--sort", "seeders")]] == ["Distinct", "Usable"]
         assert seen[("--browse", "-c", "movies")]
-        assert seen[("movie", "--min-seeders", "999999")] == []
+        assert all(row["seeders"] is None for row in seen[("movie", "--min-seeders", "999999")])
+        assert seen[("movie", "--protocol", "usenet", "--max-size", "1B")] == []
         assert len(seen[("languagefixture", "--english-only")]) < len(seen[("languagefixture",)])
         print(f"{len(CASES)} CLI JSON comparisons matched; library, suspect, dedupe and filter sentinels passed.")
     finally:
