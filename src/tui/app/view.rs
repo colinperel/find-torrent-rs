@@ -1,0 +1,460 @@
+use super::*;
+use crate::{
+    models::ProtocolFilter,
+    tui::{
+        controls::Viewport,
+        layout::{self, Body, LayoutInputs, View},
+        lines,
+        presentation::{ACCENT, ColumnLayout, SPINNER_FRAMES, TuiWidth, WARNING, wrap_text},
+        state::{SearchPhase, listing_key},
+        table_view::{GroupBadge, TableRow, TableView},
+    },
+};
+use chrono::Utc;
+use ratatui::{
+    Frame,
+    style::Color,
+    text::Span,
+    widgets::{Block, Borders, Clear, Paragraph},
+};
+
+/// A spinner changes the progress line, not the release descriptions, link eligibility or picks.
+pub(super) struct Chrome {
+    pane: Vec<Line<'static>>,
+    details: Vec<Line<'static>>,
+    summary: Line<'static>,
+    chips: Line<'static>,
+    header: Line<'static>,
+    show_status: Line<'static>,
+    picks: Picks,
+    copy: bool,
+    open: bool,
+}
+
+struct Picks {
+    count: usize,
+    line: Line<'static>,
+    outside_batch: usize,
+}
+
+struct Bottom {
+    selection: Line<'static>,
+    status: Vec<Line<'static>>,
+    tall: bool,
+}
+fn append(to: &mut Line<'static>, line: Line<'static>) {
+    let style = line.style;
+    to.spans.extend(line.spans.into_iter().map(|mut s| {
+        s.style = style.patch(s.style);
+        s
+    }));
+}
+
+impl App {
+    fn width(&self) -> usize {
+        usize::from(self.area.width)
+    }
+    fn comfortable(&self) -> bool {
+        self.width() >= TuiWidth::COMFORTABLE
+    }
+    fn table_visible(&self) -> bool {
+        self.session.searching().is_some() || !self.rows.is_empty()
+    }
+    fn chips(&self) -> Line<'static> {
+        if self.session.on_splash() {
+            return Line::default();
+        }
+        let matched = self.session.matched_indexers();
+        let f = self.filters.live();
+        let cols = ColumnLayout::for_width(
+            self.width(),
+            f.protocol_filter == ProtocolFilter::Any,
+            self.rows.library.is_none() || self.rows.library_check_active(),
+        );
+        lines::filters_line(f, self.session.request(), matched, cols)
+    }
+    fn summary(&self) -> Line<'static> {
+        if self.session.failed().is_some() {
+            return Line::styled(
+                "search failed — nothing shown",
+                super::super::presentation::ERROR,
+            );
+        }
+        if let Some(s) = self.session.searching().filter(|_| self.rows.is_empty()) {
+            return lines::waiting_summary(s, self.comfortable());
+        }
+        let Some(p) = self.rows.prepared() else {
+            return Line::default();
+        };
+        lines::summary_line(
+            self.width(),
+            lines::Summary {
+                visible: self.rows.len(),
+                received: p.received_count,
+                folded: self.rows.folded_count(),
+                in_library: self.rows.in_library_count(),
+                suspects: self.rows.suspect_shown_count(),
+                reasons: &self.rows.hidden_reasons,
+                airdates_failed: self.rows.outcome().is_some_and(|o| o.airdates_failed),
+            },
+        )
+    }
+    fn picks(&self) -> Picks {
+        let picks = self.rows.picked();
+        let releases: Vec<_> = picks.iter().map(|r| r.release.as_ref()).collect();
+        let flagged = releases
+            .iter()
+            .filter(|r| self.rows.library_match(r).is_some())
+            .count();
+        let outside_batch = if let Some(batch) = self
+            .workflows
+            .grabs()
+            .batch()
+            .filter(|_| self.workflows.grabs().running() && !picks.is_empty())
+        {
+            let in_batch: std::collections::HashSet<_> = batch
+                .picks()
+                .iter()
+                .filter_map(|r| listing_key(&r.release))
+                .collect();
+            picks
+                .iter()
+                .filter(|r| listing_key(&r.release).is_some_and(|k| !in_batch.contains(&k)))
+                .count()
+        } else {
+            0
+        };
+        Picks {
+            count: picks.len(),
+            line: lines::selection_text(&releases, flagged),
+            outside_batch,
+        }
+    }
+    fn bottom(&self, picks: &Picks) -> Bottom {
+        let search = self.session.searching();
+        let running = self.workflows.grabs().running();
+        let news = running
+            || search.is_some()
+            || self.status.as_ref().is_some_and(|s| {
+                s.line.width() > 0 && (picks.count == 0 || s.kind != StatusKind::BrowseCue)
+            });
+        let mut selection = Line::default();
+        let mut status = Line::default();
+        let library = if self.session.on_splash() {
+            None
+        } else {
+            lines::library_status(
+                self.rows.library.as_deref(),
+                &self.rows.library_warnings,
+                self.jobs.rescanning,
+                self.settings.media_dir.as_deref(),
+                self.comfortable(),
+            )
+        };
+        let separate = !news
+            && !self.jobs.rescanning
+            && self.rows.library_warnings.is_empty()
+            && picks.count > 0;
+        if separate {
+            selection = picks.line.clone();
+        } else if let Some(batch) = self.workflows.grabs().batch().filter(|_| running) {
+            status = Line::from(vec![
+                Span::styled(format!("{} ", SPINNER_FRAMES[self.frame]), ACCENT),
+                Span::raw(format!(
+                    "grabbing — {} of {} sent",
+                    batch.sent(),
+                    batch.rows().len()
+                )),
+            ]);
+            if picks.outside_batch > 0 {
+                append(&mut status, lines::picks_suffix(picks.outside_batch, true));
+            }
+        } else {
+            if let Some(s) = search {
+                status = lines::search_progress(
+                    s,
+                    self.frame,
+                    Instant::now().saturating_duration_since(s.phase_started),
+                    self.comfortable(),
+                );
+            } else if news {
+                if let Some(s) = &self.status {
+                    status = s.line.clone();
+                }
+                if picks.count > 0 {
+                    append(&mut status, lines::picks_suffix(picks.count, false));
+                }
+            } else if picks.count > 0 {
+                status = picks.line.clone();
+            }
+            if let Some(lib) = library {
+                if status.width() != 0 {
+                    status.push_span("\n");
+                }
+                append(&mut status, lib);
+            }
+        }
+        if (!self.session.on_splash() || status.width() > 0)
+            && let Some(w) = lines::narrow_warning(self.width())
+        {
+            if status.width() != 0 {
+                status.push_span("\n");
+            }
+            append(&mut status, w);
+        }
+        let tall = lines::status_is_tall(
+            &status,
+            self.width(),
+            !running && search.is_some() && self.rows.library.is_none(),
+        );
+        let status = if status.width() == 0 {
+            vec![]
+        } else {
+            wrap_text(&status, self.width().saturating_sub(2).max(1))
+        };
+        Bottom {
+            selection,
+            status,
+            tall,
+        }
+    }
+    pub(super) fn row_budget_inputs(&self) -> LayoutInputs {
+        let b = self.bottom(&self.picks());
+        LayoutInputs {
+            height: self.area.height.into(),
+            splash: self.session.on_splash(),
+            filter_bar_open: self.controls.filter_bar_open(),
+            has_filter_chips: self.chips().width() > 0,
+            show_selection: b.selection.width() > 0,
+            status_rows_needed: layout::status_rows_needed(b.status.len(), b.tall),
+            ..LayoutInputs::default()
+        }
+    }
+    fn prepare_table(&mut self) {
+        if !self.table_visible() || self.table.is_some() {
+            return;
+        }
+        let rows: Vec<_> = self
+            .rows
+            .rows()
+            .map(|row| TableRow {
+                release: &row.release,
+                position: row.position,
+                picked: row.selected,
+                grabbed: row
+                    .release
+                    .content_key()
+                    .is_some_and(|k| self.workflows.grabs().grabbed_keys().contains(&k)),
+                suspect: row.suspect.is_some(),
+                in_library: self.rows.library_match(&row.release).is_some(),
+                group: if row.group.is_none() {
+                    GroupBadge::None
+                } else if row.alternate_number > 0 {
+                    GroupBadge::Alternate
+                } else {
+                    GroupBadge::Head {
+                        size: row.group_size,
+                        expanded: row.expanded,
+                        folded_picks: row.folded_picks,
+                    }
+                },
+            })
+            .collect();
+        let s = self.session.searching();
+        let t = TableView {
+            rows: &rows,
+            now: Utc::now(),
+            show_protocol: self.filters.live().protocol_filter == ProtocolFilter::Any,
+            show_library: self.rows.library.is_none() || self.rows.library_check_active(),
+            library_pending: self.rows.library.is_none(),
+            settled: s.is_none(),
+            skeleton: s.is_some_and(|s| s.phase == SearchPhase::Searching),
+            sort_order: self.filters.live().sort_order,
+        };
+        self.table = Some(t.prepare(self.width()));
+    }
+    fn chrome(&self) -> Chrome {
+        let req = self.session.request();
+        let f = self.filters.live();
+        let pane = match self.session.state() {
+            SessionState::Idle(_) => lines::splash_text(
+                self.jobs.probe_error.as_deref(),
+                self.jobs.indexers,
+                self.rows.library.as_deref(),
+            ),
+            SessionState::Failed(f) => lines::error_text(&f.error, f.previous.is_some()),
+            SessionState::Loaded(_) if self.rows.is_empty() => {
+                lines::zero_results_text(req, &self.rows, f)
+            }
+            _ => vec![],
+        };
+        let width = self.width().saturating_sub(2).max(1);
+        let pane: Vec<_> = pane
+            .into_iter()
+            .flat_map(|line| {
+                if line.width() <= width {
+                    vec![line]
+                } else {
+                    wrap_text(&line, width)
+                }
+            })
+            .collect();
+        let details = self
+            .rows
+            .row(self.cursor)
+            .filter(|_| self.details)
+            .map(|r| {
+                lines::details_text(
+                    &r.release,
+                    self.rows.library_match(&r.release).as_deref(),
+                    r.suspect.as_ref(),
+                    self.width(),
+                    Utc::now(),
+                )
+            })
+            .unwrap_or_default();
+
+        let (copy, open) = self.link_availability();
+        Chrome {
+            pane,
+            details,
+            header: lines::header_line(
+                self.width(),
+                self.session.on_splash(),
+                self.jobs.probe_error.as_deref(),
+                self.jobs.indexers,
+                self.rows.library.as_deref(),
+                self.jobs.rescanning,
+            ),
+            chips: self.chips(),
+            show_status: Line::raw(
+                self.rows
+                    .show_status(width)
+                    .map_or_else(String::new, |s| s.to_string()),
+            ),
+            summary: self.summary(),
+            picks: self.picks(),
+            copy,
+            open,
+        }
+    }
+    fn with_view<R>(
+        &self,
+        chrome: &Chrome,
+        bottom: &Bottom,
+        use_view: impl FnOnce(&View<'_>) -> R,
+    ) -> R {
+        let req = self.session.request();
+        let cx = self.context(req, (chrome.copy, chrome.open));
+        let body = match self.table.as_ref().filter(|_| self.table_visible()) {
+            Some(table) => Body::Table {
+                table,
+                cursor: (!self.rows.is_empty()).then_some(self.cursor),
+                offset: self.top,
+            },
+            None => Body::Pane(&chrome.pane),
+        };
+        let hints = self.controls.hints(&cx, &self.filters);
+        let fields = self
+            .controls
+            .filter_bar_open()
+            .then(|| self.controls.control_fields(self.filters.live(), req));
+        let view = View {
+            splash: self.session.on_splash(),
+            query: self.controls.query(),
+            controls: fields.as_ref(),
+            dropdown: self.controls.dropdown(),
+            covered: self.workflows.is_open(),
+            focus: self.controls.focus(),
+            body,
+            header: chrome.header.clone(),
+            chips: chrome.chips.clone(),
+            show_status: chrome.show_status.clone(),
+            summary: chrome.summary.clone(),
+            selection: bottom.selection.clone(),
+            status: &bottom.status,
+            details: &chrome.details,
+            hints: &hints,
+            status_offset: self.controls.status_offset(),
+            details_offset: self.controls.details_offset(),
+            status_tall: bottom.tall,
+            no_color: self.no_color,
+        };
+        use_view(&view)
+    }
+    pub fn draw(&mut self, frame: &mut Frame<'_>) {
+        self.resize(frame.area());
+        self.prepare_table();
+        let chrome = match self.chrome.take() {
+            Some(previous) if !self.chrome_dirty => previous,
+            previous => {
+                let chrome = self.chrome();
+                if previous
+                    .as_ref()
+                    .is_some_and(|prev| prev.details != chrome.details)
+                {
+                    self.controls.reset_details_scroll();
+                }
+                chrome
+            }
+        };
+        self.chrome_dirty = false;
+        let bottom = self.bottom(&chrome.picks);
+        let plan = self.with_view(&chrome, &bottom, |v| v.measure(frame.area()));
+        let visible = plan.table_body_rows.max(1);
+        self.top = self
+            .top
+            .min(self.cursor)
+            .max((self.cursor + 1).saturating_sub(visible))
+            .min(self.rows.len().saturating_sub(visible));
+        self.controls.update_viewport(Viewport {
+            table: self.table_visible(),
+            table_rows: plan.table_body_rows,
+            dropdown_rows: plan.dropdown_rows,
+            details_rows: usize::from(plan.details.height.saturating_sub(1)),
+            details_max_scroll: plan.details_max_scroll,
+            status_rows: usize::from(plan.status.height.saturating_sub(1)),
+            status_max_scroll: plan.status_max_scroll,
+        });
+        self.with_view(&chrome, &bottom, |v| {
+            layout::render(frame, v);
+        });
+        self.chrome = Some(chrome);
+        if self.workflows.is_open() {
+            let cx = self.modal_cx();
+            self.workflows.render(frame, &cx);
+        }
+        if let Some(notice) = &self.notice {
+            let area = frame.area();
+            let width = area.width.saturating_sub(2).min(52);
+            let lines = wrap_text(
+                &Line::from(notice.text.as_str()),
+                usize::from(width.saturating_sub(2)).max(1),
+            );
+            let height = area
+                .height
+                .saturating_sub(3)
+                .min(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX));
+            if width >= 4 && height >= 3 {
+                let rect = Rect::new(
+                    area.right() - width,
+                    area.bottom() - 1 - height,
+                    width,
+                    height,
+                );
+                frame.render_widget(Clear, rect);
+                let block = Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(if notice.warning { WARNING } else { ACCENT });
+                frame.render_widget(Paragraph::new(lines).block(block), rect);
+            }
+        }
+        if self.no_color {
+            for cell in &mut frame.buffer_mut().content {
+                cell.fg = Color::Reset;
+                cell.bg = Color::Reset;
+                cell.underline_color = Color::Reset;
+            }
+        }
+    }
+}

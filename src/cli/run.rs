@@ -104,8 +104,18 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
     };
     let outcome = runtime.block_on(async {
         if args.tui {
-            // Replaced by the interactive frontend in the TUI milestone.
-            return Err(Failure::Operational("interactive UI not installed".into()));
+            let launch = crate::tui::app::Launch {
+                query: args.query.clone(),
+                browse: args.browse,
+                indexer: args.indexer.clone(),
+                limit: args.limit.clone(),
+                show: args.show.clone(),
+                filters: launch,
+                kind_explicit: args.kind.is_some(),
+                no_color: args.no_color
+                    || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+            };
+            return Ok(crate::tui::app::run(launch, settings).await?);
         }
         run(&args, &launch, settings, &ui).await
     });

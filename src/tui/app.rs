@@ -1,0 +1,593 @@
+//! Foreground coordinator. Workers post facts; only the event loop applies
+//! them to the current screen. The same event and draw methods serve a PTY
+//! and Ratatui's TestBackend.
+mod actions;
+mod jobs;
+mod screen;
+mod view;
+
+use super::{
+    controls::Controls,
+    dialogs::{Effect, WorkflowDeps, WorkflowMsg, Workflows},
+    grabbing::grab_report_lines,
+    history::{HistoryWriter, QueryHistory},
+    links::LinkSession,
+    rows::{RowModel, keep_top},
+    search::{
+        SEARCH_DRAW_INTERVAL, SearchController, SearchMessage, SearchUpdate, paint_now, spawn_on,
+    },
+    state::{ModeFilters, SearchRequest, SessionState, TuiFilters},
+};
+use crate::{
+    client::ProwlarrClient,
+    models::{Magnitude, Settings, invalid_rows_note},
+    results::LaunchFilters,
+};
+use crossterm::event::{Event, EventStream};
+use futures_util::StreamExt;
+use jobs::{Jobs, Update};
+use ratatui::{layout::Rect, text::Line};
+use std::{
+    future::pending,
+    io::{self, Write},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{runtime::Handle, sync::mpsc};
+
+/// Explicit frontend inputs; the keyboard UI never imports the CLI.
+pub struct Launch {
+    pub query: String,
+    pub browse: bool,
+    pub indexer: Option<String>,
+    pub limit: Magnitude,
+    pub show: Option<Magnitude>,
+    pub filters: LaunchFilters,
+    pub kind_explicit: bool,
+    pub no_color: bool,
+}
+
+enum Message {
+    Search(SearchMessage),
+    Workflow(WorkflowMsg),
+    Background(Update),
+}
+
+fn mailbox<M: Send + 'static>(
+    tx: &mpsc::UnboundedSender<Message>,
+    wrap: fn(M) -> Message,
+) -> Arc<dyn Fn(M) + Send + Sync> {
+    let tx = tx.clone();
+    Arc::new(move |m| {
+        let _ = tx.send(wrap(m));
+    })
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StatusKind {
+    Message,
+    GrabResult,
+    BrowseCue,
+    BrowsePrompt,
+    NumericError,
+    PartialFailure,
+}
+struct Status {
+    line: Line<'static>,
+    kind: StatusKind,
+    since: Instant,
+}
+struct Notice {
+    text: String,
+    warning: bool,
+    until: Instant,
+}
+const SPIN: Duration = Duration::from_millis(100);
+
+pub struct App {
+    settings: Settings,
+    client: ProwlarrClient,
+    jobs: Jobs,
+    post_background: Arc<dyn Fn(Update) + Send + Sync>,
+    mailbox: mpsc::UnboundedReceiver<Message>,
+    session: SearchController,
+    rows: RowModel,
+    filters: ModeFilters,
+    controls: Controls,
+    workflows: Workflows,
+    history: QueryHistory,
+    writer: Option<HistoryWriter>,
+    history_warned: bool,
+    links: LinkSession,
+    area: Rect,
+    no_color: bool,
+    details: bool,
+    cursor: usize,
+    top: usize,
+    status: Option<Status>,
+    notice: Option<Notice>,
+    frame: usize,
+    next_spin: Option<Instant>,
+    next_derive: Option<Instant>,
+    chrome_dirty: bool,
+    chrome: Option<view::Chrome>,
+    table: Option<super::table_view::PreparedTable>,
+    exiting: bool,
+}
+
+impl App {
+    /// Constructing the app builds independent search and grab pools. No
+    /// terminal I/O or network jobs start until the caller mounts the screen.
+    pub fn new(
+        launch: Launch,
+        settings: Settings,
+        links: LinkSession,
+        handle: Handle,
+    ) -> Result<Self, String> {
+        let client = ProwlarrClient::new(&settings.base_url, &settings.api_key)?;
+        let grab = ProwlarrClient::new(&settings.base_url, &settings.api_key)?;
+        let (tx, mailbox_rx) = mpsc::unbounded_channel();
+        let initial = SearchRequest {
+            query: launch.query,
+            browse: launch.browse,
+            indexer: launch.indexer,
+            categories: launch.filters.categories.clone(),
+            episode_target: None,
+        };
+        let filters = ModeFilters::new(
+            TuiFilters::from_launch(&launch.filters, launch.kind_explicit),
+            initial.browse,
+        );
+        let controls = Controls::new(&initial, filters.live());
+        let spawn = spawn_on(handle.clone());
+        let tvmaze_url = settings.tvmaze_url.as_ref().map(ToString::to_string);
+        let workflows = Workflows::new(WorkflowDeps {
+            grab_client: grab,
+            search_client: client.clone(),
+            limit: launch.limit.clone(),
+            tvmaze_url: tvmaze_url.clone(),
+            post: mailbox(&tx, Message::Workflow),
+            spawn: spawn.clone(),
+        });
+        let session = SearchController::new(
+            client.clone(),
+            launch.limit,
+            initial,
+            spawn,
+            mailbox(&tx, Message::Search),
+            tvmaze_url,
+        );
+        let rows = RowModel::new(
+            launch
+                .show
+                .as_ref()
+                .map_or(20, |n| n.capped_len(usize::MAX)),
+            launch.show.is_some(),
+        );
+        Ok(Self {
+            settings,
+            client,
+            jobs: Jobs::new(handle),
+            post_background: mailbox(&tx, Message::Background),
+            mailbox: mailbox_rx,
+            session,
+            rows,
+            filters,
+            controls,
+            workflows,
+            links,
+            history: QueryHistory::default(),
+            writer: None,
+            history_warned: false,
+            area: Rect::default(),
+            no_color: launch.no_color,
+            details: false,
+            cursor: 0,
+            top: 0,
+            status: None,
+            notice: None,
+            frame: 0,
+            next_spin: None,
+            next_derive: None,
+            chrome_dirty: true,
+            chrome: None,
+            table: None,
+            exiting: false,
+        })
+    }
+
+    pub fn mount(&mut self, area: Rect) -> io::Result<()> {
+        self.area = area;
+        if let Some(path) = self
+            .settings
+            .history_path
+            .as_deref()
+            .filter(|_| self.settings.history)
+        {
+            match QueryHistory::load(path) {
+                Ok(h) => self.history = h,
+                Err(message) => self.warn_history(message),
+            }
+        }
+        self.jobs
+            .scan(&self.settings, self.post_background.clone())?;
+        self.probe();
+        let initial = self.session.request();
+        if initial.browse || !initial.query.is_empty() {
+            self.start(initial.clone());
+            self.controls.focus_results(true);
+        }
+        Ok(())
+    }
+    fn probe(&mut self) {
+        self.jobs
+            .probe(self.client.clone(), self.post_background.clone());
+    }
+    fn warn_history(&mut self, message: &str) {
+        if !self.history_warned {
+            self.history_warned = true;
+            self.notify(message, true, 5);
+        }
+    }
+    fn remember(&mut self, query: &str) {
+        self.history.remember(query);
+        if self.writer.is_none()
+            && let Some(path) = &self.settings.history_path
+            && self.settings.history
+        {
+            let post = self.post_background.clone();
+            match HistoryWriter::start(path.clone(), move || post(Update::HistoryWarning)) {
+                Ok(writer) => self.writer = Some(writer),
+                Err(_) => self.warn_history(super::history::SAVE_WARNING),
+            }
+        }
+        if let Some(w) = &self.writer {
+            w.enqueue(self.history.entries());
+        }
+    }
+    fn notify(&mut self, text: impl Into<String>, warning: bool, seconds: u64) {
+        self.notice = Some(Notice {
+            text: text.into(),
+            warning,
+            until: Instant::now() + Duration::from_secs(seconds),
+        });
+    }
+    fn set_status(&mut self, line: impl Into<Line<'static>>, kind: StatusKind) {
+        self.status = Some(Status {
+            line: line.into(),
+            kind,
+            since: Instant::now(),
+        });
+        self.controls.reset_status_scroll();
+    }
+    fn clear_status(&mut self, kind: StatusKind) {
+        if self.status.as_ref().is_some_and(|s| s.kind == kind) {
+            self.status = None;
+        }
+    }
+    fn start(&mut self, request: SearchRequest) {
+        self.next_derive = None;
+        self.details = false;
+        self.cursor = 0;
+        self.top = 0;
+        self.rows.reset_view();
+        self.controls.enter_request(&request, &mut self.filters);
+        if !request.browse && !request.query.is_empty() {
+            self.remember(&request.query);
+        }
+        self.session.start(request);
+        self.reset_spinner();
+        self.derive(false);
+    }
+    fn restored(&mut self) {
+        self.next_derive = None;
+        if matches!(self.session.state(), SessionState::Loaded(_)) {
+            self.controls.sync_request(
+                self.session.request(),
+                &mut self.filters,
+                &mut self.history,
+            );
+        }
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.kind != StatusKind::GrabResult)
+        {
+            self.status = None;
+        }
+        self.sync_spinner();
+        self.derive(false);
+    }
+    fn derive(&mut self, follow_top: bool) {
+        self.chrome_dirty = true;
+        let anchor = self.rows.anchor(self.cursor);
+        let anchor = if follow_top {
+            keep_top(anchor, self.cursor)
+        } else {
+            anchor
+        };
+        let budget = self.row_budget_inputs();
+        let width = usize::from(self.area.width.saturating_sub(2)).max(1);
+        self.rows
+            .derive(self.session.outcome(), self.filters.live(), move |rows| {
+                let mut inputs = budget;
+                inputs.has_show_status = rows.show_status(width).is_some_and(|s| !s.is_empty());
+                super::layout::compute_layout(inputs).default_body_rows
+            });
+        self.cursor = self.rows.anchor_index(anchor.as_ref());
+        self.table = None;
+        self.sync_browse_cue();
+    }
+    fn sync_browse_cue(&mut self) {
+        if !self.session.request().browse
+            || !matches!(self.session.state(), SessionState::Loaded(_))
+        {
+            return;
+        }
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.kind != StatusKind::BrowseCue)
+        {
+            return;
+        }
+        let count = self.rows.in_library_count();
+        if count > 0 && !self.filters.live().hide_in_library {
+            self.set_status(
+                Line::styled(
+                    format!("{count} already in library — l hides them"),
+                    super::presentation::WARNING,
+                ),
+                StatusKind::BrowseCue,
+            );
+        } else {
+            self.clear_status(StatusKind::BrowseCue);
+        }
+    }
+    fn reset_spinner(&mut self) {
+        self.frame = 0;
+        self.next_spin = Some(Instant::now() + SPIN);
+    }
+    fn sync_spinner(&mut self) {
+        if self.session.searching().is_none() && !self.workflows.grabs().running() {
+            self.next_spin = None;
+        } else if self.next_spin.is_none() {
+            self.reset_spinner();
+        }
+    }
+    fn deadline(&self) -> Option<Instant> {
+        [
+            self.next_spin,
+            self.next_derive,
+            self.notice.as_ref().map(|n| n.until),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    pub fn tick(&mut self, now: Instant) {
+        if self.next_derive.is_some_and(|due| due <= now) {
+            self.next_derive = None;
+            self.derive(true);
+        }
+        if self.next_spin.is_some_and(|due| due <= now) {
+            self.frame = (self.frame + 1) % super::presentation::SPINNER_FRAMES.len();
+            self.workflows.tick();
+            self.next_spin = Some(now + SPIN);
+            self.sync_spinner();
+        }
+        if self.notice.as_ref().is_some_and(|n| n.until <= now) {
+            self.notice = None;
+        }
+    }
+    fn search_update(&mut self, update: SearchUpdate) -> bool {
+        match update {
+            SearchUpdate::Progressed => {
+                if self
+                    .session
+                    .searching()
+                    .is_some_and(|s| paint_now(s, self.rows.outcome()))
+                {
+                    self.next_derive = None;
+                    self.derive(true);
+                } else {
+                    self.next_derive
+                        .get_or_insert_with(|| Instant::now() + SEARCH_DRAW_INTERVAL);
+                    return false;
+                }
+            }
+            SearchUpdate::Landed { finished } | SearchUpdate::Failed { finished } => {
+                self.next_derive = None;
+                self.sync_spinner();
+                let keep = self
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| s.kind == StatusKind::GrabResult && s.since > finished.since);
+                if !keep {
+                    self.status = None;
+                }
+                let landed = matches!(self.session.state(), SessionState::Loaded(_));
+                if landed {
+                    if self.jobs.indexers.is_none() {
+                        self.probe();
+                    }
+                    if let Some(warning) = self
+                        .session
+                        .outcome()
+                        .as_ref()
+                        .and_then(super::lines::search_warnings)
+                    {
+                        if keep {
+                            self.notify(warning.to_string(), true, 5);
+                        } else {
+                            self.set_status(warning, StatusKind::PartialFailure);
+                        }
+                    }
+                }
+                self.derive(landed);
+                self.controls.focus_results(!self.rows.is_empty());
+            }
+            SearchUpdate::AirdatesLanded => {
+                self.next_derive = None;
+                self.derive(true);
+            }
+        }
+        true
+    }
+    fn apply(&mut self, message: Message) -> bool {
+        if self.exiting {
+            return false;
+        }
+        self.chrome_dirty = true;
+        match message {
+            Message::Search(m) => {
+                return self
+                    .session
+                    .handle(m)
+                    .is_some_and(|u| self.search_update(u));
+            }
+            Message::Workflow(m) => {
+                let effects = self.workflows.apply(m);
+                self.effects(effects);
+            }
+            Message::Background(Update::Scan(generation, library, warnings))
+                if generation == self.jobs.scan_generation =>
+            {
+                self.jobs.rescanning = false;
+                self.rows.library = Some(library);
+                self.rows.library_warnings = warnings;
+                self.derive(self.session.searching().is_some());
+            }
+            Message::Background(Update::Probe(generation, result))
+                if generation == self.jobs.probe_generation =>
+            {
+                match result {
+                    Ok(indexers) => {
+                        self.controls
+                            .show_indexers(&indexers.rows, self.session.request());
+                        self.jobs.probe_error = None;
+                        self.jobs.indexers =
+                            Some(indexers.rows.iter().filter(|i| i.enabled).count());
+                        if indexers.skipped > 0 && self.session.on_splash() {
+                            self.notify(invalid_rows_note("indexer", indexers.skipped), true, 5);
+                        }
+                    }
+                    Err(error) => {
+                        self.jobs.indexers = None;
+                        self.jobs.probe_error = Some(error);
+                        if self.session.on_splash() {
+                            self.controls.focus_results(false);
+                        }
+                    }
+                }
+            }
+            Message::Background(Update::HistoryWarning) => {
+                self.warn_history(super::history::SAVE_WARNING)
+            }
+            _ => return false,
+        }
+        true
+    }
+    /// Wait for the next worker or UI deadline without polling. Both the
+    /// fullscreen driver and TestBackend drivers advance the same foreground state.
+    pub async fn update(&mut self) -> bool {
+        let deadline = self.deadline();
+        tokio::select! {
+            msg=self.mailbox.recv()=>msg.is_some_and(|m|self.apply(m)),
+            ()=async {match deadline {
+                Some(due)=>tokio::time::sleep_until(due.into()).await,
+                None=>pending::<()>().await,
+            }}=>{self.tick(Instant::now()); true}
+        }
+    }
+    fn effects(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Notify {
+                    message,
+                    warning,
+                    seconds,
+                } => self.notify(message, warning, seconds),
+                Effect::GrabStarted => self.sync_spinner(),
+                Effect::GrabProgressed => self.table = None,
+                Effect::GrabFinished(batch) => {
+                    self.rows.finish_picks(&batch.picks());
+                    self.table = None;
+                    self.set_status(
+                        super::grabbing::grab_result_line(&batch),
+                        StatusKind::GrabResult,
+                    );
+                    self.notify("selection cleared", false, 2);
+                    self.sync_spinner();
+                }
+                Effect::Exit => self.exiting = true,
+                Effect::RunHistoryQuery(query) => self.submit_history(query),
+                Effect::OpenEpisodeResults(outcome) => {
+                    self.details = false;
+                    self.rows.reset_view();
+                    self.cursor = 0;
+                    self.top = 0;
+                    let warning = super::lines::search_warnings(&outcome);
+                    self.session.show_cached(*outcome);
+                    self.restored();
+                    if let Some(warning) = warning {
+                        self.set_status(warning, StatusKind::PartialFailure);
+                    }
+                    self.controls.focus_results(!self.rows.is_empty());
+                }
+            }
+        }
+    }
+    pub fn exiting(&self) -> bool {
+        self.exiting
+    }
+    pub fn exit_code(&self) -> u8 {
+        self.workflows.exit_code()
+    }
+    pub fn report(&self, out: &mut dyn Write) -> io::Result<()> {
+        for batch in self.workflows.grabs().reports() {
+            for line in grab_report_lines(batch) {
+                writeln!(out, "{line}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.exiting = true;
+        self.session.shutdown();
+        self.workflows.shutdown();
+        if let Some(writer) = self.writer.take() {
+            writer.close();
+        }
+    }
+}
+
+pub async fn run(launch: Launch, settings: Settings) -> io::Result<u8> {
+    let mut app = App::new(launch, settings, LinkSession::from_env(), Handle::current())
+        .map_err(io::Error::other)?;
+    {
+        let (_mode, mut terminal) = screen::Fullscreen::enter()?;
+        let area = terminal.size()?;
+        app.mount(Rect::new(0, 0, area.width, area.height))?;
+        let mut input = EventStream::new();
+        let mut dirty = true;
+        while !app.exiting {
+            if dirty {
+                terminal.draw(|f| app.draw(f))?;
+            }
+            tokio::select! {
+                event=input.next()=>{
+                    let Some(event)=event else {break;};
+                    app.event(event?)?;
+                    dirty=true;
+                }
+                result=app.update()=>{dirty=result;}
+            }
+        }
+    }
+    app.report(&mut io::stdout().lock())?;
+    Ok(app.exit_code())
+}

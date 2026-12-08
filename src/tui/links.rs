@@ -84,6 +84,27 @@ pub fn info_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
     vetted(release.info_url.as_deref()?, Allowed::Web, key)
 }
 
+/// Safe to surface in the UI: a notice contains neither a URL nor an opener diagnostic.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LinkNotice {
+    PageOpened,
+    PageCopied,
+    DownloadCopied,
+}
+impl LinkNotice {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PageOpened => "opening the release page",
+            Self::PageCopied => {
+                "page link sent to the terminal clipboard — paste it into a browser"
+            }
+            Self::DownloadCopied => {
+                "link sent to the terminal clipboard — it may contain a tracker passkey; keep it private"
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct LinkSession {
     pub ssh: bool,
@@ -105,9 +126,10 @@ impl LinkSession {
         page: bool,
         release: &Release,
         key: &str,
+        clipboard: &mut String,
         out: &mut dyn Write,
-    ) -> io::Result<Option<&'static str>> {
-        self.activate(page, release, key, out, |page| {
+    ) -> io::Result<Option<LinkNotice>> {
+        self.activate(page, release, key, clipboard, out, |page| {
             open::that_detached(page).is_ok()
         })
     }
@@ -127,9 +149,10 @@ impl LinkSession {
         page: bool,
         release: &Release,
         key: &str,
+        clipboard: &mut String,
         out: &mut dyn Write,
         open_page: impl FnOnce(&str) -> bool,
-    ) -> io::Result<Option<&'static str>> {
+    ) -> io::Result<Option<LinkNotice>> {
         let link = if page {
             info_link(release, key)
         } else {
@@ -139,13 +162,14 @@ impl LinkSession {
             return Ok(None);
         };
         if page && !self.ssh && open_page(link) {
-            return Ok(Some("opening the release page"));
+            return Ok(Some(LinkNotice::PageOpened));
         }
         self.copy(out, link)?;
+        link.clone_into(clipboard);
         Ok(Some(if page {
-            "page link sent to the terminal clipboard — paste it into a browser"
+            LinkNotice::PageCopied
         } else {
-            "link sent to the terminal clipboard — it may contain a tracker passkey; keep it private"
+            LinkNotice::DownloadCopied
         }))
     }
 }
@@ -181,11 +205,12 @@ mod tests {
         let release =
             Release::from_payload(&serde_json::json!({"title":"Film","infoUrl":page})).unwrap();
         let mut out = Vec::new();
+        let mut clipboard = String::new();
         let notice = LinkSession {
             ssh: true,
             tmux: false,
         }
-        .activate(true, &release, "fixture", &mut out, |_| {
+        .activate(true, &release, "fixture", &mut clipboard, &mut out, |_| {
             panic!("remote open")
         })
         .unwrap()
@@ -195,7 +220,8 @@ mod tests {
             out,
             format!("{plain}\x1bPtmux;\x1b{plain}\x1b\\").as_bytes()
         );
-        assert!(notice.contains("paste it into a browser"));
-        assert!(!notice.contains(page));
+        assert!(notice.message().contains("paste it into a browser"));
+        assert!(!notice.message().contains(page));
+        assert_eq!(clipboard, page);
     }
 }

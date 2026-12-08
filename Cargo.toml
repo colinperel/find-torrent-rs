@@ -9,12 +9,13 @@ description = "Search Prowlarr and select releases from the terminal"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
-crossterm = "0.29"
+crossterm = { version = "0.29", features = ["event-stream"] }
 data-encoding = "2"
 encoding_rs = "0.8"
 expat = "=0.1.0-beta.2"
 fancy-regex = "0.16"
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 icu_casemap = "2.4"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data", "utf8_iter"] }
