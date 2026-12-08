@@ -2,8 +2,66 @@
 use crate::models::{Release, ReleaseProtocol};
 use chrono::{DateTime, Utc};
 use regex::Regex;
+use std::cmp::Ordering;
 use std::sync::LazyLock;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+mod cell_table;
+
+const ZWJ: char = '\u{200d}';
+const VS16: char = '\u{fe0f}';
+
+/// Where an inclusive code point range lies relative to `cp`.
+fn range_order(start: u32, end: u32, cp: u32) -> Ordering {
+    if end < cp {
+        Ordering::Less
+    } else if start > cp {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
+/// Rich's `cell_len` of one character: controls and marks take no cells.
+pub fn char_cells(c: char) -> usize {
+    let cp = u32::from(c);
+    if (1..32).contains(&cp) || (0x7f..0xa0).contains(&cp) || c == ZWJ || c == VS16 {
+        return 0;
+    }
+    cell_table::WIDTHS
+        .binary_search_by(|&(start, end, _)| range_order(start, end, cp))
+        .map_or(1, |i| cell_table::WIDTHS[i].2.into())
+}
+
+/// Rich's `cell_len`: a joiner hides the character after it, and VS16 widens
+/// the last measured narrow emoji-capable character.
+pub fn cell_len(value: &str) -> usize {
+    let mut total = 0;
+    let mut last = None;
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ZWJ => {
+                chars.next();
+            }
+            VS16 => {
+                let widens = last.take().is_some_and(|c: char| {
+                    cell_table::NARROW_TO_WIDE
+                        .binary_search_by(|&(start, end)| range_order(start, end, c.into()))
+                        .is_ok()
+                });
+                total += usize::from(widens);
+            }
+            _ => {
+                let width = char_cells(c);
+                if width > 0 {
+                    last = Some(c);
+                    total += width;
+                }
+            }
+        }
+    }
+    total
+}
 
 static NONPRINTING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{C}\p{Z}&&[^ ]]").expect("static Unicode categories"));
@@ -51,37 +109,40 @@ pub fn terminal_lines(s: &str) -> Vec<String> {
     }
     lines
 }
-fn head(value: &str, budget: usize) -> String {
+/// The longest prefix whose characters, measured one at a time, fit `budget`.
+fn head(value: &str, budget: usize) -> &str {
     let mut used = 0;
+    for (i, c) in value.char_indices() {
+        used += char_cells(c);
+        if used > budget {
+            return &value[..i];
+        }
+    }
     value
-        .chars()
-        .take_while(|c| {
-            used += c.width().unwrap_or(0);
-            used <= budget
-        })
-        .collect()
 }
+/// Fits the whole value by `cell_len` and cuts per character, as Python does.
 pub fn ellipsize(value: &str, limit: usize) -> String {
-    if value.width() <= limit {
+    if cell_len(value) <= limit {
         return value.to_owned();
     }
     if limit <= 1 {
-        return head(value, limit);
+        return head(value, limit).to_owned();
     }
-    head(value, limit - 1) + "…"
+    head(value, limit - 1).to_owned() + "…"
 }
 pub fn ellipsize_middle(value: &str, limit: usize) -> String {
-    if limit <= 1 || value.width() <= limit {
+    if limit <= 1 || cell_len(value) <= limit {
         return ellipsize(value, limit);
     }
     let tail_budget = (limit - 1) / 2;
-    let mut out = head(value, limit - 1 - tail_budget);
-    out.truncate(out.trim_end_matches('\u{200d}').len());
+    let mut out = head(value, limit - 1 - tail_budget)
+        .trim_end_matches(ZWJ)
+        .to_owned();
     out.push('…');
     let mut start = value.len();
     let mut used = 0;
     for (i, c) in value.char_indices().rev() {
-        let width = c.width().unwrap_or(0);
+        let width = char_cells(c);
         if width == 0 {
             continue;
         }

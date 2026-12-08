@@ -85,7 +85,7 @@ fn decimal(value: &str) -> Option<u32> {
     })
 }
 
-fn decimal_digit(digit: char) -> Option<u32> {
+pub(crate) fn decimal_digit(digit: char) -> Option<u32> {
     if digit.is_ascii() {
         return digit.to_digit(10);
     }

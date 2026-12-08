@@ -83,6 +83,7 @@ fn resolution_sets_run_after_kind_and_before_library_and_cap() {
     let r = view(&rows, &f);
     assert_eq!(r.displayed(1), [2]);
     assert_eq!(r.count(Resolution), 2);
+    assert_eq!(r.kept.len(), 1);
 }
 
 #[test]
@@ -156,6 +157,7 @@ fn choose_eligible_mirror_at_its_own_rank() {
     let r = view(&rows, &f);
     assert_eq!(r.displayed(1), [1]);
     assert_eq!(r.count(ExclusionReason::Duplicate), 1);
+    assert_eq!(r.kept.len(), 1);
     assert_eq!(
         (
             r.count(ExclusionReason::Resolution),
@@ -232,6 +234,7 @@ fn language_and_suspect_filters_apply_before_display_limit() {
     assert_eq!(r.kept, [1, 2, 3]);
     assert_eq!(r.displayed(1), [1]);
     assert_eq!(r.count(ExclusionReason::English), 1);
+    assert_eq!(r.kept.len(), 3);
     let rows = [
         "Show S01E01 2160p WEB 7z",
         "Show S01E01 1080p WEB-GRP",

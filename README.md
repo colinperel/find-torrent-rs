@@ -26,3 +26,7 @@ check Prowlarr history before attempting it again.
 The optional TVmaze lookup sends the show name, not the release title or
 Prowlarr key. Set `airdates = false` in TOML to turn it off. A missing,
 ambiguous or unavailable schedule does not block an ordinary release search.
+
+## Differences from the Python version
+
+Integer options and sizes are 64-bit. Python accepts arbitrarily large integers; here a count, limit, or category ID above 18446744073709551615 and a size above 18446744073709551615 bytes are rejected with a `must be … or less` error instead of being sent on.

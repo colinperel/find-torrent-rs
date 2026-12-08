@@ -1,10 +1,13 @@
 //! Validated domain records and shared option parsers.
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
+use crate::titles::{casefold, decimal_digit};
+use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use data_encoding::{BASE32_NOPAD, HEXLOWER};
+use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::LazyLock;
 use url::form_urlencoded;
 
 pub const DEFAULT_MIN_SEEDERS: u64 = 5;
@@ -29,7 +32,8 @@ macro_rules! options {
         impl FromStr for $name {
             type Err = String;
             fn from_str(s: &str) -> Result<Self, Self::Err> {
-                Self::ALL.iter().copied().find(|v|v.as_str().eq_ignore_ascii_case(s.trim()))
+                let key = option_key(s);
+                Self::ALL.iter().copied().find(|v| v.as_str() == key)
                     .ok_or_else(|| format!("must be one of: {}", [$($s),+].join(", ")))
             }
         }
@@ -51,13 +55,49 @@ pub fn default_sort_order(protocol: ProtocolFilter, browse: bool) -> SortOrder {
         _ => SortOrder::Newest,
     }
 }
+/// Python's `str.isspace`, which `str.strip` uses.
+fn python_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+fn python_strip(s: &str) -> &str {
+    s.trim_matches(python_space)
+}
+/// Python's `repr` of a string, which escapes nonprintable characters.
+fn python_repr(s: &str) -> String {
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(quote);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c == quote => out.extend(['\\', c]),
+            c if crate::formatting::printable(c) => out.push(c),
+            c if u32::from(c) < 0x100 => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c if u32::from(c) < 0x10000 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push_str(&format!("\\U{:08x}", u32::from(c))),
+        }
+    }
+    out.push(quote);
+    out
+}
+/// An option name as Python compares it: stripped, then fully casefolded.
+fn option_key(s: &str) -> String {
+    casefold(python_strip(s))
+}
 pub fn parse_resolution(value: &str) -> Result<BTreeSet<String>, String> {
     value
         .split(',')
         .map(|s| {
+            let key = option_key(s);
             RESOLUTIONS
                 .iter()
-                .find(|r| r.eq_ignore_ascii_case(s.trim()))
+                .find(|r| casefold(r) == key)
                 .map(|s| s.to_string())
                 .ok_or_else(|| {
                     "resolution must be a comma-separated set of 2160p,1080p,720p,SD".into()
@@ -65,80 +105,125 @@ pub fn parse_resolution(value: &str) -> Result<BTreeSet<String>, String> {
         })
         .collect()
 }
-pub fn nonnegative_int(value: &str) -> Result<u64, String> {
+/// Python's `int(value)`: optional sign, Unicode decimal digits with single
+/// `_` separators, and surrounding whitespace. Unlike `str.strip`, `int`
+/// keeps U+001C..U+001F, so Rust's `trim` matches it. Returns the sign and
+/// the magnitude, which is None beyond `u64`.
+fn python_int(value: &str) -> Option<(bool, Option<u64>)> {
     let value = value.trim();
-    if value.starts_with('-') && value.parse::<i128>().is_ok_and(|n| n < 0) {
-        return Err("cannot be negative".into());
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, value.strip_prefix('+').unwrap_or(value)),
+    };
+    let mut magnitude = Some(0u64);
+    let mut after_digit = false;
+    for c in digits.chars() {
+        if c == '_' && after_digit {
+            after_digit = false;
+            continue;
+        }
+        let digit = decimal_digit(c)?;
+        magnitude = magnitude.and_then(|n| n.checked_mul(10)?.checked_add(digit.into()));
+        after_digit = true;
     }
-    if value.starts_with('-') && value.parse::<i128>() == Ok(0) {
-        return Ok(0);
+    after_digit.then_some((negative, magnitude))
+}
+pub fn nonnegative_int(value: &str) -> Result<u64, String> {
+    match python_int(value) {
+        None => Err("must be an integer".into()),
+        Some((true, n)) if n != Some(0) => Err("cannot be negative".into()),
+        Some((_, n)) => n.ok_or_else(|| format!("must be {} or less", u64::MAX)),
     }
-    value.parse().map_err(|_| "must be an integer".into())
 }
 pub fn positive_int(value: &str) -> Result<usize, String> {
-    match nonnegative_int(value) {
-        Ok(0) => Err("must be 1 or greater".into()),
-        Ok(n) => n.try_into().map_err(|_| "integer out of range".into()),
-        Err(e) if e == "cannot be negative" => Err("must be 1 or greater".into()),
-        Err(e) => Err(e),
+    match python_int(value) {
+        None => Err("must be an integer".into()),
+        Some((true, _) | (false, Some(0))) => Err("must be 1 or greater".into()),
+        Some((false, n)) => n
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("must be {} or less", usize::MAX)),
     }
 }
 
 pub fn size_to_bytes(s: &str) -> Result<u64, String> {
-    let invalid = "must be a number with an optional unit, for example '10', '700M', or '4.5GB'";
-    let s = s.trim();
-    let end = s
-        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
-        .unwrap_or(s.len());
-    let (number, suffix) = s.split_at(end);
-    let (integer, fraction) = number.split_once('.').unwrap_or((number, ""));
-    if integer.is_empty()
-        || !integer.bytes().all(|b| b.is_ascii_digit())
-        || number.ends_with('.')
-        || !fraction.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(invalid.into());
-    }
-    let suffix = suffix
-        .trim_start_matches(|c: char| c.is_ascii_whitespace())
-        .to_ascii_lowercase();
-    let unit: u64 = match suffix.as_str() {
+    // ASCII classes, matched after Python's strip and casefold.
+    static SIZE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A([0-9]+)(?:\.([0-9]+))?[\t\n\x0B\x0C\r ]*([a-z]*)\z")
+            .expect("static size pattern")
+    });
+    let folded = option_key(s);
+    let parts = SIZE
+        .captures(&folded)
+        .ok_or("must be a number with an optional unit, for example '10', '700M', or '4.5GB'")?;
+    let fraction = parts.get(2).map_or("", |m| m.as_str());
+    let unit: u64 = match &parts[3] {
         "b" => 1,
         "k" | "kb" | "kib" => 1 << 10,
         "m" | "mb" | "mib" => 1 << 20,
         "" | "g" | "gb" | "gib" => 1 << 30,
         "t" | "tb" | "tib" => 1 << 40,
-        s if s.bytes().all(|b| b.is_ascii_lowercase()) => {
+        unit => {
             return Err(format!(
-                "unknown size unit '{s}'; use one of: b, g, gb, gib, k, kb, kib, m, mb, mib, t, tb, tib"
+                "unknown size unit '{unit}'; use one of: b, g, gb, gib, k, kb, kib, m, mb, mib, t, tb, tib"
             ));
         }
-        _ => return Err(invalid.into()),
     };
-    // Multiply the decimal fraction from least to most significant digit.
-    // The carry is the integer portion; nonzero discarded digits require ceiling.
-    let (mut carry, mut remainder) = (0, false);
-    for digit in fraction.bytes().rev() {
-        let n = u64::from(digit - b'0') * unit + carry;
-        remainder |= !n.is_multiple_of(10);
+    decimal_size(&parts[1], fraction, unit)
+}
+
+/// `Decimal(number) * unit` rounded half-even to Python's default 28
+/// significant digits, then the ceiling in bytes.
+fn decimal_size(integer: &str, fraction: &str, unit: u64) -> Result<u64, String> {
+    const PRECISION: usize = 28;
+    // The exact product's coefficient, least significant digit first.
+    let mut digits = Vec::new();
+    let mut carry = 0;
+    for b in integer.bytes().chain(fraction.bytes()).rev() {
+        let n = u64::from(b - b'0') * unit + carry;
+        digits.push(n % 10);
         carry = n / 10;
     }
-    let whole = integer
-        .parse::<u64>()
-        .ok()
-        .and_then(|n| n.checked_mul(unit))
-        .and_then(|n| n.checked_add(carry))
-        .ok_or("size out of range")?;
-    if whole == 0 {
+    while carry > 0 {
+        digits.push(carry % 10);
+        carry /= 10;
+    }
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+    let mut dropped = 0;
+    if digits.len() > PRECISION {
+        dropped = digits.len() - PRECISION;
+        let half = digits[dropped - 1];
+        let sticky = digits[..dropped - 1].iter().any(|&d| d != 0);
+        let round_up = half > 5 || (half == 5 && (sticky || digits[dropped] % 2 == 1));
+        digits.drain(..dropped);
+        if round_up {
+            let nines = digits.iter().take_while(|&&d| d == 9).count();
+            digits[..nines].fill(0);
+            match digits.get_mut(nines) {
+                Some(d) => *d += 1,
+                None => digits.push(1),
+            }
+        }
+    }
+    // Split the rounded value at the decimal point.
+    let point = fraction.len().saturating_sub(dropped);
+    let zeros = dropped.saturating_sub(fraction.len());
+    let whole = digits.get(point..).unwrap_or_default();
+    let partial = digits.iter().take(point).any(|&d| d != 0);
+    if whole.iter().all(|&d| d == 0) {
         return Err("must be a positive size of at least one byte".into());
     }
-    whole
-        .checked_add(u64::from(remainder))
-        .ok_or_else(|| "size out of range".into())
+    std::iter::repeat_n(0, zeros)
+        .chain(whole.iter().copied())
+        .rev()
+        .try_fold(0u64, |n, d| n.checked_mul(10)?.checked_add(d))
+        .and_then(|n| n.checked_add(u64::from(partial)))
+        .ok_or_else(|| format!("must be {} bytes or less", u64::MAX))
 }
 
 pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, String> {
-    let parts: Vec<_> = s.split(',').map(str::trim).collect();
+    let parts: Vec<_> = s.split(',').map(python_strip).collect();
     if parts.contains(&"") {
         Err(format!("{label} contains an empty item"))
     } else {
@@ -149,10 +234,14 @@ pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, S
 pub fn category_ids(s: &str) -> Result<Vec<u64>, String> {
     let mut result = Vec::new();
     for part in split_nonempty_csv(s, "category list")? {
-        let id=match part.to_ascii_lowercase().as_str(){
+        let id=match casefold(part).as_str(){
             "console"|"games"=>1000,"movie"|"movies"=>2000,"audio"|"music"=>3000,
             "apps"|"pc"|"software"=>4000,"tv"=>5000,"xxx"=>6000,"book"|"books"=>7000,"other"=>8000,
-            _=> nonnegative_int(part).map_err(|err| if err=="cannot be negative" {"category ids cannot be negative".to_owned()} else {format!("'{part}' is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx")})?,
+            _=> nonnegative_int(part).map_err(|err| match err.as_str() {
+                "cannot be negative" => "category ids cannot be negative".to_owned(),
+                "must be an integer" => format!("{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx", python_repr(part)),
+                _ => format!("category id {err}"),
+            })?,
         };
         if !result.contains(&id) {
             result.push(id)
@@ -239,9 +328,7 @@ pub struct ParsedRows<T> {
 }
 
 pub(crate) fn wire_text(v: &Value) -> Option<&str> {
-    v.as_str()
-        .map(|s| s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)))
-        .filter(|s| !s.is_empty())
+    v.as_str().map(python_strip).filter(|s| !s.is_empty())
 }
 fn visible(v: &Value) -> Option<String> {
     wire_text(v)
@@ -251,28 +338,14 @@ fn visible(v: &Value) -> Option<String> {
         })
         .map(str::to_owned)
 }
+/// A naive time is taken as UTC; earlier than 2000-01-01 UTC is a sentinel.
 fn parse_datetime(v: &Value) -> Option<DateTime<Utc>> {
-    let s = wire_text(v)?;
-    let d = DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|d| d.with_timezone(&Utc))
-        .or_else(|| {
-            [
-                "%Y-%m-%dT%H:%M:%S%.f",
-                "%Y-%m-%d %H:%M:%S%.f",
-                "%Y-%m-%dT%H:%M",
-                "%Y-%m-%d %H:%M",
-            ]
-            .iter()
-            .find_map(|f| NaiveDateTime::parse_from_str(s, f).ok())
-            .or_else(|| {
-                NaiveDate::parse_from_str(s, "%Y-%m-%d")
-                    .ok()?
-                    .and_hms_opt(0, 0, 0)
-            })
-            .map(|d| d.and_utc())
-        })?;
-    (2000..=9999).contains(&d.year()).then_some(d)
+    let parsed = crate::datetime::parse_datetime(wire_text(v)?)?;
+    let utc = match parsed.offset {
+        Some(_) => parsed.utc()?,
+        None => parsed.local.and_utc(),
+    };
+    (utc.year() >= 2000).then_some(utc)
 }
 fn normalized_hash(s: &str) -> Option<String> {
     if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) {

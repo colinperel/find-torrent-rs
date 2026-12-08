@@ -1,7 +1,7 @@
 #[path = "domain/ranking.rs"]
 mod ranking;
 
-use find_torrent::{formatting::*, models::*};
+use find_torrent::{datetime::parse_date, formatting::*, models::*};
 use serde_json::{Value, json};
 
 fn release(v: Value) -> Release {
@@ -14,6 +14,42 @@ fn option_values_and_search_defaults() {
         assert!(positive_int(bad).is_err())
     }
     assert!(nonnegative_int("-1").is_err());
+    // Python int(): Unicode digits, single underscores, int's own whitespace.
+    for (text, n) in [
+        ("１２", 12),
+        ("1_000", 1000),
+        ("\u{3000}5\u{85}", 5),
+        ("٣", 3),
+    ] {
+        assert_eq!(
+            (positive_int(text), nonnegative_int(text)),
+            (Ok(n), Ok(n as u64))
+        );
+    }
+    for bad in ["_1", "1_", "1__0", "\x1c5", "- 5", "1\u{200b}"] {
+        assert_eq!(
+            nonnegative_int(bad),
+            Err("must be an integer".into()),
+            "{bad:?}"
+        );
+    }
+    let huge = "-99999999999999999999999";
+    assert_eq!(nonnegative_int(huge), Err("cannot be negative".into()));
+    assert_eq!(positive_int(huge), Err("must be 1 or greater".into()));
+    assert_eq!(
+        (nonnegative_int("-0"), positive_int("-0").is_err()),
+        (Ok(0), true)
+    );
+    assert_eq!(nonnegative_int("18446744073709551615"), Ok(u64::MAX));
+    let over = "18446744073709551616";
+    assert_eq!(
+        nonnegative_int(over),
+        Err("must be 18446744073709551615 or less".into())
+    );
+    assert_eq!(
+        category_ids(over),
+        Err("category id must be 18446744073709551615 or less".into())
+    );
     for bad in ["0G", "0.5B", "1XB", "-1", "NaN", "5.", ".5", "B"] {
         assert!(size_to_bytes(bad).is_err(), "{bad}")
     }
@@ -22,6 +58,27 @@ fn option_values_and_search_defaults() {
     assert_eq!(size_to_bytes("3.0000000000000000001B"), Ok(4));
     assert_eq!(size_to_bytes("700M"), Ok(700 << 20));
     assert_eq!(size_to_bytes("1024 KiB"), Ok(1 << 20));
+    // Decimal's 28-digit half-even product precedes the ceiling.
+    for (text, bytes) in [
+        ("0.99999999999999999999999999999B", 1),
+        ("1.00000000000000000000000000001b", 1),
+        ("2.0000000000000000000000000005b", 2),
+        ("2.00000000000000000000000000051b", 3),
+        ("10\x0bK", 10 << 10),
+        ("10\u{212a}", 10 << 10),
+        ("\x1c4.5GB\x1c", 9 << 29),
+    ] {
+        assert_eq!(size_to_bytes(text), Ok(bytes), "{text:?}");
+    }
+    assert_eq!(
+        size_to_bytes("18446744073709551615.5b"),
+        Err("must be 18446744073709551615 bytes or less".into())
+    );
+    assert!(
+        size_to_bytes("10 é")
+            .unwrap_err()
+            .starts_with("must be a number")
+    );
     assert_eq!(
         category_ids("MOVIE, movies, tv, 5000, software,0,xxx,games,audio,book,other"),
         Ok(vec![2000, 5000, 4000, 0, 6000, 1000, 3000, 7000, 8000])
@@ -31,7 +88,25 @@ fn option_values_and_search_defaults() {
     }
     assert!("nope".parse::<ProtocolFilter>().is_err());
     assert!("nope".parse::<SortOrder>().is_err());
+    // Python strips str.isspace and casefolds before matching a name.
+    assert_eq!("ſeeders".parse(), Ok(SortOrder::Seeders));
+    assert_eq!("\x1cANY\u{2029}".parse(), Ok(ProtocolFilter::Any));
+    assert_eq!(category_ids("bookſ, \x1ctv"), Ok(vec![7000, 5000]));
+    for (part, quoted) in [("\u{200b}tv", "'\\u200btv'"), ("it's", "\"it's\"")] {
+        assert!(
+            category_ids(part)
+                .unwrap_err()
+                .starts_with(&format!("{quoted} is neither"))
+        );
+    }
     assert!(parse_resolution("480p").is_err());
+    assert_eq!(
+        parse_resolution("ſd")
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["SD"]
+    );
     assert_eq!(
         parse_resolution(" SD ,2160p,sd")
             .unwrap()
@@ -128,6 +203,66 @@ fn first_named_category_and_utc_boundaries() {
 }
 
 #[test]
+fn publish_dates_follow_python_fromisoformat() {
+    let published = |date: &str| {
+        release(json!({"title":"Fixture","publishDate":date})).as_json(1, None, None, &[], None)
+            ["publishDate"]
+            .clone()
+    };
+    for (date, utc) in [
+        ("20240606T102345Z", "2024-06-06T10:23:45+00:00"),
+        ("2024-06-06x10:23", "2024-06-06T10:23:00+00:00"),
+        ("2024-06-06é10:23", "2024-06-06T10:23:00+00:00"),
+        (
+            "2024-06-06T10:23:45,5-05",
+            "2024-06-06T15:23:45.500000+00:00",
+        ),
+        ("2024-06-06T10:23+0530", "2024-06-06T04:53:00+00:00"),
+        ("2024-W23-4T12:00", "2024-06-06T12:00:00+00:00"),
+        ("2024W234", "2024-06-06T00:00:00+00:00"),
+        (
+            "2024-06-06T10:23:45.1234567891",
+            "2024-06-06T10:23:45.123456+00:00",
+        ),
+        ("2024-06-06T120000.5", "2024-06-06T12:00:00.500000+00:00"),
+        ("2024-06-06T12:00:00.+01", "2024-06-06T11:00:00+00:00"),
+        ("2024-12-31T24:00", "2025-01-01T00:00:00+00:00"),
+        ("2024-06-06T12:00+00:00:00.5", "2024-06-06T12:00:00+00:00"),
+        (
+            "2024-06-06T12:00-23:59:59.999999",
+            "2024-06-07T11:59:59.999999+00:00",
+        ),
+        ("1999-12-31T23:30-01:00", "2000-01-01T00:30:00+00:00"),
+    ] {
+        assert_eq!(published(date), utc, "{date}");
+    }
+    for date in [
+        "2024-12-31T24:00:01",
+        "2024-02-30T24:00",
+        "2024-06-06T12:00+24:00",
+        "2024-06-06T12:00:60",
+        "2024-06-0612",
+        "2000-01-01T00:30+01:00",
+    ] {
+        assert_eq!(published(date), Value::Null, "{date}");
+    }
+    let day = |s: &str| parse_date(s).map(|d| d.to_string());
+    for (text, want) in [
+        ("20200101xx", Some("2020-01-01")),
+        ("2020W011ab", Some("2019-12-30")),
+        ("2020W01", Some("2019-12-30")),
+        ("2020-W53-1", Some("2020-12-28")),
+        ("9999-W52-5", Some("9999-12-31")),
+        ("2021-W53", None),
+        ("9999-W52-6", None),
+        ("2020-W01-0", None),
+        ("2020-01-01 ", None),
+    ] {
+        assert_eq!(day(text).as_deref(), want, "{text}");
+    }
+}
+
+#[test]
 fn normalizes_or_isolates_every_valid_magnet_claim() {
     let h = "11".repeat(20);
     let h2 = "22".repeat(20);
@@ -162,11 +297,12 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
             assert!(first.content_key() == mirror.content_key())
         }
     }
+    assert_eq!(base.grab_target(), Some((1, "listing")));
     let mut conflict = base.clone();
     conflict.magnet_url = Some(format!("magnet:?xt=urn:btih:{h2}"));
     let ck = conflict.content_key();
     assert!(ck.is_some());
-    for variant in [
+    let variants = [
         Release {
             magnet_url: None,
             ..conflict.clone()
@@ -196,9 +332,12 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
             title: "Other title".into(),
             ..conflict.clone()
         },
-    ] {
-        assert!(variant.content_key() != ck)
-    }
+    ];
+    let keys: std::collections::HashSet<_> = std::iter::once(&conflict)
+        .chain(&variants)
+        .map(Release::content_key)
+        .collect();
+    assert_eq!(keys.len(), 8);
     assert!(
         Release {
             seeders: Some(99),
@@ -312,10 +451,9 @@ fn cell_aware_middle_ellipsis() {
     ] {
         assert_eq!(middle(s, width), want)
     }
-    use unicode_width::UnicodeWidthStr;
     for limit in [3, 4, 5, 7, 9] {
         let r = middle("日本語のテキスト", limit);
-        assert!(r.width() <= limit);
+        assert!(cell_len(&r) <= limit);
         assert_eq!(r.matches('…').count(), 1);
         assert_eq!(r.starts_with('日'), limit >= 4);
         assert_eq!(r.ends_with('ト'), limit >= 5);
@@ -324,6 +462,44 @@ fn cell_aware_middle_ellipsis() {
         middle(&"e\u{301}".repeat(10), 5),
         "e\u{301}e\u{301}…e\u{301}e\u{301}"
     );
+    assert_eq!(middle("abc", 1), "a");
+    // Rich measures the value with joiners and VS16, then cuts per character.
+    for (s, limit, cells, end, mid) in [
+        (
+            "👍\u{1f3fb}abcdef",
+            5,
+            8,
+            "👍\u{1f3fb}ab…",
+            "👍\u{1f3fb}…ef",
+        ),
+        ("a\x1bbcdef", 3, 6, "a\x1bb…", "a\x1b…f"),
+        ("x👨\u{200d}👩yz", 4, 5, "x👨\u{200d}…", "x…z"),
+        (
+            "#\u{fe0f}#\u{fe0f}#\u{fe0f}",
+            4,
+            6,
+            "#\u{fe0f}#\u{fe0f}#\u{fe0f}…",
+            "#\u{fe0f}#\u{fe0f}…#\u{fe0f}",
+        ),
+        ("ab\u{903}cd", 3, 4, "ab\u{903}…", "a…d"),
+        ("a\x00b\x7fcdef", 4, 6, "a\x00b\x7fc…", "a\x00b\x7f…f"),
+        ("日本\u{200d}語ab", 5, 6, "日本\u{200d}…", "日…ab"),
+        (
+            "❤\u{fe0f}❤\u{fe0f}❤\u{fe0f}",
+            5,
+            6,
+            "❤\u{fe0f}❤\u{fe0f}❤\u{fe0f}…",
+            "❤\u{fe0f}❤\u{fe0f}…❤\u{fe0f}❤\u{fe0f}",
+        ),
+    ] {
+        assert_eq!(cell_len(s), cells, "{s:?}");
+        assert_eq!(
+            (ellipsize(s, limit), middle(s, limit)),
+            (end.into(), mid.into()),
+            "{s:?}"
+        );
+    }
+    assert_eq!(ellipsize("👍\u{1f3fb}", 2), "👍\u{1f3fb}");
 }
 
 #[test]
