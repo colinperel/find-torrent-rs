@@ -704,6 +704,24 @@ fn decode_xml(bytes: &[u8]) -> Option<Cow<'_, str>> {
     (!text.starts_with('\u{feff}')).then_some(text)
 }
 
+fn valid_xml_processing_instructions(doc: &roxmltree::Document<'_>) -> bool {
+    doc.root().descendants().all(|node| {
+        let Some(pi) = node.pi() else { return true };
+        let range = node.range();
+        let tail = doc
+            .input_text()
+            .as_bytes()
+            .get(range.clone())
+            .and_then(|raw| raw.get(2 + pi.target.len()..));
+        // roxmltree does not require whitespace between the target and data.
+        let valid_boundary = matches!(tail, Some([b' ' | b'\t' | b'\r' | b'\n', ..] | b"?>"));
+        // roxmltree exposes declarations starting with TAB, CR, or LF as PIs.
+        // decode_xml has already validated a declaration at byte zero.
+        valid_boundary
+            && (!pi.target.eq_ignore_ascii_case("xml") || (range.start == 0 && pi.target == "xml"))
+    })
+}
+
 fn xml_key(file: &File, source: &str) -> Result<String> {
     let bytes = read_config(file, source)?;
     let parse_error = || {
@@ -742,6 +760,9 @@ fn xml_key(file: &File, source: &str) -> Result<String> {
         }
         Err(_) => return Err(parse_error()),
     };
+    if !valid_xml_processing_instructions(&doc) {
+        return Err(parse_error());
+    }
     let element = doc
         .root_element()
         .descendants()

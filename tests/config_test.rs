@@ -447,6 +447,63 @@ fn xml_key_ignores_comments_and_processing_instructions_but_stops_at_elements() 
 }
 
 #[test]
+fn xml_validates_processing_instruction_boundaries_and_reserved_targets() {
+    fn encodings(xml: &str) -> [Vec<u8>; 6] {
+        [
+            xml.as_bytes().to_vec(),
+            [b"\xef\xbb\xbf", xml.as_bytes()].concat(),
+            utf16_xml(xml, false, false),
+            utf16_xml(xml, false, true),
+            utf16_xml(xml, true, false),
+            utf16_xml(xml, true, true),
+        ]
+    }
+
+    let mut f = Fixture::new();
+    let path = f.use_xml();
+    #[cfg(unix)]
+    {
+        f.write(format!("api_key = '{TOML_KEY}'"));
+        f.mode(0o600);
+    }
+    for declaration in ["<?xml\tversion='1.0'?>", "<?xml\nversion='1.0'?>"] {
+        let xml = format!(
+            "{declaration}<?fixture?><Config><ApiKey><!-- <?xml!?> -->synthetic<?étude\tdata?><![CDATA[<?xml!?>]]>-key</ApiKey></Config><?fixture\n?>"
+        );
+        for bytes in encodings(&xml) {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(f.load(false).api_key, "synthetic<?xml!?>-key");
+        }
+    }
+
+    for (pi, valid_at_start) in [
+        ("<?xml!?>", false),
+        ("<?xmlAversion='1.0'?>", false),
+        ("<?xml\u{a0}version='1.0'?>", false),
+        ("<?fixture=note?>", false),
+        ("<?étude/data?>", false),
+        ("<?xMl\tversion='1.0'?>", false),
+        ("<?xml\nversion='1.0'?>", true),
+    ] {
+        let root = format!("<Config><ApiKey>{SECRET}</ApiKey></Config>");
+        let mut invalid = vec![
+            format!("<!-- leading comment -->{pi}{root}"),
+            format!("<Config><ApiKey>{SECRET}{pi}</ApiKey></Config>"),
+            format!("{root}{pi}"),
+        ];
+        if !valid_at_start {
+            invalid.push(format!("{pi}{root}"));
+        }
+        for xml in invalid {
+            for bytes in encodings(&xml) {
+                fs::write(&path, bytes).unwrap();
+                f.error(false, "cannot parse PROWLARR_CONFIG_XML");
+            }
+        }
+    }
+}
+
+#[test]
 fn large_valid_configs_are_read_and_unreadable_toml_is_not_treated_as_missing() {
     let mut f = Fixture::new();
     let large = " ".repeat(1024 * 1024 + 1);
