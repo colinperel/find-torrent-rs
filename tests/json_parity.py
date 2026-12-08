@@ -1,0 +1,124 @@
+"""Compare both real CLIs against one ephemeral loopback Prowlarr/TVmaze."""
+import argparse
+import json
+import os
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+
+# Isolated Python mode ignores PYTHON* and the caller's import path. Check the
+# oracle module actually came from the requested checkout, not a global wheel.
+ORACLE = """
+from pathlib import Path
+import sys
+from find_torrent import cli
+assert Path(cli.__file__).resolve() == Path(sys.argv[1]) / 'src/find_torrent/cli.py'
+raise SystemExit(cli.main(sys.argv[2:]))
+"""
+
+CASES = [
+    ("movie",),
+    ("movie", "--protocol", "any", "-s", "0"),
+    ("movie", "--protocol", "usenet"),
+    ("movie", "--max-size", "900M", "--sort", "smallest"),
+    ("movie", "--indexer", "pirate", "--show", "1"),
+    ("movie", "--min-seeders", "999999"),
+    ("--browse", "-c", "movies"),
+    ("--browse", "-c", "tv", "-p", "any", "--sort", "newest"),
+    ("usable-duplicate", "--sort", "seeders"),
+    ("shared-target", "--sort", "seeders"),
+    ("partialfail",),
+    ("tvfixture", "--show", "30"),
+    ("VisionQuest S01E05", "--show", "30"),
+    ("VisionQuest",),
+    ("Mismatch Show S01E05",),
+    ("languagefixture",),
+    ("languagefixture", "--english-only"),
+    ("subtitlefixture", "--english-only"),
+    ("resolutionfixture", "--resolution", "2160p,1080p"),
+    ("kindfixture", "--kind", "episodes"),
+    ("kindfixture", "--kind", "packs"),
+]
+
+
+def projection(command, args, env, cwd):
+    run = subprocess.run(
+        [*command, *args, "--json"], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, timeout=40, check=False,
+    )
+    if run.returncode not in (0, 1):
+        raise RuntimeError(f"{command[0]} exited {run.returncode} for {args}")
+    rows = json.loads(run.stdout)
+    if not isinstance(rows, list) or run.returncode != int(not rows):
+        raise AssertionError(f"unexpected JSON shape or exit code for {args}")
+    return rows
+
+
+def compare(rust, oracle, root):
+    movies, tv = root / "movies", root / "tv"
+    (movies / "Movie (2012)").mkdir(parents=True)
+    episodes = tv / "Fixture Show" / "Season 1"
+    episodes.mkdir(parents=True)
+    (episodes / "Fixture Show S01E01.mkv").touch()
+    series = tv / "VisionQuest"
+    series.mkdir()
+    (series / "VisionQuest S01E04.mkv").touch()
+    env = {
+        "PATH": os.defpath, "LC_ALL": "C.UTF-8", "HOME": str(root),
+        "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state"),
+        "XDG_CACHE_HOME": str(root / "cache"), "XDG_DATA_HOME": str(root / "data"),
+        "FIND_TORRENT_MOVIES_DIR": str(movies), "FIND_TORRENT_TV_DIR": str(tv),
+    }
+    fake = subprocess.Popen(
+        [sys.executable, "-I", "-B", str(HERE / "support/cli_prowlarr.py")],
+        cwd=root, env={**env, "REQLOG": str(root / "requests")}, stdout=subprocess.PIPE,
+    )
+    try:
+        with selectors.DefaultSelector() as listener:
+            listener.register(fake.stdout, selectors.EVENT_READ)
+            if not listener.select(timeout=10):
+                raise TimeoutError("fixture did not publish a port")
+            base = f"http://127.0.0.1:{int(fake.stdout.readline())}"
+        env.update(PROWLARR_URL=base, FIND_TORRENT_TVMAZE_URL=base + "/tvmaze",
+                   PROWLARR_API_KEY="fixture-parity")
+        python = [oracle / ".venv/bin/python", "-I", "-B", "-c", ORACLE, oracle]
+        seen = {}
+        for args in CASES:
+            expected = projection(python, args, env, root)
+            actual = projection([rust], args, env, root)
+            # Preserve list order and JSON scalar types (True == 1 in Python)
+            # but ignore object-key order and serializer indentation.
+            if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise AssertionError(f"JSON projection differs for {args}")
+            seen[args] = actual
+        # A broken fixture returning [] (or the same rows) to both clients is
+        # not evidence of correct matching, filtering, or mirror selection.
+        assert any(r["inLibrary"] for r in seen[("movie",)])
+        assert any(r["libraryMatch"] for r in seen[("tvfixture", "--show", "30")])
+        assert {r["suspect"] for r in seen[("VisionQuest S01E05", "--show", "30")]} >= {"archive", "unaired", None}
+        assert [r["title"] for r in seen[("usable-duplicate", "--sort", "seeders")]] == ["Distinct", "Usable"]
+        assert seen[("--browse", "-c", "movies")]
+        assert seen[("movie", "--min-seeders", "999999")] == []
+        assert len(seen[("languagefixture", "--english-only")]) < len(seen[("languagefixture",)])
+        print(f"{len(CASES)} CLI JSON comparisons matched; library, suspect, dedupe and filter sentinels passed.")
+    finally:
+        fake.terminate()
+        try:
+            fake.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            fake.kill()
+            fake.wait()
+        fake.stdout.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--oracle", type=Path, required=True, help="read-only Python checkout with a synced .venv")
+    parser.add_argument("--rust", type=Path, default=HERE.parent / "target/release/find-torrent")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="find-torrent-parity-") as tmp:
+        compare(args.rust.resolve(strict=True), args.oracle.resolve(strict=True), Path(tmp))
