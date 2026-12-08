@@ -421,8 +421,14 @@ fn status_compresses_seasons_and_omits_episodes_not_groups() {
     assert!(full.ends_with(" · next S03E01 2026-10-29") && !full.contains("ended"));
 }
 
+#[path = "support/width.rs"]
+mod width;
+
 #[test]
 fn status_measures_emoji_names_in_rich_cells() {
+    if width::rerun_for_latest("status_measures_emoji_names_in_rich_cells") {
+        return;
+    }
     let root = tempdir().unwrap();
     own(root.path(), "Fam", [(1, 1)]);
     let library = tv(root.path());

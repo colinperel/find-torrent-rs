@@ -463,8 +463,14 @@ fn grab_targets_and_secret_free_projection() {
     assert_eq!(plan.ungrabbable, [3]);
 }
 
+#[path = "support/width.rs"]
+mod width;
+
 #[test]
 fn cell_aware_middle_ellipsis() {
+    if width::rerun_for_latest("cell_aware_middle_ellipsis") {
+        return;
+    }
     let middle = ellipsize_middle;
     for (s, width, want) in [
         ("abcdefghij", 20, "abcdefghij"),
