@@ -31,3 +31,16 @@ newer one. `src/formatting.rs` reproduces Rich's `cells.cell_len` and its
 `ValueError`, uses chrono types instead of Python objects, and validates
 dates and times with chrono. `licenses/CPython-PSF.txt` is the PSF License
 Version 2 and history file shipped with CPython 3.14.6 as `LICENSE.txt`.
+
+## Rich terminal layout and spinner
+
+`src/terminal.rs` ports Rich 14.3.4's console width and color rules, table
+column sizing, ratio distribution, word wrapping, and text cropping into
+Rust. Its module header lists the ported functions and the changes. These
+parts fall under Rich's license, `licenses/rich-MIT.txt`.
+
+The "dots" spinner frames and their 80 ms interval come from Rich's
+`_spinners.py`, which takes them from cli-spinners
+(https://github.com/sindresorhus/cli-spinners).
+`licenses/cli-spinners-MIT.txt` is cli-spinners' MIT notice, copyright (c)
+Sindre Sorhus, exactly as Rich 14.3.4 carries it in `_spinners.py`.
