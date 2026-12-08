@@ -1,4 +1,8 @@
-//! Exercise startup with the real binary, without a Prowlarr instance.
+//! Exercise the real binary with synthetic settings and loopback-only services.
+#[path = "support/server.rs"]
+mod server;
+use axum::{Json, Router, routing::get};
+use serde_json::json;
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
@@ -54,4 +58,36 @@ fn valid_tui_launch_loads_settings_before_checking_for_a_terminal() {
     let text = String::from_utf8(result.stderr).unwrap();
     assert!(text.contains("PROWLARR_CONFIG_XML"), "{text}");
     assert!(!text.contains("interactive terminal"));
+}
+
+#[tokio::test]
+async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
+    let fake=server::Server::start(Router::new()
+        .route("/api/v1/indexer",get(||async{Json(json!([{"id":1,"name":"fixture","enable":true}]))}))
+        .route("/api/v1/search",get(||async{Json(json!([null,{"title":"Visible.Film.2011","indexer":"fixture","protocol":"torrent","seeders":11}]))}))).await;
+    let root = TempDir::new().unwrap();
+    let merged = root.path().join("output");
+    let stream = std::fs::File::create(&merged).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_find-torrent"));
+    cmd.env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("PROWLARR_API_KEY", "fixture-key")
+        .env("PROWLARR_URL", &fake.url)
+        .env("FIND_TORRENT_TVMAZE_URL", &fake.url)
+        .env("FIND_TORRENT_MOVIES_DIR", root.path().join("missing"))
+        .args(["example", "--list-only", "--no-color"])
+        .stdin(Stdio::null())
+        .stdout(stream.try_clone().unwrap())
+        .stderr(stream);
+    let status = tokio::task::spawn_blocking(move || cmd.status())
+        .await
+        .unwrap()
+        .unwrap();
+    let text = std::fs::read_to_string(&merged).unwrap();
+    assert!(status.success(), "{text}");
+    let row = text.find("Visible.Film.2011").unwrap();
+    let upstream = text.find("skipped 1 invalid release row").unwrap();
+    let library = text.find("movie library check skipped").unwrap();
+    assert!(upstream < library && library < row, "{text}");
 }
