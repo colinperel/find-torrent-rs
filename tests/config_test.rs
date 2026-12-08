@@ -1,0 +1,713 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use find_torrent::config::{HostDefaults, load_settings_with_env, tvmaze_base_url};
+use find_torrent::library::scan_libraries;
+use find_torrent::models::{ConfigDefaults, ProtocolFilter, Settings, SortOrder};
+use tempfile::{TempDir, tempdir};
+
+const ENV_KEY: &str = "synthetic-environment-key";
+const TOML_KEY: &str = "synthetic-toml-key";
+const XML_KEY: &str = "synthetic-xml-key";
+const SECRET: &str = "fixture-private-value";
+const TVMAZE: &str = "FIND_TORRENT_TVMAZE_URL";
+const MOVIES: &str = "FIND_TORRENT_MOVIES_DIR";
+const TV: &str = "FIND_TORRENT_TV_DIR";
+
+struct Fixture {
+    dir: TempDir,
+    toml: PathBuf,
+    env: HashMap<String, String>,
+    host: HostDefaults,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        let xdg = dir.path().join("xdg");
+        let toml_dir = xdg.join("find-torrent");
+        fs::create_dir_all(&toml_dir).unwrap();
+        Self {
+            toml: toml_dir.join("config.toml"),
+            env: HashMap::from([
+                (
+                    "HOME".into(),
+                    dir.path().join("home").to_str().unwrap().into(),
+                ),
+                ("XDG_CONFIG_HOME".into(), xdg.to_str().unwrap().into()),
+                ("PROWLARR_API_KEY".into(), ENV_KEY.into()),
+            ]),
+            dir,
+            host: HostDefaults::default(),
+        }
+    }
+
+    fn env(&mut self, name: &str, value: &str) {
+        self.env.insert(name.into(), value.into());
+    }
+
+    fn write(&self, text: impl AsRef<[u8]>) {
+        fs::write(&self.toml, text).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn mode(&self, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.toml, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn load(&self, remote: bool) -> Settings {
+        load_settings_with_env(remote, &self.host, &self.env).unwrap()
+    }
+
+    fn error(&self, remote: bool, message: &str) {
+        let err = load_settings_with_env(remote, &self.host, &self.env)
+            .err()
+            .expect("configuration should fail closed");
+        assert!(
+            err.to_string().contains(message),
+            "expected {message:?}, got {err:?}"
+        );
+        for fake_key in [SECRET, ENV_KEY, TOML_KEY, XML_KEY] {
+            assert!(!err.to_string().contains(fake_key));
+            assert!(!format!("{err:?}").contains(fake_key));
+        }
+    }
+
+    fn xml(&self, text: &str) -> PathBuf {
+        let path = self.dir.path().join("prowlarr.xml");
+        fs::write(&path, text).unwrap();
+        path
+    }
+}
+
+#[test]
+fn standalone_is_independent_of_implicit_files_and_library_roots() {
+    let mut f = Fixture::new();
+    f.env("HOMELAB_MEDIA_ROOT", "/unused/media");
+    f.env("PROWLARR_UNUSED", "ignored");
+    let sibling = f.toml.with_file_name("config.xml");
+    fs::write(
+        sibling,
+        format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>"),
+    )
+    .unwrap();
+    let settings = f.load(false);
+    assert_eq!(settings.base_url.as_str(), "http://127.0.0.1:9696/");
+    assert_eq!(
+        settings.tvmaze_url.unwrap().as_str(),
+        "https://api.tvmaze.com/"
+    );
+    assert_eq!(settings.api_key, ENV_KEY);
+    assert_eq!(settings.defaults, ConfigDefaults::default());
+    assert_eq!(
+        (settings.movies_dir, settings.tv_dir, settings.media_dir),
+        (None, None, None)
+    );
+    assert!(!settings.movies_dir_explicit && !settings.tv_dir_explicit);
+    f.env.remove("PROWLARR_API_KEY");
+    f.error(false, "no API key");
+}
+
+#[test]
+#[cfg(unix)]
+fn credential_precedence_distinguishes_missing_and_invalid_xml() {
+    let mut f = Fixture::new();
+    f.write(format!("api_key = '  {TOML_KEY}  '\n"));
+    f.mode(0o600);
+    let path = f.xml(&format!(
+        "<Config><Nested><ApiKey> {XML_KEY} </ApiKey></Nested></Config>"
+    ));
+    f.host.prowlarr_xml = Some(path.clone());
+    let explicit = f.dir.path().join("explicit.xml");
+    fs::write(
+        &explicit,
+        "<Config><ApiKey>explicit-xml-key</ApiKey></Config>",
+    )
+    .unwrap();
+    f.env("PROWLARR_CONFIG_XML", explicit.to_str().unwrap());
+    f.env("PROWLARR_API_KEY", &format!(" {ENV_KEY}\t"));
+    assert_eq!(f.load(false).api_key, ENV_KEY);
+    f.env("PROWLARR_API_KEY", " ");
+    f.error(false, "PROWLARR_API_KEY is empty");
+    f.env.remove("PROWLARR_API_KEY");
+    assert_eq!(f.load(false).api_key, "explicit-xml-key");
+    fs::write(&explicit, format!("<Config><ApiKey>{SECRET}")).unwrap();
+    f.error(false, "cannot parse PROWLARR_CONFIG_XML");
+    fs::remove_file(&explicit).unwrap();
+    f.error(false, "missing file");
+    fs::create_dir(&explicit).unwrap();
+    f.error(false, "cannot read PROWLARR_CONFIG_XML");
+    f.env("PROWLARR_CONFIG_XML", "   ");
+    f.error(false, "PROWLARR_CONFIG_XML cannot be empty");
+    f.env.remove("PROWLARR_CONFIG_XML");
+    assert_eq!(f.load(false).api_key, XML_KEY);
+    fs::write(&path, "<Config/>").unwrap();
+    f.error(false, "no <ApiKey>");
+    fs::write(&path, format!("<Config><ApiKey>{SECRET}")).unwrap();
+    f.error(false, "cannot parse host Prowlarr config.xml");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(f.load(false).api_key, TOML_KEY);
+    fs::create_dir(path).unwrap();
+    f.error(false, "cannot read host Prowlarr config.xml");
+}
+
+#[test]
+#[cfg(unix)]
+fn key_file_requires_owner_only_mode_even_when_env_wins() {
+    let mut f = Fixture::new();
+    f.write(format!("api_key = '{TOML_KEY}'"));
+    for mode in [0o644, 0o602, 0o610] {
+        f.mode(mode);
+        f.error(false, &format!("mode {mode:04o}"));
+        f.error(false, "chmod 600");
+    }
+    f.mode(0o400);
+    f.env.remove("PROWLARR_API_KEY");
+    assert_eq!(f.load(false).api_key, TOML_KEY);
+    f.mode(0o600);
+    f.write("api_key = '  '");
+    f.mode(0o644);
+    f.error(false, "no API key");
+    f.env("PROWLARR_API_KEY", ENV_KEY);
+    assert_eq!(f.load(false).api_key, ENV_KEY);
+}
+
+#[test]
+fn xml_allows_a_bare_doctype_but_does_not_process_entities() {
+    let mut f = Fixture::new();
+    f.env.remove("PROWLARR_API_KEY");
+    let xml = f.xml(
+        "<?xml version='1.0'?><!DOCTYPE Config><Config><ApiKey>synthetic&amp;key</ApiKey></Config>",
+    );
+    f.env("PROWLARR_CONFIG_XML", xml.to_str().unwrap());
+    assert_eq!(f.load(false).api_key, "synthetic&key");
+    for text in [
+        format!("<!DOCTYPE Config [<!ENTITY sample '{SECRET}'>]><Config><ApiKey>&sample;</ApiKey></Config>"),
+        format!("<!DOCTYPE Config [<!ENTITY sample '{SECRET}'>]><Config><ApiKey>otherwise-valid</ApiKey></Config>"),
+        "<!DOCTYPE Config SYSTEM 'file:///synthetic/disabled.xml'><Config><ApiKey>valid-looking</ApiKey></Config>".into(),
+        format!("<Config><ApiKey>{SECRET}</WrongTag></Config>"),
+    ] {
+        f.xml(&text);
+        f.error(false, "cannot parse");
+    }
+    f.xml("<Config><ApiKey/></Config>");
+    f.error(false, "API key from PROWLARR_CONFIG_XML is empty");
+    f.xml("<Config xmlns='urn:test'><ApiKey>wrong-namespace</ApiKey></Config>");
+    f.error(false, "no <ApiKey>");
+}
+
+#[test]
+fn key_validation_and_config_parse_errors_never_echo_secrets() {
+    let mut f = Fixture::new();
+    for (key, message) in [
+        (format!("{SECRET}-é"), "ASCII"),
+        (format!("{SECRET}\nmore"), "whitespace or control"),
+        (format!("{SECRET}\u{7f}"), "whitespace or control"),
+    ] {
+        f.env("PROWLARR_API_KEY", &key);
+        f.error(false, message);
+    }
+    f.env.remove("PROWLARR_API_KEY");
+    let xml = f.xml(&format!("<Config><ApiKey>{SECRET}-é</ApiKey></Config>"));
+    f.env("PROWLARR_CONFIG_XML", xml.to_str().unwrap());
+    f.error(false, "ASCII");
+    f.write(format!("api_key = \"{SECRET}\n"));
+    f.error(false, "cannot parse config.toml");
+    f.write(b"api_key = '\xff'");
+    f.error(false, "expected UTF-8");
+    f.write(format!("api_key = ['{SECRET}']"));
+    f.error(false, "api_key:");
+    f.write(format!("[defaults]\ncategories = '{SECRET}'"));
+    f.error(false, "defaults.categories:");
+    f.write(format!("[defaults]\nmax_size = '10{SECRET}'"));
+    f.error(false, "defaults.max_size:");
+    #[cfg(unix)]
+    {
+        f.env.remove("PROWLARR_CONFIG_XML");
+        f.write(format!("api_key = '{SECRET}-é'"));
+        f.mode(0o600);
+        f.error(false, "ASCII");
+    }
+}
+
+#[test]
+fn malformed_or_unreadable_toml_is_not_treated_as_missing() {
+    let f = Fixture::new();
+    f.write(vec![b' '; 1024 * 1024 + 1]);
+    f.error(false, "exceeds 1 MiB");
+    fs::remove_file(&f.toml).unwrap();
+    fs::create_dir(&f.toml).unwrap();
+    f.error(false, "cannot read config.toml");
+}
+
+#[test]
+fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
+    let mut f = Fixture::new();
+    let home = f.dir.path().join("home");
+    let fallback = home.join(".config/find-torrent");
+    fs::create_dir_all(&fallback).unwrap();
+    fs::write(fallback.join("config.toml"), "[defaults]\nmin_seeders = 57").unwrap();
+    for relative in [None, Some(""), Some("ignored/profile")] {
+        for variable in ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
+            if let Some(value) = relative {
+                f.env(variable, value);
+            } else {
+                f.env.remove(variable);
+            }
+        }
+        let s = f.load(false);
+        assert_eq!(s.defaults.min_seeders, Some(57));
+        assert_eq!(
+            s.history_path,
+            Some(home.join(".local/state/find-torrent/history"))
+        );
+    }
+    for (home, expected) in [
+        ("", "empty"),
+        ("relative/home", "absolute"),
+        ("/bad\0home", "NUL byte"),
+    ] {
+        f.env("HOME", home);
+        f.error(false, expected);
+    }
+    f.env("XDG_CONFIG_HOME", "/bad\0path");
+    f.error(false, "XDG_CONFIG_HOME: path cannot contain a NUL byte");
+    f.env.remove("XDG_CONFIG_HOME");
+    f.env.remove("HOME");
+    f.error(false, "XDG_CONFIG_HOME");
+    let config_root = f.dir.path().join("xdg");
+    let state_root = f.dir.path().join("state");
+    f.env("XDG_CONFIG_HOME", config_root.to_str().unwrap());
+    f.env("XDG_STATE_HOME", state_root.to_str().unwrap());
+    assert_eq!(
+        f.load(false).history_path,
+        Some(state_root.join("find-torrent/history"))
+    );
+    for home in ["", "relative/home", "/bad\0home"] {
+        f.env("HOME", home);
+        assert!(f.load(false).history_path.is_some());
+        f.env.remove("XDG_STATE_HOME");
+        assert!(f.load(false).history_path.is_none());
+        f.env("XDG_STATE_HOME", state_root.to_str().unwrap());
+    }
+    f.env("HOME", home.to_str().unwrap());
+    f.env("XDG_STATE_HOME", "/bad\0state");
+    assert!(f.load(false).history_path.is_none());
+}
+
+#[test]
+fn explicit_library_roots_override_host_and_only_explicit_missing_roots_warn() {
+    let mut f = Fixture::new();
+    let home = f.dir.path().join("home");
+    let host_media = f.dir.path().join("host-media");
+    f.host.media_dir = Some(host_media.clone());
+    f.write("[library]\nmovies_dir = ' ~/films '\ntv_dir = '  '");
+    #[cfg(unix)]
+    f.mode(0o644);
+    let settings = f.load(false);
+    assert_eq!(settings.movies_dir, Some(home.join("films")));
+    assert_eq!(settings.tv_dir, Some(host_media.join("TV Shows")));
+    assert_eq!(settings.media_dir, Some(host_media));
+    assert!(settings.movies_dir_explicit && !settings.tv_dir_explicit);
+    let (_, warnings) = scan_libraries(&settings);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("movie library check skipped"));
+    f.env(MOVIES, "  ");
+    f.env(TV, "./~/env-tv");
+    let settings = f.load(false);
+    assert_eq!(
+        (settings.movies_dir.clone(), settings.media_dir.clone()),
+        (None, None)
+    );
+    assert_eq!(settings.tv_dir, Some(home.join("env-tv")));
+    assert!(settings.movies_dir_explicit && settings.tv_dir_explicit);
+    let (_, warnings) = scan_libraries(&settings);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("TV library check skipped"));
+    f.env(TV, "");
+    assert!(scan_libraries(&f.load(false)).1.is_empty());
+    f.env(TV, "~no-such-user-xyz/tv");
+    f.error(false, "FIND_TORRENT_TV_DIR: cannot expand home directory");
+    f.env(TV, "/synthetic/invalid\0tv");
+    f.error(false, "FIND_TORRENT_TV_DIR: path cannot contain a NUL byte");
+}
+
+#[test]
+fn unused_host_paths_are_not_validated_but_used_paths_reject_nul() {
+    let mut f = Fixture::new();
+    f.host = HostDefaults {
+        prowlarr_xml: Some(PathBuf::from("/synthetic/bad\0.xml")),
+        media_dir: Some(PathBuf::from("/synthetic/bad\0media")),
+    };
+    f.error(false, "media_dir: path cannot contain a NUL byte");
+    f.env(MOVIES, "");
+    f.env(TV, "");
+    let disabled = f.load(false);
+    assert!(
+        disabled.movies_dir.is_none() && disabled.tv_dir.is_none() && disabled.media_dir.is_none()
+    );
+    f.env.remove(MOVIES);
+    f.env.remove(TV);
+    f.write("[library]\nmovies_dir = '/synthetic/movies'\ntv_dir = '/synthetic/tv'");
+    let overridden = f.load(false);
+    assert!(overridden.media_dir.is_none());
+    f.env.remove("PROWLARR_API_KEY");
+    f.error(
+        false,
+        "host Prowlarr config.xml: path cannot contain a NUL byte",
+    );
+    f.env("PROWLARR_CONFIG_XML", "/synthetic/bad\0.xml");
+    f.error(false, "PROWLARR_CONFIG_XML: path cannot contain a NUL byte");
+    f.env.remove("HOME");
+    f.env("PROWLARR_CONFIG_XML", "~/file.xml");
+    f.error(false, "home directory");
+    f.env("PROWLARR_CONFIG_XML", "~no-such-user-xyz/file.xml");
+    f.error(false, "home directory");
+}
+
+#[test]
+fn standalone_tilde_and_dot_tilde_expand_in_env_and_toml() {
+    let mut f = Fixture::new();
+    f.env.remove("PROWLARR_API_KEY");
+    let home = f.dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+    fs::write(
+        home.join("prowlarr.xml"),
+        format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>"),
+    )
+    .unwrap();
+    for prefix in ["~", "./~"] {
+        f.env("PROWLARR_CONFIG_XML", &format!("{prefix}/prowlarr.xml"));
+        f.env(MOVIES, &format!("{prefix}/EnvMovies"));
+        f.env(TV, &format!("{prefix}/EnvTV"));
+        let settings = f.load(false);
+        assert_eq!(settings.api_key, XML_KEY);
+        assert_eq!(settings.movies_dir, Some(home.join("EnvMovies")));
+        assert_eq!(settings.tv_dir, Some(home.join("EnvTV")));
+        f.env.remove(MOVIES);
+        f.env.remove(TV);
+        f.write(format!(
+            "[library]\nmovies_dir = '{prefix}/TomlMovies'\ntv_dir = '{prefix}/TomlTV'"
+        ));
+        let settings = f.load(false);
+        assert_eq!(settings.movies_dir, Some(home.join("TomlMovies")));
+        assert_eq!(settings.tv_dir, Some(home.join("TomlTV")));
+    }
+}
+
+#[test]
+fn all_27_oracle_invalid_toml_cases_fail_closed_with_field_names() {
+    let mut f = Fixture::new();
+    f.env(MOVIES, "");
+    f.env(TV, "");
+    for (text, field) in [
+        (r#"library = "movies""#, "library"),
+        ("defaults = false", "defaults"),
+        ("[library]\nmovies_dir = true", "library.movies_dir"),
+        (
+            "[library]\ntv_dir = '~no-such-user-xyz/tv'",
+            "library.tv_dir",
+        ),
+        ("[library]\nmovies_dir = \"\\u0000\"", "library.movies_dir"),
+        ("[library]\nmovie_dir = '/films'", "library.movie_dir"),
+        ("[defaults]\nmin_seeders = -1", "defaults.min_seeders"),
+        ("[defaults]\nmin_seeders = true", "defaults.min_seeders"),
+        ("[defaults]\nmin_seeders = '5'", "defaults.min_seeders"),
+        ("[defaults]\nmax_size = 5", "defaults.max_size"),
+        ("[defaults]\nmax_size = '12watts'", "defaults.max_size"),
+        ("[defaults]\nresolution = []", "defaults.resolution"),
+        ("[defaults]\nresolution = ''", "defaults.resolution"),
+        (
+            "[defaults]\nresolution = ['1080p', '480p']",
+            "defaults.resolution",
+        ),
+        ("[defaults]\nresolution = [1080]", "defaults.resolution"),
+        ("[defaults]\nprotocol = 'ssh'", "defaults.protocol"),
+        ("[defaults]\nsort = 'fastest'", "defaults.sort"),
+        (
+            "[defaults]\nenglish_only = 'false'",
+            "defaults.english_only",
+        ),
+        ("[defaults]\nhide_suspect = 1", "defaults.hide_suspect"),
+        (
+            "[defaults]\nhide_in_library = 'true'",
+            "defaults.hide_in_library",
+        ),
+        ("[defaults]\nseason_only = 0", "defaults.season_only"),
+        ("[defaults]\ncategories = []", "defaults.categories"),
+        ("[defaults]\ncategories = ''", "defaults.categories"),
+        (
+            "[defaults]\ncategories = [true, 'tv']",
+            "defaults.categories",
+        ),
+        ("[defaults]\ncategories = [-1]", "defaults.categories"),
+        (
+            "[defaults]\ncategories = 'movies,unknown'",
+            "defaults.categories",
+        ),
+        ("[defaults]\ncategory = 'movies'", "defaults.category"),
+    ] {
+        f.write(text);
+        f.error(false, &format!("{field}:"));
+    }
+}
+
+#[test]
+fn both_toml_default_list_forms_expose_typed_values() {
+    let f = Fixture::new();
+    for (res, cats) in [
+        ("['1080p', ' sd ']", "['tv', 2000, 'movies']"),
+        ("'1080p, sd'", "'TV,2000,movies'"),
+    ] {
+        f.write(format!("[defaults]\nmin_seeders = 0\nmax_size = '700M'\nresolution = {res}\nprotocol = ' Usenet '\nsort = 'TITLE'\nenglish_only = true\nhide_suspect = false\nhide_in_library = false\nseason_only = false\ncategories = {cats}\n"));
+        assert_eq!(
+            f.load(false).defaults,
+            ConfigDefaults {
+                min_seeders: Some(0),
+                max_size_bytes: Some(700 * 1024 * 1024),
+                resolution: Some(["1080p".into(), "SD".into()].into()),
+                protocol_filter: Some(ProtocolFilter::Usenet),
+                sort_order: Some(SortOrder::Title),
+                english_only: Some(true),
+                hide_suspect: Some(false),
+                hide_in_library: Some(false),
+                season_only: Some(false),
+                categories: Some(vec![5000, 2000]),
+            }
+        );
+    }
+}
+
+#[test]
+fn history_and_airdates_toggles_and_top_level_schema_are_strict() {
+    let mut f = Fixture::new();
+    let history = f.dir.path().join("home/.local/state/find-torrent/history");
+    fs::create_dir_all(history.parent().unwrap()).unwrap();
+    fs::write(&history, "untouched").unwrap();
+    assert!(f.load(false).history);
+    f.write("history = true");
+    assert_eq!(
+        f.load(false).history_path.as_deref(),
+        Some(history.as_path())
+    );
+    f.write("history = false\nairdates = false");
+    f.env(TVMAZE, "not a URL");
+    let settings = f.load(false);
+    assert!(!settings.history);
+    assert!(settings.history_path.is_none() && settings.tvmaze_url.is_none());
+    assert_eq!(fs::read_to_string(history).unwrap(), "untouched");
+    for (text, field) in [
+        ("history = 'false'", "history"),
+        ("history = 0", "history"),
+        ("airdates = 1", "airdates"),
+        ("airdates = 'true'", "airdates"),
+        ("remote_url = 1", "remote_url"),
+        ("remote_urll = 'https://test.invalid'", "remote_urll"),
+    ] {
+        f.write(text);
+        f.error(false, &format!("{field}:"));
+    }
+}
+
+#[test]
+fn remote_flag_requires_https_in_toml_and_conflicts_with_any_env_url() {
+    let mut f = Fixture::new();
+    f.error(true, "--remote needs remote_url");
+    f.write("remote_url = '  '");
+    f.error(true, "--remote needs remote_url");
+    f.write("remote_url = ' https://prowlarr.example.invalid:8443/proxy/// '");
+    assert_eq!(f.load(false).base_url.as_str(), "http://127.0.0.1:9696/");
+    assert_eq!(
+        f.load(true).base_url.as_str(),
+        "https://prowlarr.example.invalid:8443/proxy/"
+    );
+    f.env("PROWLARR_URL", "");
+    f.error(true, "--remote and PROWLARR_URL are both set");
+    f.env.remove("PROWLARR_URL");
+    f.env("PROWLARR_ALLOW_INSECURE_HTTP", "1");
+    f.write("remote_url = 'http://127.0.0.1:9696'");
+    f.error(true, "remote_url must use https");
+    f.write(format!(
+        "remote_url = 'https://{SECRET}:synthetic@localhost'"
+    ));
+    f.error(true, "remote_url must not contain embedded credentials");
+}
+
+#[test]
+fn environment_url_requires_separate_non_loopback_and_plaintext_consents() {
+    let mut f = Fixture::new();
+    for url in [
+        "http://127.9.8.7:9696",
+        "http://LOCALHOST:9696",
+        "http://[::1]:9696",
+        "http://[0:0:0:0:0:0:0:1]:9696",
+    ] {
+        f.env("PROWLARR_URL", url);
+        assert_eq!(f.load(false).base_url.port(), Some(9696));
+    }
+    for url in [
+        "https://test.invalid",
+        "http://0.0.0.0",
+        "http://[::ffff:127.0.0.1]",
+        "http://localhost.",
+    ] {
+        f.env("PROWLARR_URL", url);
+        f.error(false, "PROWLARR_ALLOW_REMOTE=1");
+    }
+    f.env("PROWLARR_URL", "http://192.0.2.10:9696/base/");
+    f.env("PROWLARR_ALLOW_INSECURE_HTTP", "1");
+    f.error(false, "PROWLARR_ALLOW_REMOTE=1");
+    f.env.remove("PROWLARR_ALLOW_INSECURE_HTTP");
+    f.env("PROWLARR_ALLOW_REMOTE", "1");
+    f.error(false, "PROWLARR_ALLOW_INSECURE_HTTP=1");
+    for v in ["1", "true", " YES ", "On"] {
+        f.env("PROWLARR_ALLOW_REMOTE", v);
+        f.env("PROWLARR_ALLOW_INSECURE_HTTP", v);
+        assert_eq!(
+            f.load(false).base_url.as_str(),
+            "http://192.0.2.10:9696/base/"
+        );
+    }
+    for v in ["0", "false", " NO ", "Off", ""] {
+        f.env("PROWLARR_ALLOW_INSECURE_HTTP", v);
+        f.error(false, "PROWLARR_ALLOW_INSECURE_HTTP=1");
+    }
+    f.env("PROWLARR_URL", "https://test.invalid");
+    assert_eq!(f.load(false).base_url.as_str(), "https://test.invalid/");
+    f.env("PROWLARR_URL", "http://127.0.0.1");
+    for name in ["PROWLARR_ALLOW_REMOTE", "PROWLARR_ALLOW_INSECURE_HTTP"] {
+        f.env(name, SECRET);
+        f.error(false, &format!("{name} must be one of"));
+        f.env.remove(name);
+    }
+    f.env("PROWLARR_APP_URL", SECRET);
+    f.error(false, "PROWLARR_APP_URL should be PROWLARR_URL");
+}
+
+#[test]
+fn both_services_reject_unsafe_url_forms_without_echoing_input() {
+    let mut f = Fixture::new();
+    f.env("PROWLARR_ALLOW_REMOTE", "1");
+    f.env("PROWLARR_ALLOW_INSECURE_HTTP", "1");
+    let bad = [
+        "".into(),
+        " ".into(),
+        "http://".into(),
+        "http://:9696".into(),
+        "http:///hidden.invalid/".into(),
+        "http:/test.invalid".into(),
+        "ftp://localhost".into(),
+        "https://@localhost/".into(),
+        "https://localhost:/".into(),
+        "https://localhost:65536/".into(),
+        "https://localhost:abc/".into(),
+        "https://localhost/a b".into(),
+        "\thttps://localhost".into(),
+        "https://local\nhost".into(),
+        "https://localhost/a\x01b".into(),
+        "https://localhost/a\u{85}b".into(),
+        "https://localhost/a\0b".into(),
+        "https://localhost/a/../b".into(),
+        "https://localhost/a/%2e%2E/b".into(),
+        "https://localhost\\@test.invalid".into(),
+        "https://%6cocalhost".into(),
+        "http://127.1".into(),
+        "http://0177.0.0.1".into(),
+        "http://2130706433".into(),
+        "http://0x7f000001".into(),
+        "http://127.0.0.1.".into(),
+        "http://ｌｏｃａｌｈｏｓｔ".into(),
+        "http://☃/".into(),
+        "http://xn--n3h/".into(),
+        "http://xn--/".into(),
+        "http://localhost..".into(),
+        "https://[::1".into(),
+        format!("https://{SECRET}@test.invalid"),
+        format!("http://localhost/path?api_key={SECRET}"),
+        format!("http://localhost/path#{SECRET}"),
+        format!("http://localhost:{SECRET}"),
+    ];
+    for url in bad {
+        f.env("PROWLARR_URL", &url);
+        f.error(false, "PROWLARR_URL");
+        let err = tvmaze_base_url(&url).unwrap_err();
+        assert!(err.to_string().contains(TVMAZE));
+        assert!(!err.to_string().contains(SECRET));
+    }
+}
+
+#[test]
+fn valid_url_normalization_preserves_proxy_prefix_and_encoded_path() {
+    let mut f = Fixture::new();
+    f.env("PROWLARR_URL", " HTTP://127.0.0.1:9/prefix%20path/// ");
+    f.env(TVMAZE, "http://127.0.0.1:9");
+    let settings = f.load(false);
+    assert_eq!(
+        settings.base_url.as_str(),
+        "http://127.0.0.1:9/prefix%20path/"
+    );
+    assert_eq!(
+        settings.base_url.join("api/v1/search").unwrap().as_str(),
+        "http://127.0.0.1:9/prefix%20path/api/v1/search"
+    );
+    assert_eq!(settings.tvmaze_url.unwrap().as_str(), "http://127.0.0.1:9/");
+    f.env(TVMAZE, "https://bücher.example.invalid/v1");
+    assert_eq!(
+        f.load(false).tvmaze_url.unwrap().as_str(),
+        "https://xn--bcher-kva.example.invalid/v1/"
+    );
+    f.env(TVMAZE, "http://☃/");
+    f.error(false, TVMAZE);
+}
+
+// A subprocess exercises the default entrypoint without observing the developer's environment.
+#[test]
+fn default_loader_reads_only_synthetic_relevant_process_environment() {
+    let f = Fixture::new();
+    f.write("history = false\n[defaults]\nmin_seeders = 13");
+    let binary = std::env::current_exe().unwrap();
+    let output = Command::new(binary)
+        .env_clear()
+        .envs(&f.env)
+        .env("CONFIG_TEST_SUBPROCESS", "1")
+        .env("XDG_STATE_HOME", "/synthetic/unused-state")
+        .args(["--exact", "process_environment_fixture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "subprocess failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn process_environment_fixture() {
+    if std::env::var_os("CONFIG_TEST_SUBPROCESS").as_deref() != Some("1".as_ref()) {
+        return;
+    }
+    let home = std::env::var_os("HOME").unwrap();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").unwrap();
+    // Refuse to invoke the process loader unless HOME and XDG are on the same synthetic root.
+    let (home, xdg) = (PathBuf::from(home), PathBuf::from(xdg));
+    assert_eq!(home.file_name().unwrap(), "home");
+    assert_eq!(xdg.file_name().unwrap(), "xdg");
+    assert_eq!(home.parent(), xdg.parent());
+    assert!(
+        xdg.parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .as_encoded_bytes()
+            .starts_with(b".tmp")
+    );
+    let path = find_torrent::config::default_config_path().unwrap();
+    assert_eq!(path, xdg.join("find-torrent/config.toml"));
+    let settings = find_torrent::config::load_settings(false, &HostDefaults::default()).unwrap();
+    assert_eq!(settings.api_key, ENV_KEY);
+    assert_eq!(settings.defaults.min_seeders, Some(13));
+    assert!(!settings.history);
+}
