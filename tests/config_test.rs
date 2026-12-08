@@ -81,6 +81,13 @@ impl Fixture {
         fs::write(&path, text).unwrap();
         path
     }
+
+    fn use_xml(&mut self) -> PathBuf {
+        self.env.remove("PROWLARR_API_KEY");
+        let path = self.dir.path().join("prowlarr.xml");
+        self.env("PROWLARR_CONFIG_XML", path.to_str().unwrap());
+        path
+    }
 }
 
 #[test]
@@ -233,48 +240,210 @@ fn key_validation_and_config_parse_errors_never_echo_secrets() {
     }
 }
 
-#[test]
-fn xml_decodes_native_encodings_before_parsing_and_rejecting_dtd_entities() {
-    fn utf16_xml(text: &str, big_endian: bool) -> Vec<u8> {
-        let mut bytes = Vec::from(if big_endian {
+fn utf16_xml(text: &str, big_endian: bool, bom: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if bom {
+        bytes.extend(if big_endian {
             [0xfe, 0xff]
         } else {
             [0xff, 0xfe]
         });
-        bytes.extend(text.encode_utf16().flat_map(|code| {
-            if big_endian {
-                code.to_be_bytes()
-            } else {
-                code.to_le_bytes()
-            }
-        }));
-        bytes
     }
+    bytes.extend(text.encode_utf16().flat_map(|code| {
+        if big_endian {
+            code.to_be_bytes()
+        } else {
+            code.to_le_bytes()
+        }
+    }));
+    bytes
+}
 
+#[test]
+fn xml_decodes_native_encodings_before_parsing_and_rejecting_dtd_entities() {
     let mut f = Fixture::new();
-    f.env.remove("PROWLARR_API_KEY");
-    let path = f.dir.path().join("encoded-config.xml");
-    f.env("PROWLARR_CONFIG_XML", path.to_str().unwrap());
+    let path = f.use_xml();
     for big_endian in [false, true] {
-        let good = format!(
-            "<?xml version='1.0' encoding='UTF-16'?><!DOCTYPE Config><Config><Note>Café</Note><ApiKey>{XML_KEY}</ApiKey></Config>"
-        );
-        fs::write(&path, utf16_xml(&good, big_endian)).unwrap();
+        let endian = if big_endian { "UTF-16BE" } else { "UTF-16LE" };
+        for bom in [false, true] {
+            for prolog in [
+                String::new(),
+                "\n\t".into(),
+                "<?xml version='1.0' encoding='UTF-16'?>".into(),
+                format!("<?xml version='1.0' encoding='{endian}'?>"),
+            ] {
+                let good = format!(
+                    "{prolog}<!DOCTYPE Config><Config><Note>Café 🐈</Note><ApiKey>{XML_KEY}</ApiKey></Config>"
+                );
+                fs::write(&path, utf16_xml(&good, big_endian, bom)).unwrap();
+                assert_eq!(f.load(false).api_key, XML_KEY);
+            }
+        }
+        let good = format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>");
+        fs::write(&path, utf16_xml(&good, big_endian, false)).unwrap();
         assert_eq!(f.load(false).api_key, XML_KEY);
         let bad = format!(
             "<!DOCTYPE Config [<!ENTITY x '{SECRET}'>]><Config><ApiKey>&x;</ApiKey></Config>"
         );
-        fs::write(&path, utf16_xml(&bad, big_endian)).unwrap();
+        fs::write(&path, utf16_xml(&bad, big_endian, true)).unwrap();
         f.error(false, "unsupported DTD");
     }
-    let mut cp1252 =
-        b"<?xml version='1.0' encoding='windows-1252'?><Config><!--caf\xe9--><ApiKey>".to_vec();
-    cp1252.extend_from_slice(XML_KEY.as_bytes());
-    cp1252.extend_from_slice(b"</ApiKey></Config>");
-    fs::write(&path, cp1252).unwrap();
+}
+
+fn byte_xml(bom: bool, label: &str, note: &[u8], key: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if bom {
+        bytes.extend(b"\xef\xbb\xbf");
+    }
+    bytes.extend(format!("<?xml version='1.0' encoding='{label}'?><Config><Note>").bytes());
+    bytes.extend(note);
+    bytes.extend(b"</Note><ApiKey>");
+    bytes.extend(key);
+    bytes.extend(b"</ApiKey></Config>");
+    bytes
+}
+
+#[test]
+fn xml_declaration_selects_its_encoding_with_or_without_a_byte_order_mark() {
+    let mut f = Fixture::new();
+    let path = f.use_xml();
+    for bom in [false, true] {
+        // The non-ASCII body must decode, and any encoding-specific space
+        // must be trimmed from the exact key returned by the loader.
+        let cases: &[(&str, &[u8], &[u8])] = &[
+            ("uTf-8", "Café".as_bytes(), b"\xc2\xa0"),
+            ("US-ASCII", b"ASCII", b""),
+            ("UTF8", b"ASCII", b""),
+            ("us_ascii", b"ASCII", b""),
+            ("cp65001", b"ASCII", b""),
+            ("ISO-2022-JP", b"ASCII", b""),
+            ("ISO-8859-1", b"\xe9", b"\xa0"),
+            ("LATIN1", b"\xe9", b"\xa0"),
+            ("ISO-8859-2", b"\xb1", b"\xa0"),
+            ("ISO-8859-15", b"\xa4", b"\xa0"),
+            ("CP1250", b"\xa3", b"\xa0"),
+            ("Windows--1251", b"\xc6", b"\xa0"),
+            ("windows.1251", b"\xc6", b"\xa0"),
+            ("windows-1252", b"\x80", b"\xa0"),
+            ("CP1252", b"\x80", b"\xa0"),
+            ("CP1257", b"\xde", b"\xa0"),
+            ("KOI8-R", b"\xf1", b"\x9a"),
+            ("CP437", b"\x82", b"\xff"),
+            ("IBM866", b"\x86", b"\xff"),
+        ];
+        for &(label, note, space) in cases {
+            let key = [space, XML_KEY.as_bytes()].concat();
+            fs::write(&path, byte_xml(bom, label, note, &key)).unwrap();
+            assert_eq!(f.load(false).api_key, XML_KEY, "{label}, BOM={bom}");
+        }
+    }
+    f.xml(&format!(
+        "<?xml-stylesheet encoding='{SECRET}'?><Config><Note>Café</Note><ApiKey>{XML_KEY}</ApiKey></Config>"
+    ));
     assert_eq!(f.load(false).api_key, XML_KEY);
-    fs::write(path, b"\xff\xfe\x00\xd8").unwrap();
-    f.error(false, "invalid or unsupported XML encoding");
+}
+
+#[test]
+fn xml_rejects_unsupported_declarations_with_or_without_a_bom() {
+    let mut f = Fixture::new();
+    let path = f.use_xml();
+    #[cfg(unix)]
+    {
+        f.write(format!("api_key = '{TOML_KEY}'"));
+        f.mode(0o600);
+    }
+    for bom in [true, false] {
+        for label in [
+            SECRET,
+            "Shift_JIS",
+            "GB18030",
+            "EUC-JP",
+            "Big5",
+            "UTF-7",
+            "UTF-32",
+            "UTF-16",
+            "UTF-16LE",
+            "x-user-defined",
+            "UNICODE-1-1-UTF-8",
+            "",
+            "iso-8859-1:1987",
+            "koi8.r",
+            "latin-9",
+        ] {
+            fs::write(&path, byte_xml(bom, label, b"", XML_KEY.as_bytes())).unwrap();
+            f.error(false, "invalid or unsupported XML encoding");
+        }
+    }
+}
+
+#[test]
+fn xml_rejects_malformed_or_incompatible_encoding_bytes() {
+    let mut f = Fixture::new();
+    let path = f.use_xml();
+    for bom in [true, false] {
+        let xml = format!(
+            "{}<?xml\tversion='1.0' encoding='US-ASCII' standalone='yes'?><Config><Note>Café</Note><ApiKey>{SECRET}</ApiKey></Config>",
+            if bom { "\u{feff}" } else { "" }
+        );
+        fs::write(&path, xml).unwrap();
+        f.error(false, "invalid or unsupported XML encoding");
+        for (label, bytes) in [
+            ("US-ASCII", &b"\xc3\xa9"[..]),
+            ("UTF8", b"\xc2\xa0"),
+            ("UTF_8", b"\xc2\xa0"),
+            ("ISO-2022-JP", b"\xc2\xa0"),
+            ("UTF-8", b"\xed\xa0\x80"),
+            ("windows-1252", b"\x81"),
+            ("windows-1251", b"\x98"),
+            ("CP1257", b"\x81"),
+        ] {
+            fs::write(&path, byte_xml(bom, label, bytes, SECRET.as_bytes())).unwrap();
+            f.error(false, "invalid or unsupported XML encoding");
+        }
+        for big_endian in [false, true] {
+            let wrong_endian = if big_endian { "UTF-16LE" } else { "UTF-16BE" };
+            for label in ["UTF-8", wrong_endian, "UTF-16-LE", "US-ASCII", SECRET] {
+                let xml = format!(
+                    "<?xml version='1.0' encoding='{label}'?><Config><ApiKey>{SECRET}</ApiKey></Config>"
+                );
+                fs::write(&path, utf16_xml(&xml, big_endian, bom)).unwrap();
+                f.error(false, "invalid or unsupported XML encoding");
+            }
+            let mut malformed = utf16_xml("<Config>", big_endian, bom);
+            malformed.extend(if big_endian {
+                [0xd8, 0x00]
+            } else {
+                [0x00, 0xd8]
+            });
+            fs::write(&path, &malformed).unwrap();
+            f.error(false, "invalid or unsupported XML encoding");
+            malformed.pop();
+            fs::write(&path, &malformed).unwrap();
+            f.error(false, "invalid or unsupported XML encoding");
+        }
+    }
+}
+
+#[test]
+fn xml_key_ignores_comments_and_processing_instructions_but_stops_at_elements() {
+    let mut f = Fixture::new();
+    f.use_xml();
+    for (input, key) in [
+        (
+            "first<!-- ignored -->second<?fixture ignore?>third<![CDATA[&fourth]]>tail<Child/>unused",
+            "firstsecondthird&fourthtail",
+        ),
+        (
+            "<!-- ignored --><?fixture ignore?><![CDATA[synthetic]]>-key",
+            "synthetic-key",
+        ),
+        ("first<Child/>second<![CDATA[unused]]>", "first"),
+    ] {
+        f.xml(&format!("<Config><ApiKey>{input}</ApiKey></Config>"));
+        assert_eq!(f.load(false).api_key, key);
+    }
+    f.xml("<Config><ApiKey><Child/>unused</ApiKey></Config>");
+    f.error(false, "API key from PROWLARR_CONFIG_XML is empty");
 }
 
 #[test]

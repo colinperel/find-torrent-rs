@@ -32,6 +32,24 @@ newer one. `src/formatting.rs` reproduces Rich's `cells.cell_len` and its
 dates and times with chrono. `licenses/CPython-PSF.txt` is the PSF License
 Version 2 and history file shipped with CPython 3.14.6 as `LICENSE.txt`.
 
+## CPython XML byte decoders
+
+`src/config/xml_codecs.rs` snapshots CPython 3.14.6's standard `encodings`
+names and byte maps as accepted by its Expat 2.8.1 unknown-encoding handler.
+The native UTF-8, UTF-16, and ISO-8859-1 paths use `encoding_rs`. Unknown
+labels and codecs that Expat cannot use as byte maps fail closed; custom
+runtime codecs and platform-specific registries are not included. The table
+uses the same CPython notice, `licenses/CPython-PSF.txt`.
+
+To compare the checked-in snapshot with a fresh generation, use the pinned
+oracle interpreter and stdlib. No interpreter is needed to build, test, or
+run the Rust loader:
+
+```sh
+/path/to/find-torrent/.venv/bin/python -IB scripts/generate_xml_codecs.py \
+  | cmp - src/config/xml_codecs.rs
+```
+
 ## Rich terminal layout and spinner
 
 `src/terminal.rs` ports Rich 14.3.4's console width and color rules, table

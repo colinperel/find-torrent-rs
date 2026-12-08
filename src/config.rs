@@ -20,6 +20,8 @@ use crate::models::{
     parse_resolution, size_to_bytes,
 };
 
+mod xml_codecs;
+
 const APP_NAME: &str = env!("CARGO_PKG_NAME");
 const MOVIES_ENV: &str = "FIND_TORRENT_MOVIES_DIR";
 const TV_ENV: &str = "FIND_TORRENT_TV_DIR";
@@ -597,43 +599,109 @@ fn load_api_key(
         })
 }
 
-fn decode_xml(bytes: &[u8]) -> Option<Cow<'_, str>> {
-    static DECLARED_ENCODING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"[ \t\r\n]encoding[ \t\r\n]*=[ \t\r\n]*(?:"([a-zA-Z][a-zA-Z0-9._-]*)"|'([a-zA-Z][a-zA-Z0-9._-]*)')"#)
-            .expect("literal XML declaration pattern")
+// The outer Option distinguishes a malformed declaration from an absent encoding.
+fn declared_xml_encoding(bytes: &[u8]) -> Option<Option<&[u8]>> {
+    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"(?x)\A<\?xml[\x20\t\r\n]+version[\x20\t\r\n]*=[\x20\t\r\n]*(?:"[a-zA-Z0-9._-]*"|'[a-zA-Z0-9._-]*')"#,
+            r#"(?:[\x20\t\r\n]+encoding[\x20\t\r\n]*=[\x20\t\r\n]*(?:"([a-zA-Z][a-zA-Z0-9._-]*)"|'([a-zA-Z][a-zA-Z0-9._-]*)'))?"#,
+            r#"(?:[\x20\t\r\n]+standalone[\x20\t\r\n]*=[\x20\t\r\n]*(?:"(?:yes|no)"|'(?:yes|no)'))?[\x20\t\r\n]*\?>"#,
+        ))
+        .expect("literal XML declaration pattern")
     });
-    let (encoding, bom_len) = if let Some(bom) = Encoding::for_bom(bytes) {
-        bom
-    } else if bytes.starts_with(b"\0<\0?") {
-        (UTF_16BE, 0)
-    } else if bytes.starts_with(b"<\0?\0") {
-        (UTF_16LE, 0)
-    } else {
-        // Only an XML declaration at the start can name an encoding.
-        let label = bytes
-            .strip_prefix(b"<?xml")
-            .filter(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
-            .and_then(|rest| {
-                rest.windows(2)
-                    .position(|pair| pair == b"?>")
-                    .map(|end| &rest[..end])
-            })
-            .and_then(|decl| {
-                let matches = DECLARED_ENCODING.captures(decl)?;
-                matches
-                    .get(1)
-                    .or_else(|| matches.get(2))
-                    .map(|m| m.as_bytes())
-            });
-        (
-            match label {
-                Some(label) => Encoding::for_label_no_replacement(label)?,
-                None => UTF_8,
-            },
-            0,
+    // xml-stylesheet and other PIs do not declare the document encoding.
+    if !bytes
+        .get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case(b"<?xml"))
+        || !matches!(
+            bytes.get(5),
+            None | Some(b' ' | b'\t' | b'\r' | b'\n' | b'?')
         )
+    {
+        return Some(None);
+    }
+    let captures = DECLARATION.captures(bytes)?;
+    Some(
+        captures
+            .get(1)
+            .or_else(|| captures.get(2))
+            .map(|label| label.as_bytes()),
+    )
+}
+
+fn decode_xml_bytes<'a>(bytes: &'a [u8], label: &[u8]) -> Option<Cow<'a, str>> {
+    if label.eq_ignore_ascii_case(b"UTF-8") {
+        return UTF_8.decode_without_bom_handling_and_without_replacement(bytes);
+    }
+    if label.eq_ignore_ascii_case(b"ISO-8859-1") {
+        return Some(encoding_rs::mem::decode_latin1(bytes));
+    }
+    // Expat uses these byte tables, not WHATWG's label registry: for example,
+    // the alias UTF8 supports ASCII only, and Shift_JIS cannot be used at all.
+    // Python normalizes the '-' and '_' runs of XML EncNames to underscores.
+    let label = std::str::from_utf8(label).ok()?.to_ascii_lowercase();
+    let label = label
+        .split(['-', '_'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    let lookup = |label: &str, registered_only: bool| {
+        xml_codecs::CODECS.iter().find_map(|(names, mapping)| {
+            names
+                .iter()
+                .any(|&(name, registered)| name == label && (!registered_only || registered))
+                .then_some(*mapping)
+        })
     };
-    encoding.decode_without_bom_handling_and_without_replacement(&bytes[bom_len..])
+    let mapping = lookup(&label, false).or_else(|| {
+        if label.contains('.') {
+            lookup(&label.replace('.', "_"), true)
+        } else {
+            None
+        }
+    })?;
+    let mut text = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        let code = match byte.checked_sub(xml_codecs::FIRST) {
+            Some(i) => mapping[usize::from(i)],
+            None => u16::from(byte),
+        };
+        if code == xml_codecs::UNMAPPED {
+            return None;
+        }
+        text.push(char::from_u32(u32::from(code))?);
+    }
+    Some(Cow::Owned(text))
+}
+
+fn decode_xml(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    let (encoding, bom_len) = Encoding::for_bom(bytes).unwrap_or(match bytes {
+        // Unmarked UTF-16 starts with a two-byte '<' or XML whitespace, whether
+        // or not it has an XML declaration. All other unmarked input starts as UTF-8.
+        [0, b'<' | b' ' | b'\t' | b'\r' | b'\n', ..] => (UTF_16BE, 0),
+        [b'<' | b' ' | b'\t' | b'\r' | b'\n', 0, ..] => (UTF_16LE, 0),
+        _ => (UTF_8, 0),
+    });
+    let bytes = &bytes[bom_len..];
+    let text = if encoding == UTF_8 {
+        // As in Expat, a UTF-8 mark is consumed, but the declaration still
+        // selects the byte encoding. A UTF-16 label cannot select byte input.
+        decode_xml_bytes(bytes, declared_xml_encoding(bytes)?.unwrap_or(b"UTF-8"))?
+    } else {
+        let text = encoding.decode_without_bom_handling_and_without_replacement(bytes)?;
+        let endian_label: &[u8] = if encoding == UTF_16BE {
+            b"UTF-16BE"
+        } else {
+            b"UTF-16LE"
+        };
+        if declared_xml_encoding(text.as_bytes())?.is_some_and(|label| {
+            !label.eq_ignore_ascii_case(b"UTF-16") && !label.eq_ignore_ascii_case(endian_label)
+        }) {
+            return None;
+        }
+        text
+    };
+    (!text.starts_with('\u{feff}')).then_some(text)
 }
 
 fn xml_key(file: &File, source: &str) -> Result<String> {
@@ -680,7 +748,14 @@ fn xml_key(file: &File, source: &str) -> Result<String> {
         .skip(1)
         .find(|node| node.has_tag_name("ApiKey") && node.tag_name().namespace().is_none())
         .ok_or_else(|| error(format!("no <ApiKey> element in {source}")))?;
-    validate_key(element.text().unwrap_or_default(), source)
+    // ElementTree ignores comments and PIs; its .text ends at the first child element.
+    let text: String = element
+        .children()
+        .take_while(|child| !child.is_element())
+        .filter(|child| child.is_text())
+        .filter_map(|child| child.text())
+        .collect();
+    validate_key(&text, source)
 }
 
 fn prowlarr_url(
