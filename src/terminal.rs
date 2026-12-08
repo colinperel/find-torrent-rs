@@ -8,6 +8,25 @@
 //! Every writer returns `io::Result` and flushes before returning, so output
 //! is on screen before any request that follows it and a closed pipe surfaces
 //! as `io::ErrorKind::BrokenPipe` instead of a panic.
+//!
+//! Provenance: the layout engine below is a Rust port written from the source
+//! of Rich 14.3.4 (<https://github.com/Textualize/rich>), Copyright (c) 2020
+//! Will McGugan, MIT License; see `third_party/licenses/rich-MIT.txt`. Ported:
+//! `console.py` (`Console.size` width rules, `is_terminal`,
+//! `is_dumb_terminal`, color-system detection), `table.py`
+//! (`_calculate_column_widths`, `_collapse_widths`, `_measure_column`,
+//! `_get_padding_width`, `_get_cells` padding, `_render`), `_ratio.py`
+//! (`ratio_distribute`, `ratio_reduce`), `_wrap.py` (`words`,
+//! `divide_line`), `cells.py` (`set_cell_size`, `chop_cells`), `text.py`
+//! (`Text.wrap`, `truncate`, `rstrip_end`, `__rich_measure__`),
+//! `containers.py` (`Lines.justify`), `measure.py` (`Measurement`), and
+//! `padding.py`; the "dots" spinner frames and interval come from Rich's
+//! `_spinners.py`. Changes from the original: translated to Rust; reduced to
+//! the two table shapes used here (headed SIMPLE_HEAD without edges, and a
+//! collapsed-padding grid) with horizontal padding only; the all-unwrappable
+//! collapse path only; styles reduced to bold, dim, and standard foreground
+//! colors; per-character widths from `unicode-width`; explicit signed
+//! arithmetic; and console widths capped at `MAX_CONSOLE_WIDTH`.
 
 use crate::formatting::{
     SeedTier, confirmation_summary, ellipsize, ellipsize_middle, grouped, human_age, human_size,
@@ -36,6 +55,9 @@ const PIPE_WIDTH: usize = 200;
 /// Piped listings grow toward their widest row, up to this many cells.
 const MAX_PIPE_WIDTH: usize = 500;
 const MAX_TITLE_LEN: usize = 110;
+/// Widest console honored. Terminals report at most `u16::MAX` columns; an
+/// explicit `COLUMNS` beyond it would only pad lines toward unbounded memory.
+const MAX_CONSOLE_WIDTH: usize = u16::MAX as usize;
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SPINNER_INTERVAL: Duration = Duration::from_millis(80);
 
@@ -1380,7 +1402,7 @@ struct Console {
 impl Console {
     fn new(width: usize, ansi: Ansi) -> Self {
         Self {
-            width: AtomicUsize::new(width),
+            width: AtomicUsize::new(width.min(MAX_CONSOLE_WIDTH)),
             ansi,
         }
     }
@@ -1390,7 +1412,8 @@ impl Console {
     }
 
     fn set_width(&self, width: usize) {
-        self.width.store(width, Ordering::Relaxed)
+        self.width
+            .store(width.min(MAX_CONSOLE_WIDTH), Ordering::Relaxed)
     }
 
     fn blank(&self, buf: &mut String) {

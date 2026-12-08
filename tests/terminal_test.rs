@@ -610,6 +610,77 @@ fn widths_follow_terminal_pipe_and_environment_rules() {
     assert_eq!(width(false, &[("COLUMNS", "wide")]), 120);
 }
 
+/// Extreme but valid environment sizes stay bounded and never panic.
+#[tokio::test]
+async fn extreme_widths_stay_bounded() {
+    let releases = base_releases();
+    let rows = base_rows(&releases);
+    let launch = launch(ConfigDefaults::default(), false, None);
+    let library = LibraryScan::new(None, None);
+    let results = counts(5, 5, 5, &[]);
+    for (columns, lines, stdout_tty, expected) in [
+        ("0", None, true, 0),
+        ("0", None, false, 0),
+        ("1", Some("1"), true, 1),
+        (
+            "18446744073709551615",
+            Some("18446744073709551615"),
+            true,
+            65_535,
+        ),
+        ("18446744073709551615", None, false, 65_535),
+        (
+            "99999999999999999999999",
+            Some("99999999999999999999999"),
+            true,
+            120,
+        ),
+    ] {
+        let mut pairs = vec![("COLUMNS", columns), ("TERM", "xterm")];
+        pairs.extend(lines.map(|lines| ("LINES", lines)));
+        let h = harness(
+            TerminalEnv {
+                stdin_tty: stdout_tty,
+                stdout_tty,
+                stderr_tty: stdout_tty,
+                terminal_columns: Some(120),
+                vars: vars(&pairs),
+            },
+            false,
+        );
+        assert_eq!(h.ui.width(), expected, "COLUMNS={columns}");
+        let ui = &h.ui;
+        ui.render_results(&Listing {
+            rows: &rows,
+            query: "movie",
+            browse: false,
+            launch: &launch,
+            results: &results,
+            matched_indexers: None,
+            library: &library,
+        })
+        .unwrap();
+        ui.render_selection_list(&rows).unwrap();
+        ui.render_confirmation(&rows, &[0, 1, 2, 3, 4]).unwrap();
+        ui.show_status("status").unwrap();
+        ui.warning("a warning\nsecond line").unwrap();
+        ui.spin(Activity::Browsing, async {}).await;
+        let output = h.out.text() + &h.err.text();
+        // A tiny listing: well under 1 MiB of styled cells per line.
+        assert!(
+            output.len() < 16 << 20,
+            "COLUMNS={columns}: {} bytes",
+            output.len()
+        );
+        let widest = strip_sgr(&output)
+            .lines()
+            .map(|line| line.chars().count())
+            .max()
+            .unwrap_or(0);
+        assert!(widest <= expected.max(70), "COLUMNS={columns}: {widest}");
+    }
+}
+
 #[test]
 fn prompting_needs_both_terminals_and_no_json() {
     let ui = |stdin_tty, stdout_tty, json| {
