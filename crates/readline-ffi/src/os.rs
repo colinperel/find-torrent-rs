@@ -1,5 +1,5 @@
-//! Signal dispositions, wake-up sockets, and `errno`, shared by the program
-//! and its prompt child.
+//! Signal dispositions, signal masks, the signal wake-up, and `errno`,
+//! shared by the program and its prompt child.
 
 use std::ffi::c_int;
 use std::io;
@@ -7,6 +7,7 @@ use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::ptr;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 /// A disposition replaced by [`Handler::install`], put back on drop.
@@ -80,19 +81,22 @@ pub(crate) fn set(signal: c_int, handler: libc::sighandler_t) -> io::Result<()> 
 
 /// Signals received and not yet taken, one bit per number.
 static PENDING: AtomicU64 = AtomicU64::new(0);
-/// Written to on every signal, so a `poll` including [`Wake`] returns.
-static WAKE: AtomicI32 = AtomicI32::new(-1);
+/// The write end of [`wake`]'s socket pair, set once it exists and never
+/// closed, so a handler that loaded it writes to that socket and no other.
+static WAKE_WRITER: AtomicI32 = AtomicI32::new(-1);
+static WAKE: OnceLock<Wake> = OnceLock::new();
 
 /// Records the signal and wakes the poll. Only async-signal-safe calls.
 extern "C" fn record(signal: c_int) {
     if let Ok(bit) = u32::try_from(signal) {
         PENDING.fetch_or(1u64.checked_shl(bit).unwrap_or(0), Ordering::SeqCst);
     }
-    let fd = WAKE.load(Ordering::SeqCst);
+    let fd = WAKE_WRITER.load(Ordering::SeqCst);
     if fd >= 0 {
         let saved = errno();
-        // SAFETY: writing one byte from a static buffer; a full or closed
-        // socket only fails the write.
+        // SAFETY: writing one byte from a static buffer to a descriptor
+        // that stays open for the life of the process; a full socket only
+        // fails the write.
         unsafe { libc::write(fd, b"!".as_ptr().cast(), 1) };
         set_errno(saved);
     }
@@ -103,28 +107,51 @@ pub(crate) fn take_pending() -> u64 {
     PENDING.swap(0, Ordering::SeqCst)
 }
 
-pub(crate) fn is_set(pending: u64, signal: c_int) -> bool {
-    u32::try_from(signal).is_ok_and(|bit| pending & 1u64.checked_shl(bit).unwrap_or(0) != 0)
+/// Forget the signals in `signals` recorded so far.
+pub(crate) fn discard(signals: u64) {
+    PENDING.fetch_and(!signals, Ordering::SeqCst);
 }
 
-/// The receiving end of the signal wake-up, registered while it lives.
+/// The bits for `signals`.
+pub(crate) fn mask(signals: &[c_int]) -> u64 {
+    signals
+        .iter()
+        .filter_map(|&signal| u32::try_from(signal).ok())
+        .fold(0, |mask, bit| mask | 1u64.checked_shl(bit).unwrap_or(0))
+}
+
+pub(crate) fn is_set(pending: u64, signal: c_int) -> bool {
+    pending & mask(&[signal]) != 0
+}
+
+/// The signal wake-up: a socket pair [`record`] writes one byte to, so a
+/// `poll` that includes [`Wake::fd`] returns on every signal.
 pub(crate) struct Wake {
     reader: UnixStream,
-    _writer: UnixStream,
+    writer: UnixStream,
 }
 
-impl Wake {
-    pub(crate) fn new() -> io::Result<Self> {
+/// This process's wake-up, emptied. It is made once and kept for the life
+/// of the process: a handler still running on another thread after a
+/// prompt ends then never writes to a descriptor reused since.
+pub(crate) fn wake() -> io::Result<&'static Wake> {
+    if WAKE.get().is_none() {
         let (reader, writer) = UnixStream::pair()?;
         reader.set_nonblocking(true)?;
         writer.set_nonblocking(true)?;
-        WAKE.store(writer.as_raw_fd(), Ordering::SeqCst);
-        Ok(Self {
-            reader,
-            _writer: writer,
-        })
+        // Another thread may have made one first; then this one is dropped
+        // before any handler can see it.
+        let _ = WAKE.set(Wake { reader, writer });
     }
+    let wake = WAKE
+        .get()
+        .ok_or_else(|| io::Error::other("no signal wake-up"))?;
+    WAKE_WRITER.store(wake.writer.as_raw_fd(), Ordering::SeqCst);
+    wake.drain();
+    Ok(wake)
+}
 
+impl Wake {
     pub(crate) fn fd(&self) -> c_int {
         self.reader.as_raw_fd()
     }
@@ -135,9 +162,80 @@ impl Wake {
     }
 }
 
-impl Drop for Wake {
-    fn drop(&mut self) {
-        WAKE.store(-1, Ordering::SeqCst);
+fn signal_set(signals: &[c_int]) -> libc::sigset_t {
+    let mut set = MaybeUninit::<libc::sigset_t>::zeroed();
+    // SAFETY: `set` is a writable sigset_t.
+    unsafe { libc::sigemptyset(set.as_mut_ptr()) };
+    for &signal in signals {
+        // SAFETY: as above; an invalid number only fails the call.
+        unsafe { libc::sigaddset(set.as_mut_ptr(), signal) };
+    }
+    // SAFETY: initialized by sigemptyset.
+    unsafe { set.assume_init() }
+}
+
+/// Change this thread's signal mask (`how` as for `pthread_sigmask`);
+/// the mask before.
+fn change_mask(how: c_int, signals: &[c_int]) -> io::Result<libc::sigset_t> {
+    let set = signal_set(signals);
+    let mut previous = signal_set(&[]);
+    // SAFETY: both sets are valid for the call.
+    let status = unsafe { libc::pthread_sigmask(how, &set, &mut previous) };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    Ok(previous)
+}
+
+fn set_mask(mask: &libc::sigset_t) {
+    // SAFETY: `mask` is a valid set; a null old set is allowed.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, ptr::null_mut()) };
+}
+
+/// Run `body` with `signals` blocked on this thread; they stay pending
+/// until it returns.
+pub(crate) fn blocking<T>(signals: &[c_int], body: impl FnOnce() -> T) -> io::Result<T> {
+    let previous = change_mask(libc::SIG_BLOCK, signals)?;
+    let result = body();
+    set_mask(&previous);
+    Ok(result)
+}
+
+/// Block no signal on this thread.
+pub(crate) fn unblock_all() -> io::Result<()> {
+    change_mask(libc::SIG_SETMASK, &[]).map(|_| ())
+}
+
+/// Send `signal` to this process again under its disposition now, as it
+/// was first sent to the process. A default action (ending or stopping the
+/// process) takes effect before this returns, on this thread even if the
+/// thread blocks the signal: the signal was delivered once, so some thread
+/// takes it, and the whole process ends or stops either way. A handler
+/// instead runs on whichever thread leaves the signal unblocked, as for
+/// any signal sent to the process.
+pub(crate) fn replay(signal: c_int) {
+    let raise = || {
+        // SAFETY: raising a signal has no memory-safety preconditions; an
+        // unblocked one is delivered to this thread before `raise` returns.
+        unsafe { libc::raise(signal) };
+    };
+    let blocked = change_mask(libc::SIG_BLOCK, &[])
+        // SAFETY: `mask` is a valid set.
+        .map(|mask| unsafe { libc::sigismember(&mask, signal) } == 1)
+        .unwrap_or(false);
+    if !blocked {
+        return raise();
+    }
+    let default = query(signal).is_ok_and(|action| action.sa_sigaction == libc::SIG_DFL);
+    if default {
+        if let Ok(previous) = change_mask(libc::SIG_UNBLOCK, &[signal]) {
+            raise();
+            set_mask(&previous);
+        }
+    } else {
+        let process = std::process::id().cast_signed();
+        // SAFETY: sending a signal has no memory-safety preconditions.
+        unsafe { libc::kill(process, signal) };
     }
 }
 

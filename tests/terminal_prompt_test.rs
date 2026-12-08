@@ -31,6 +31,12 @@ const REPORT: &str = "FIND_TORRENT_PROMPT_REPORT";
 const CTTY: &str = "FIND_TORRENT_PROMPT_CTTY";
 const ASKS: &str = "FIND_TORRENT_PROMPT_ASKS";
 const NO_COLOR_FLAG: &str = "FIND_TORRENT_PROMPT_NO_COLOR_FLAG";
+/// Signal numbers, comma-separated, blocked on every thread.
+const BLOCK_ALL: &str = "FIND_TORRENT_PROMPT_BLOCK_ALL";
+/// Signal numbers blocked on the prompt's thread alone.
+const BLOCK_PROMPT: &str = "FIND_TORRENT_PROMPT_BLOCK_PROMPT";
+/// After `grab`, read one line from the terminal as the next program would.
+const THEN_READ: &str = "FIND_TORRENT_PROMPT_THEN_READ";
 
 const SELECT: &str = "Select releases to grab";
 const PROCEED: &str = "Proceed?";
@@ -49,7 +55,8 @@ const PASTE_END: &str = "\x1b[201~";
 /// `ASKS` selections, each with the terminal mode it left behind. `grab`:
 /// the CLI's selection and confirmation loop, reporting `POST` where the
 /// CLI would grab. `job`: a job-control shell running `session` as its
-/// foreground job. `NO_COLOR_FLAG` set is `--no-color`.
+/// foreground job. `NO_COLOR_FLAG` set is `--no-color`; `BLOCK_ALL` and
+/// `BLOCK_PROMPT` block signals; `THEN_READ` reads on after `grab`.
 #[test]
 fn prompt_child() {
     let Ok(mode) = std::env::var(CHILD) else {
@@ -65,11 +72,14 @@ fn prompt_child() {
         .append(true)
         .open(std::env::var(REPORT).unwrap())
         .unwrap();
+    block_signals(BLOCK_ALL);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
+    // The workers exist; this blocks only on the thread that prompts.
+    block_signals(BLOCK_PROMPT);
     install_readline();
     runtime.block_on(async move {
         let ui = TerminalUi::new(std::env::var_os(NO_COLOR_FLAG).is_some(), false);
@@ -94,21 +104,28 @@ fn prompt_child() {
                 let _ = ui.ask_selection(5);
                 line(format!("WIDTH {}", ui.width()));
             }
-            "grab" => loop {
-                let answer = match ui.ask_selection(5) {
-                    Ok(Some(answer)) if !matches!(answer.trim(), "" | "q") => answer,
-                    other => break line(format!("EXIT {other:?}")),
-                };
-                let Ok(picks) = parse_selection(&answer, 5) else {
-                    line(format!("INVALID {answer:?}"));
-                    continue;
-                };
-                match ui.confirm() {
-                    Ok(ConfirmationAction::Proceed) => break line(format!("POST {picks:?}")),
-                    Ok(ConfirmationAction::Edit) => continue,
-                    other => break line(format!("CANCELLED {other:?}")),
+            "grab" => {
+                loop {
+                    let answer = match ui.ask_selection(5) {
+                        Ok(Some(answer)) if !matches!(answer.trim(), "" | "q") => answer,
+                        other => break line(format!("EXIT {other:?}")),
+                    };
+                    let Ok(picks) = parse_selection(&answer, 5) else {
+                        line(format!("INVALID {answer:?}"));
+                        continue;
+                    };
+                    match ui.confirm() {
+                        Ok(ConfirmationAction::Proceed) => break line(format!("POST {picks:?}")),
+                        Ok(ConfirmationAction::Edit) => continue,
+                        other => break line(format!("CANCELLED {other:?}")),
+                    }
                 }
-            },
+                if std::env::var_os(THEN_READ).is_some() {
+                    let mut next = String::new();
+                    std::io::stdin().read_line(&mut next).unwrap();
+                    line(format!("NEXT {next:?}"));
+                }
+            }
             "session" => {
                 let asks: usize = std::env::var(ASKS).unwrap().parse().unwrap();
                 for index in 0..asks {
@@ -133,6 +150,20 @@ fn prompt_child() {
     });
     // Skip the test harness's summary, which fails on a closed terminal.
     std::process::exit(0);
+}
+
+/// Block the signals listed in the variable `name` on this thread (and the
+/// threads it starts later).
+fn block_signals(name: &str) {
+    let Ok(list) = std::env::var(name) else {
+        return;
+    };
+    let set: nix::sys::signal::SigSet = list
+        .split(',')
+        .map(|number| nix::sys::signal::Signal::try_from(number.parse::<i32>().unwrap()).unwrap())
+        .collect();
+    nix::sys::signal::pthread_sigmask(nix::sys::signal::SigmaskHow::SIG_BLOCK, Some(&set), None)
+        .unwrap();
 }
 
 /// Edit with GNU Readline as the program does; this process plays the
@@ -175,6 +206,7 @@ fn run_job() {
         .spawn()
         .unwrap();
     let job = Pid::from_child(&job);
+    writeln!(report, "PID {}", job.as_raw_nonzero()).unwrap();
     let stdin = std::io::stdin();
     tcsetpgrp(&stdin, job).unwrap();
     loop {
@@ -299,8 +331,10 @@ impl Spec {
     }
 
     /// The child sees only these variables, a synthetic inputrc, and no
-    /// home directory, never the developer's own settings.
+    /// home directory, never the developer's own settings, and starts with
+    /// the default action for every signal the tests send.
     fn start(self) -> Session {
+        default_dispositions();
         let dir = tempfile::tempdir().unwrap();
         let report = dir.path().join("report");
         let inputrc = dir.path().join("inputrc");
@@ -362,6 +396,29 @@ impl Spec {
             _dir: dir,
         }
     }
+}
+
+/// Whoever started the tests may have ignored signals (a shell does for a
+/// background job's SIGINT and SIGQUIT, `nohup` for SIGHUP), and children
+/// inherit that; the program rightly keeps a signal it was told to ignore
+/// ignored. Children inherit a caught signal as the default action, so
+/// this process catches each signal the tests send and then takes its
+/// default action itself.
+fn default_dispositions() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for signal in [
+            Signal::INT,
+            Signal::QUIT,
+            Signal::TERM,
+            Signal::HUP,
+            Signal::ALARM,
+            Signal::TSTP,
+        ] {
+            let always = Arc::new(AtomicBool::new(true));
+            signal_hook::flag::register_conditional_default(signal.as_raw(), always).unwrap();
+        }
+    });
 }
 
 fn window(columns: u16) -> rustix::termios::Winsize {
@@ -893,19 +950,21 @@ fn enter_after_a_whole_paste_submits() {
 /// (quoted insert), in vi command mode (Meta-Ctrl-J, then Escape), or after
 /// a Ctrl-X or Escape prefix. A pasted newline then reaches Readline as
 /// Enter, and in vi command mode would submit the `1` typed before it. The
-/// prompt ends without an answer instead, and the rest of the paste cannot
-/// answer the next one. In an incremental search (Ctrl-R) the paste becomes
-/// search text, and only the Enter typed after it answers.
+/// prompt ends without an answer instead, but only once the rest of the
+/// paste is read, so none of it reaches whatever reads the terminal next;
+/// what was typed after the paste does. In an incremental search (Ctrl-R)
+/// the paste becomes search text, and only the Enter typed after it
+/// answers.
 #[test]
 fn a_paste_read_as_keys_never_answers() {
-    for (prefix, outcome) in [
-        ("\x16", "EXIT Ok(None)"),
-        ("\x1b\n\x1b", "EXIT Ok(None)"),
-        ("\x18", "EXIT Ok(None)"),
-        ("\x1b", "EXIT Ok(None)"),
-        ("\x12", "CANCELLED Ok(Cancel)"),
+    for (prefix, outcome, next) in [
+        ("\x16", "EXIT Ok(None)", "\n"),
+        ("\x1b\n\x1b", "EXIT Ok(None)", "\n"),
+        ("\x18", "EXIT Ok(None)", "\n"),
+        ("\x1b", "EXIT Ok(None)", "\n"),
+        ("\x12", "CANCELLED Ok(Cancel)", "end\n"),
     ] {
-        let mut session = spec("grab").start();
+        let mut session = spec("grab").var(THEN_READ, "1").start();
         session.answer(SELECT, 1, &format!("1{prefix}"));
         // Let Readline act on the prefix first.
         std::thread::sleep(Duration::from_millis(100));
@@ -916,11 +975,13 @@ fn a_paste_read_as_keys_never_answers() {
         session.send("\r");
         std::thread::sleep(Duration::from_millis(200));
         session.send("q\r");
+        session.wait_for_report("an outcome", |report| !report.is_empty());
+        session.send("end\r");
         let finished = session.finish();
-        assert!(
-            finished.report.starts_with(&format!("{outcome}\n")),
-            "{prefix:?}: {:?}\n{:?}",
+        assert_eq!(
             finished.report,
+            format!("{outcome}\nNEXT {next:?}\nDONE\n"),
+            "{prefix:?}: {:?}",
             finished.output
         );
         assert!(finished.restored, "{prefix:?}");
@@ -975,23 +1036,27 @@ fn ctrl_d_queued_before_the_prompt_follows_the_kernel() {
 }
 
 /// Without a controlling terminal, closing the terminal is end of input at
-/// every remaining prompt; with one, the kernel's SIGHUP ends the process
-/// unless the prompt has already seen end of input.
+/// every remaining prompt, also mid-paste; with one, the kernel's SIGHUP
+/// ends the process unless the prompt has already seen end of input.
 #[test]
 fn closing_the_terminal_ends_input() {
-    let mut session = spec("session").ctty(Ctty::None).asks(2).start();
-    session.wait_for(SELECT, 1);
-    session.send("12");
-    session.wait_for("12", 1);
-    session.hang_up();
-    let finished = session.finish();
-    assert!(finished.status.success(), "{:?}", finished.status);
-    assert!(
-        finished.report.starts_with("ANSWER 0 None"),
-        "{:?}",
-        finished.report
-    );
-    assert!(finished.report.ends_with("DONE\n"), "{:?}", finished.report);
+    for moment in [Moment::Typing, Moment::Pasting] {
+        let mut session = spec("session").ctty(Ctty::None).asks(2).start();
+        reach(&mut session, moment);
+        session.hang_up();
+        let finished = session.finish();
+        assert!(
+            finished.status.success(),
+            "{moment:?}: {:?}",
+            finished.status
+        );
+        assert!(
+            finished.report.starts_with("ANSWER 0 None"),
+            "{moment:?}: {:?}",
+            finished.report
+        );
+        assert!(finished.report.ends_with("DONE\n"), "{:?}", finished.report);
+    }
 
     // Linux wakes the reader with an error before it sends SIGHUP, so the
     // prompt may see end of input first.
@@ -1041,7 +1106,8 @@ fn reach(session: &mut Session, moment: Moment) {
 /// SIGINT from the keyboard or sent to the program interrupts the prompt,
 /// which the caller sees as `Interrupted`; the terminal is restored and the
 /// next prompt works. A prompt interrupted inside a paste leaves the next
-/// one inside it, where Enter cannot answer until the paste's end arrives.
+/// one inside it: Enter there cannot answer, and the prompt reads on to the
+/// paste's end before it ends without an answer.
 #[test]
 fn interrupts_end_the_prompt_and_restore_the_terminal() {
     for moment in MOMENTS {
@@ -1053,7 +1119,11 @@ fn interrupts_end_the_prompt_and_restore_the_terminal() {
             } else {
                 session.signal(Signal::INT);
             }
-            session.answer(SELECT, 2, "5\r");
+            let keys = match moment {
+                Moment::Pasting => format!("5\r{PASTE_END}"),
+                _ => "5\r".to_owned(),
+            };
+            session.answer(SELECT, 2, &keys);
             let finished = session.finish();
             finished.expect("ANSWER 0 Err(Interrupted) cooked");
             if matches!(moment, Moment::Pasting) {
@@ -1087,14 +1157,21 @@ fn termination_signals_restore_the_terminal_and_end_the_process() {
     }
 }
 
-/// Ctrl-Z restores the terminal before the job stops; continued, the prompt
-/// takes the terminal back, redraws, and keeps the edit, every time.
+/// Ctrl-Z, or SIGTSTP sent to the program alone, restores the terminal
+/// before the job stops; continued, the prompt takes the terminal back,
+/// redraws, and keeps the edit, every time.
 #[test]
 fn ctrl_z_stops_the_job_with_the_terminal_restored() {
     let mut session = spec("job").start();
     reach(&mut session, Moment::Typing);
-    for stops in 1..=2 {
-        session.send("\x1a");
+    for (stops, keyboard) in [(1, true), (2, false), (3, true)] {
+        if keyboard {
+            session.send("\x1a");
+        } else {
+            let report = fs::read_to_string(&session.report).unwrap();
+            let pid = report.lines().find_map(|l| l.strip_prefix("PID ")).unwrap();
+            kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::TSTP).unwrap();
+        }
         session.wait_for_report("a stop", |report| {
             report.matches("STOPPED").count() == stops
         });
@@ -1106,7 +1183,7 @@ fn ctrl_z_stops_the_job_with_the_terminal_restored() {
     let stopped = format!("STOPPED {} cooked", Signal::TSTP.as_raw());
     assert_eq!(
         finished.report.matches(&stopped).count(),
-        2,
+        3,
         "{:?}",
         finished.report
     );
@@ -1135,6 +1212,85 @@ fn the_prompt_ends_with_the_program() {
         assert_eq!(finished.status.signal(), Some(Signal::KILL.as_raw()));
         assert!(finished.report.is_empty(), "{:?}", finished.report);
     }
+}
+
+/// When the prompt's own process dies without restoring the terminal, the
+/// program puts the terminal's modes back and turns paste marking off, with
+/// or without a controlling terminal, and the prompt has no answer.
+#[test]
+fn the_program_restores_the_terminal_when_its_prompt_dies() {
+    for ctty in [Ctty::Slave, Ctty::None] {
+        let mut session = spec("session").ctty(ctty).start();
+        reach(&mut session, Moment::Typing);
+        let prompts = children(Pid::from_child(&session.child));
+        assert_eq!(prompts.len(), 1, "{ctty:?}");
+        kill_process(prompts[0], Signal::KILL).unwrap();
+        let finished = session.finish();
+        finished.expect("ANSWER 0 Err(Other) cooked");
+        let (_, after) = finished.output.rsplit_once("\x1b[?2004h").unwrap();
+        assert!(after.contains("\x1b[?2004l"), "{ctty:?}: {after:?}");
+    }
+}
+
+/// The program alone decides what a signal does to its prompt: a signal
+/// from the keyboard reaches both processes, and acts once, through the
+/// program. Sent to the prompt's own process, it changes nothing.
+#[test]
+fn signals_act_on_the_prompt_through_the_program_alone() {
+    let mut session = spec("session").start();
+    reach(&mut session, Moment::Typing);
+    let prompts = children(Pid::from_child(&session.child));
+    assert_eq!(prompts.len(), 1);
+    for signal in [
+        Signal::INT,
+        Signal::QUIT,
+        Signal::TERM,
+        Signal::HUP,
+        Signal::ALARM,
+        Signal::TSTP,
+    ] {
+        kill_process(prompts[0], signal).unwrap();
+    }
+    session.send("\r");
+    session.finish().expect(r#"ANSWER 0 Some("12") cooked"#);
+}
+
+/// The processes whose parent is `parent`.
+fn children(parent: Pid) -> Vec<Pid> {
+    let listing = Command::new("ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()
+        .unwrap();
+    String::from_utf8(listing.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(|n| n.parse::<i32>().ok());
+            let (pid, ppid) = (fields.next()??, fields.next()??);
+            (ppid == parent.as_raw_nonzero().get()).then(|| Pid::from_raw(pid))?
+        })
+        .collect()
+}
+
+/// A signal mask is the program's own business. SIGTERM blocked on the
+/// thread that prompts, and taken by another thread, still ends the prompt
+/// and then the program, with the terminal restored. With SIGCHLD blocked
+/// everywhere, answers still arrive.
+#[test]
+fn signal_masks_do_not_strand_the_prompt() {
+    let term = Signal::TERM.as_raw().to_string();
+    let mut session = spec("session").var(BLOCK_PROMPT, &term).start();
+    reach(&mut session, Moment::Typing);
+    session.signal(Signal::TERM);
+    let finished = session.finish();
+    assert_eq!(finished.status.signal(), Some(Signal::TERM.as_raw()));
+    assert!(finished.restored);
+    assert!(finished.report.is_empty(), "{:?}", finished.report);
+
+    let chld = Signal::CHILD.as_raw().to_string();
+    let mut session = spec("session").var(BLOCK_ALL, &chld).start();
+    session.answer(SELECT, 1, "4\r");
+    session.finish().expect(r#"ANSWER 0 Some("4") cooked"#);
 }
 
 /// An answer is withheld when its echo could not be written.

@@ -15,10 +15,15 @@ child; the program's state is untouched.
 
 - **Environment.** The child gets only `LANG`, `LC_ALL`, `LC_CTYPE`,
   `TERMINFO`, and `TERMINFO_DIRS`, plus `INPUTRC=/dev/null`. No shell runs
-  it, and nothing is written to disk.
+  it, and nothing is written to disk. It closes any descriptor the program
+  left open across `exec` before anything else, as far as `/dev/fd` lists
+  them. This keeps the program's files and pipes out of the prompt's
+  lifetime; it is not a sandbox.
 - **No inputrc.** The user's `~/.inputrc` (and `/etc/inputrc`) are not
   read; the prompt uses Readline's defaults plus the program's own
-  bindings. Emacs and vi editing, arrows, and history all work.
+  bindings. Emacs and vi editing, arrows, and history all work. The kill
+  ring is the prompt's own: Ctrl-Y yanks text killed at the same prompt,
+  not at an earlier one, where the reference would.
 - **Protocol.** Standard input and output are the terminal; standard error
   is a socket. The prompt, terminal type, paste flag, and up to 1000 lines
   of session history (1 MiB, newest kept) go over it in a length-prefixed
@@ -32,22 +37,40 @@ child; the program's state is untouched.
   markers. A line is answered only when the byte that ended it was Enter
   typed after the whole paste; a paste that would submit by any other
   route (quoted insert, vi command mode, a key prefix) ends the prompt
-  with no answer. A paste end is recognized only as the literal
-  `ESC [ 2 0 1 ~`. A prompt that ends inside a paste leaves the next prompt
-  inside it until that delimiter arrives. Pasted text that itself contains
-  the end delimiter cannot be told apart from a real end. On a terminal
-  without escapes (`TERM=dumb`, `TTY_COMPATIBLE=0`), a paste is
+  with no answer, but first reads and discards the rest of the paste with
+  the terminal still raw, so no pasted line is left for whatever reads the
+  terminal next; input typed after the paste stays queued. A paste end is
+  recognized only as the literal `ESC [ 2 0 1 ~`; until it arrives, typing
+  is read as part of the paste (Ctrl-C still ends the prompt). Losing the
+  terminal, the program's exit, or an ending signal cuts the paste short;
+  a prompt so ended inside a paste leaves the next prompt inside it until
+  that delimiter arrives. Readline never sees end of input or a read
+  error, which some 8.2 releases mishandle inside a paste: the child
+  restores the terminal and reports end of input. Pasted text that itself
+  contains the end delimiter cannot be told apart from a real end. On a
+  terminal without escapes (`TERM=dumb`, `TTY_COMPATIBLE=0`), a paste is
   indistinguishable from typing: a pasted line with a newline answers the
   prompt and can confirm a grab.
 - **Signals.** Only the standalone program takes signals over, and only
   while a prompt is open (`Editor::standalone`); the library and its domain
   and configuration code never touch signal dispositions, and a program's
-  own dispositions are restored afterwards. SIGINT, SIGTERM, SIGHUP,
-  SIGQUIT, and SIGALRM sent to the program are relayed to the child, which
-  restores the terminal and ends; the program then returns `Interrupted`
-  (SIGINT) or ends by the same signal. Ctrl-Z restores the terminal before
-  the job stops and redraws the line when it continues. If the program
-  dies, the child notices, restores the terminal, and exits.
+  own dispositions are restored afterwards; signal masks and SIGCHLD are
+  left alone. SIGINT, SIGTERM, SIGHUP, SIGQUIT, and SIGALRM sent to the
+  program, from the keyboard or not, are relayed to the child over the
+  socket; the child restores the terminal and exits, and the program then
+  returns `Interrupted` (SIGINT) or sends itself the same signal under its
+  own disposition, which by default ends it, even when the prompting
+  thread blocks that signal. Ctrl-Z, or SIGTSTP sent to the program alone,
+  restores the terminal before the job stops and redraws the line when it
+  continues. The child ignores these signals unless the program relays
+  them, so a keyboard signal, which reaches both processes, acts once and
+  cannot reach the next prompt late; a signal the program ignores, or
+  blocks on every thread, does not end its prompt. The child starts with
+  the signals it sets blocked and unblocks every signal once they are
+  set. The program waits for the child only after its socket closes. If
+  the program dies, the child notices, restores the terminal, and exits;
+  if the child dies, the program restores the terminal's modes and turns
+  paste marking off, unless another job is in the foreground.
 - **Geometry.** The line is laid out for standard output's window, where
   Readline draws, even when standard input is another terminal.
 
@@ -67,18 +90,25 @@ From `readline/readline.h`, all public and documented:
 
 - variables: `rl_gnu_readline_p`, `rl_readline_version`, `rl_readline_name`,
   `rl_terminal_name`, `rl_change_environment`, `rl_catch_signals`,
-  `rl_catch_sigwinch`, `rl_getc_function`, `rl_readline_state`,
-  `rl_instream`, `rl_outstream`, `rl_prompt`, `rl_display_prompt`;
+  `rl_catch_sigwinch`, `rl_getc_function`, `rl_deprep_term_function`,
+  `rl_readline_state`, `rl_instream`, `rl_outstream`, `rl_prompt`,
+  `rl_display_prompt` (all but the first two `static mut`, read and
+  written through raw pointers, as Readline writes them);
 - functions: `readline`, `rl_initialize`, `rl_parse_and_bind`,
   `rl_resize_terminal`, `rl_reset_screen_size`, `rl_set_prompt`,
   `rl_forced_update_display`, `rl_clear_visible_line`,
   `rl_echo_signal_char`, `rl_free_line_state`, `rl_cleanup_after_signal`,
-  `rl_reset_after_signal`, `rl_free`, `add_history`.
+  `rl_reset_after_signal`, `rl_deprep_terminal`, `rl_free`, `add_history`.
+
+The terminal-reset hook `rl_deprep_term_function` runs Readline's own
+`rl_deprep_terminal`; when a line was accepted inside a paste it first
+reads the paste to its end.
 
 From libc: process, signal, terminal, and stream calls (`poll`, `read`,
-`write`, `send`, `fcntl`, `fstat`, `ioctl`, `sigaction`,
-`pthread_sigmask`, `kill`, `raise`, `waitpid`, `tcgetattr`, `tcsetattr`,
-`tcgetpgrp`, `getpgrp`, `setlocale`, `fflush`, `ferror`, `_exit`). The
+`write`, `send`, `close`, `fcntl`, `fstat`, `ioctl`, `sigaction`,
+`pthread_sigmask`, `sigismember`, `kill`, `raise`, `waitpid`,
+`tcgetattr`, `tcsetattr`, `tcgetpgrp`, `getpgrp`, `setlocale`, `fflush`,
+`ferror`, `_exit`). The
 `vte` crate parses the terminal's escape sequences for paste tracking.
 
 ## Building

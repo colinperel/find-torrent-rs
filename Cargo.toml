@@ -60,6 +60,7 @@ tempfile = "3"
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32", default-features = false, features = ["signal"] }
 rustix = { version = "1", default-features = false, features = ["std", "termios", "process", "pty", "event"] }
+signal-hook = { version = "0.3", default-features = false }
 vt100 = "0.18"
 
 [workspace]

@@ -22,7 +22,9 @@
 //!   credentials, no settings, and not the user's inputrc. The prompt,
 //!   terminal type, and session history travel over the socket, in bounded,
 //!   length-prefixed messages ([`wire`]), never on the command line. No
-//!   shell is involved. Nothing is written to disk.
+//!   shell is involved. Nothing is written to disk. Descriptors the program
+//!   left open across `exec` are closed first, as far as `/dev/fd` lists
+//!   them; the child is not a sandbox.
 //! * **Answers.** The child sends its answer only after Readline restored
 //!   the terminal and all output was flushed without error. The program
 //!   reads the socket while it waits, so neither side can block the other.
@@ -30,14 +32,28 @@
 //!   which tracks bracketed pastes on the wire bytes themselves, whatever
 //!   Readline's mode. A line is answered only when the byte that ended it
 //!   was Enter typed after every paste had ended; otherwise the prompt
-//!   ends with no answer. A prompt that ends inside a paste leaves the next
-//!   one inside it too, until the paste's end delimiter is read.
-//! * **Signals.** In the child, Readline's own signal handling is replaced
-//!   by handlers that wake its wait for input, followed by the cleanup
+//!   ends with no answer, and only once the rest of the paste is read
+//!   through its literal end delimiter, with the terminal still in
+//!   Readline's modes, so none of it reaches the next reader of the
+//!   terminal. Lost input, the program's exit, or an ending signal can cut
+//!   that short; a prompt ended inside a paste leaves the next one inside it.
+//!   Readline never sees end of input or a read error: the child restores
+//!   the terminal and reports end of input itself.
+//! * **Signals.** The program alone decides what a signal does to its
+//!   prompt. In the program, [`Editor::read_line`] borrows the signal
+//!   dispositions for the length of the prompt, relays ending signals and
+//!   SIGTSTP to the child over the socket, stops when the child has
+//!   restored the terminal for a stop, and afterwards sends ending signals
+//!   to itself again under its own dispositions; see
+//!   [`Editor::standalone`]. The child ignores those signals from anywhere
+//!   else, so one from the keyboard, which reaches both processes, acts
+//!   once and never outlives its prompt; on a relay it runs the cleanup
 //!   Readline documents for applications that handle signals themselves.
-//!   In the program, [`Editor::read_line`] borrows the signal dispositions
-//!   for the length of the prompt, relays ending signals to the child, and
-//!   stops when the child stops; see [`Editor::standalone`].
+//!   Readline's own signal handling is off; the child handles only
+//!   SIGWINCH. The program starts the child with those signals blocked,
+//!   and the child unblocks every signal once their dispositions are set,
+//!   whatever mask the program's thread had. The child's exit is seen when its socket
+//!   closes, so no signal mask or SIGCHLD disposition can strand the wait.
 //! * **Geometry.** Readline sizes the line from standard output's window,
 //!   where it draws, rechecked before every key and on SIGWINCH.
 

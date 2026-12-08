@@ -9,13 +9,13 @@
 use crate::frame::Frames;
 use crate::os::{self, Handler, Wake};
 use crate::sys;
-use crate::wire::{MAX_LINE, Message, Request};
+use crate::wire::{MAX_LINE, Message, Relay, Request};
 use std::ffi::{CStr, CString, c_int};
-use std::io;
+use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
-use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// GNU Readline versions this child is written against.
@@ -34,8 +34,7 @@ const SETTINGS: [&CStr; 5] = [
     c"\"\\C-u\": kill-whole-line",
     c"\"\\e[3~\": delete-char",
 ];
-/// Signals Readline would catch itself, handled here instead so a signal
-/// arriving just before the wait for input still wakes it.
+/// Signals that end the prompt, as Readline would for them.
 const ENDING: [c_int; 5] = [
     libc::SIGINT,
     libc::SIGTERM,
@@ -43,25 +42,57 @@ const ENDING: [c_int; 5] = [
     libc::SIGQUIT,
     libc::SIGALRM,
 ];
-const STOPPING: [c_int; 3] = [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU];
+/// The ending signals and Ctrl-Z, which the child ignores and takes only
+/// as the program relays them ([`Relay::Signal`]). A signal from the
+/// keyboard reaches the program and the child alike; this way it acts
+/// once, through the program, which always knows what ended its prompt.
+const IGNORED: [c_int; 6] = [
+    libc::SIGINT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGALRM,
+    libc::SIGTSTP,
+];
+/// Every signal whose disposition the child sets: the ignored ones and
+/// window changes, which it handles. The program blocks them while it
+/// starts the child, which unblocks every signal once they are set (an
+/// ignored one pending meanwhile is discarded), so none takes its default
+/// action first. SIGTTIN and SIGTTOU keep their default action: reading or
+/// setting the terminal from the background stops the job before the
+/// terminal is touched.
+pub(crate) const HANDLED: [c_int; 7] = [
+    libc::SIGINT,
+    libc::SIGTERM,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGALRM,
+    libc::SIGTSTP,
+    libc::SIGWINCH,
+];
 
 /// Everything `getc` needs while Readline runs.
 struct State {
     frames: Frames,
     parent: UnixStream,
-    wake: Wake,
-    handlers: Vec<(c_int, Handler)>,
+    wake: &'static Wake,
+    /// The window-change handler, kept for the life of the process.
+    _resize: Option<Handler>,
     /// Standard output's window size last given to Readline.
     screen: Option<(u16, u16)>,
     /// The Readline loaded, as `rl_readline_version`.
     version: c_int,
     /// The prompt given to `readline`.
     prompt: CString,
-    /// Reading the terminal failed.
-    input_failed: bool,
+    /// Readline is editing the line, rather than finishing a paste after
+    /// it accepted one.
+    editing: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// Readline's cleanup for a signal or lost input is running: [`deprep`]
+/// then restores the terminal at once.
+static CLEANING: AtomicBool = AtomicBool::new(false);
 
 fn state() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -69,11 +100,31 @@ fn state() -> MutexGuard<'static, Option<State>> {
 
 /// Serve one prompt and exit.
 pub(crate) fn run() -> ! {
+    close_inherited();
     let code = match serve() {
         Ok(()) => 0,
         Err(_) => 1,
     };
     std::process::exit(code)
+}
+
+/// Close every descriptor beyond the standard three that the program left
+/// open across `exec`, as far as the system lists them in `/dev/fd`: none
+/// belongs to the prompt.
+fn close_inherited() {
+    let Ok(entries) = std::fs::read_dir("/dev/fd") else {
+        return;
+    };
+    let inherited: Vec<c_int> = entries
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|&fd| fd > libc::STDERR_FILENO)
+        .collect();
+    for fd in inherited {
+        // SAFETY: nothing in this process owns these descriptors yet; the
+        // listing's own descriptor is closed already, so closing its
+        // number again only fails.
+        unsafe { libc::close(fd) };
+    }
 }
 
 fn serve() -> io::Result<()> {
@@ -93,13 +144,14 @@ fn serve() -> io::Result<()> {
     // the environment the program passed.
     // SAFETY: single-threaded; the string is static.
     unsafe { libc::setlocale(libc::LC_CTYPE, c"".as_ptr()) };
-    let wake = Wake::new()?;
-    let mut handlers = Vec::new();
-    for signal in ENDING.into_iter().chain(STOPPING).chain([libc::SIGWINCH]) {
-        if let Some(handler) = Handler::install(signal, true)? {
-            handlers.push((signal, handler));
-        }
+    let wake = os::wake()?;
+    for signal in IGNORED {
+        os::set(signal, libc::SIG_IGN)?;
     }
+    let resize = Handler::install(libc::SIGWINCH, true)?;
+    // Whatever the program's thread blocked, every signal now reaches its
+    // handler or its default action.
+    os::unblock_all()?;
     configure(&terminal, request.paste, version);
     for entry in &request.history {
         if let Ok(entry) = CString::new(entry.as_slice()) {
@@ -111,11 +163,11 @@ fn serve() -> io::Result<()> {
         frames: Frames::new(request.frame_open),
         parent,
         wake,
-        handlers,
+        _resize: resize,
         screen: None,
         version,
         prompt: prompt.clone(),
-        input_failed: false,
+        editing: true,
     };
     // Readline sized itself from standard input; use standard output's
     // window, where it draws. Nothing is drawn yet.
@@ -132,16 +184,13 @@ fn serve() -> io::Result<()> {
         unsafe { sys::rl_free(line.cast()) };
         bytes
     });
+    // A signal the program receives from here on is its own to act on.
     let Some(mut state) = self::state().take() else {
         return Err(invalid());
     };
-    // A signal that arrived after the last key still ends the process
-    // before any answer.
-    state.handle(os::take_pending() & !stopping_mask());
 
     let message = match line {
         None => Message::EndOfInput,
-        Some(_) if state.input_failed => Message::EndOfInput,
         Some(_) if !state.frames.permits_line() => Message::Refused,
         Some(line) if line.len() > MAX_LINE => Message::TooLong,
         Some(line) => Message::Line(line),
@@ -198,6 +247,8 @@ fn configure(terminal: &CStr, paste: bool, version: c_int) {
     unsafe { (&raw mut sys::rl_catch_sigwinch).write(0) };
     // SAFETY: as above; `getc` matches `rl_getc_func_t`.
     unsafe { (&raw mut sys::rl_getc_function).write(Some(getc)) };
+    // SAFETY: as above; `deprep` matches `rl_voidfunc_t`.
+    unsafe { (&raw mut sys::rl_deprep_term_function).write(Some(deprep)) };
     // SAFETY: as above.
     unsafe { sys::rl_initialize() };
     let paste = if paste {
@@ -213,14 +264,6 @@ fn configure(terminal: &CStr, paste: bool, version: c_int) {
         // SAFETY: a mutable, NUL-terminated buffer Readline may write into.
         unsafe { sys::rl_parse_and_bind(line.as_mut_ptr().cast()) };
     }
-}
-
-fn stopping_mask() -> u64 {
-    STOPPING
-        .into_iter()
-        .chain([libc::SIGWINCH])
-        .filter_map(|signal| u32::try_from(signal).ok())
-        .fold(0, |mask, bit| mask | 1u64.checked_shl(bit).unwrap_or(0))
 }
 
 /// Flush Readline's output; whether anything it wrote failed.
@@ -241,57 +284,84 @@ fn invalid() -> io::Error {
 }
 
 impl State {
-    /// Act on signals received: end the process, or stop and resume.
-    fn handle(&mut self, pending: u64) {
-        if let Some(signal) = ENDING.into_iter().find(|&s| os::is_set(pending, s)) {
-            self.end(Some(signal));
-        }
-        for signal in STOPPING {
-            if os::is_set(pending, signal) {
-                self.stop(signal);
-            }
-        }
-    }
-
-    /// Restore the terminal as Readline does for a signal, then end by
-    /// `signal` (or exit when the program is gone).
+    /// Restore the terminal as Readline does for `signal` (or, with none,
+    /// because the program is gone), and exit without an answer.
     fn end(&mut self, signal: Option<c_int>) -> ! {
         if signal == Some(libc::SIGINT) {
             // SAFETY: Readline is initialized.
             unsafe { sys::rl_free_line_state() };
         }
         clean_up(signal);
-        self.handlers.clear();
-        if let Some(signal) = signal {
-            // SAFETY: the previous (default) disposition is back, so this
-            // ends the process with the signal.
-            unsafe { libc::raise(signal) };
-        }
         // SAFETY: ends the process; output was flushed above.
         unsafe { libc::_exit(1) }
     }
 
-    /// Restore the terminal, stop with `signal` as its default action
-    /// does, and take the terminal back when continued.
-    fn stop(&mut self, signal: c_int) {
-        clean_up(Some(signal));
-        let raise = || {
-            // SAFETY: raising a signal has no memory-safety preconditions.
-            unsafe { libc::raise(signal) };
-        };
-        match self.handlers.iter().find(|(s, _)| *s == signal) {
-            Some((_, handler)) => handler.suspended(raise),
-            None => raise(),
+    /// Act on the program's next byte: end for an ending signal, stop for
+    /// Ctrl-Z. Anything else, or the socket's end, means the program is
+    /// gone or broke the protocol, so no answer can be delivered.
+    fn heed_program(&mut self) {
+        match self.next_relay() {
+            Some(Relay::Signal(signal)) if ENDING.contains(&signal) => self.end(Some(signal)),
+            Some(Relay::Signal(libc::SIGTSTP)) => self.stop(),
+            _ => self.end(None),
         }
+    }
+
+    /// The program's next byte, read once the socket is readable; `None`
+    /// at its end, on an error, or for a byte that is no relay.
+    fn next_relay(&mut self) -> Option<Relay> {
+        let mut byte = [0u8];
+        loop {
+            match self.parent.read(&mut byte) {
+                Ok(1) => return Relay::from_byte(byte[0]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                _ => return None,
+            }
+        }
+    }
+
+    /// Input is gone (end of file or a read error): restore the terminal,
+    /// report end of input, and exit. Readline never sees the loss, which
+    /// some 8.2 releases mishandle inside a paste.
+    fn lose_input(&mut self) -> ! {
+        clean_up(None);
+        let _ = Message::EndOfInput.write(&mut self.parent);
+        // SAFETY: ends the process; output was flushed above.
+        unsafe { libc::_exit(0) }
+    }
+
+    /// Ctrl-Z: restore the terminal as Readline does for a signal, have the
+    /// program stop the job, and take the terminal back once it says the
+    /// job continued.
+    fn stop(&mut self) {
+        clean_up(Some(libc::SIGTSTP));
+        self.tell(&Message::Stopping);
+        self.await_continue();
+        // Readline takes the terminal again; from the background, SIGTTOU
+        // stops the job first, until it is in the foreground.
         // SAFETY: Readline is initialized and its terminal was cleaned up.
         unsafe { sys::rl_reset_after_signal() };
         // Draw the line again below whatever the shell printed meanwhile
         // (a resize redraws it already).
-        if !self.sync_screen() {
+        if self.editing && !self.sync_screen() {
             // SAFETY: as above.
             unsafe { sys::rl_forced_update_display() };
         }
         output_failed();
+    }
+
+    /// Wait for [`Relay::Continue`] from the program, ending meanwhile as
+    /// an ending signal or the program's exit requires. Another Ctrl-Z
+    /// meanwhile is this same stop.
+    fn await_continue(&mut self) {
+        loop {
+            match self.next_relay() {
+                Some(Relay::Continue) => return,
+                Some(Relay::Signal(libc::SIGTSTP)) => {}
+                Some(Relay::Signal(signal)) if ENDING.contains(&signal) => self.end(Some(signal)),
+                _ => self.end(None),
+            }
+        }
     }
 
     /// Give Readline standard output's window size when it changed, which
@@ -305,12 +375,14 @@ impl State {
         self.screen = size;
         // SAFETY: single-threaded Readline use; both are Readline's valid
         // streams, and `rl_instream` is put back before Readline reads.
-        let (input, output) = unsafe { (sys::rl_instream, sys::rl_outstream) };
+        let input = unsafe { (&raw const sys::rl_instream).read() };
+        // SAFETY: as above.
+        let output = unsafe { (&raw const sys::rl_outstream).read() };
         // SAFETY: as above.
         unsafe { (&raw mut sys::rl_instream).write(output) };
         // SAFETY: a plain integer only Readline writes, on this thread.
-        let prepped = unsafe { sys::rl_readline_state } & sys::STATE_TERMPREPPED != 0;
-        if self.version < 0x0802 && prepped {
+        let state = unsafe { (&raw const sys::rl_readline_state).read() };
+        if self.version < 0x0802 && state & sys::STATE_TERMPREPPED != 0 {
             self.redraw_like_8_2();
         }
         // SAFETY: as above.
@@ -334,7 +406,9 @@ impl State {
         // SAFETY: single-threaded Readline use, from `getc` or after a
         // stop, outside Readline's redisplay; both pointers are only
         // compared.
-        let showing_prompt = unsafe { sys::rl_display_prompt == sys::rl_prompt };
+        let display = unsafe { (&raw const sys::rl_display_prompt).read() };
+        // SAFETY: as above.
+        let showing_prompt = display == unsafe { (&raw const sys::rl_prompt).read() };
         // SAFETY: as above; `rl_instream` is standard output meanwhile.
         unsafe { sys::rl_reset_screen_size() };
         if showing_prompt {
@@ -351,29 +425,96 @@ impl State {
             self.end(None);
         }
     }
+
+    /// The next byte of input, acting on signals and the program while
+    /// waiting for it.
+    fn next_byte(&mut self) -> u8 {
+        loop {
+            if self.editing {
+                self.sync_screen();
+            }
+            let mut fds = [
+                os::pollfd(libc::STDIN_FILENO),
+                os::pollfd(self.parent.as_raw_fd()),
+                os::pollfd(self.wake.fd()),
+            ];
+            match os::poll(&mut fds) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => self.lose_input(),
+            }
+            if fds[2].revents != 0 {
+                self.wake.drain();
+                continue;
+            }
+            if fds[1].revents != 0 {
+                self.heed_program();
+                continue;
+            }
+            if fds[0].revents == 0 {
+                continue;
+            }
+            let mut byte = 0u8;
+            // SAFETY: reads at most one byte into `byte`.
+            let read = unsafe { libc::read(libc::STDIN_FILENO, (&raw mut byte).cast(), 1) };
+            match read {
+                1 => return byte,
+                0 => self.lose_input(),
+                _ => {
+                    let error = io::Error::last_os_error();
+                    if !matches!(
+                        error.kind(),
+                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                    ) {
+                        self.lose_input();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Track `byte`, about to be consumed, for pastes, telling the program
+    /// when one opens or closes.
+    fn account(&mut self, byte: u8) {
+        if self.frames.feed(byte) {
+            let message = if self.frames.open() {
+                Message::FrameOpened
+            } else {
+                Message::FrameClosed
+            };
+            self.tell(&message);
+        }
+    }
+
+    /// Read and discard the rest of an open paste, through its end
+    /// delimiter and no further.
+    fn finish_paste(&mut self) {
+        self.editing = false;
+        while self.frames.open() {
+            let byte = self.next_byte();
+            self.account(byte);
+        }
+    }
 }
 
 /// Readline's own cleanup for `signal`: echo it, move below the line,
 /// restore the terminal. SIGTTOU stays blocked meanwhile, so restoring from
 /// the background cannot stop the process.
 fn clean_up(signal: Option<c_int>) {
-    let mut block = MaybeUninit::<libc::sigset_t>::zeroed();
-    let mut previous = MaybeUninit::<libc::sigset_t>::zeroed();
-    // SAFETY: `block` is a writable sigset_t.
-    unsafe { libc::sigemptyset(block.as_mut_ptr()) };
-    // SAFETY: as above.
-    unsafe { libc::sigaddset(block.as_mut_ptr(), libc::SIGTTOU) };
-    // SAFETY: both sets are valid for the call.
-    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, block.as_ptr(), previous.as_mut_ptr()) };
-    if let Some(signal) = signal {
+    let restore = || {
+        if let Some(signal) = signal {
+            // SAFETY: Readline is initialized.
+            unsafe { sys::rl_echo_signal_char(signal) };
+        }
+        CLEANING.store(true, Ordering::SeqCst);
         // SAFETY: Readline is initialized.
-        unsafe { sys::rl_echo_signal_char(signal) };
+        unsafe { sys::rl_cleanup_after_signal() };
+        CLEANING.store(false, Ordering::SeqCst);
+        output_failed();
+    };
+    if os::blocking(&[libc::SIGTTOU], restore).is_err() {
+        restore();
     }
-    // SAFETY: Readline is initialized.
-    unsafe { sys::rl_cleanup_after_signal() };
-    output_failed();
-    // SAFETY: `previous` was filled in above.
-    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, previous.as_ptr(), ptr::null_mut()) };
 }
 
 fn stdout_size() -> Option<(u16, u16)> {
@@ -394,65 +535,24 @@ unsafe extern "C" fn getc(_stream: *mut libc::FILE) -> c_int {
     let Some(state) = guard.as_mut() else {
         return libc::EOF;
     };
-    loop {
-        state.handle(os::take_pending());
-        state.sync_screen();
-        let mut fds = [
-            os::pollfd(libc::STDIN_FILENO),
-            os::pollfd(state.parent.as_raw_fd()),
-            os::pollfd(state.wake.fd()),
-        ];
-        match os::poll(&mut fds) {
-            Ok(true) => {}
-            Ok(false) => continue,
-            Err(_) => return state.read_failed(),
-        }
-        if fds[2].revents != 0 {
-            state.wake.drain();
-            continue;
-        }
-        if fds[1].revents != 0 {
-            // The program is gone (or broke the protocol): no answer can be
-            // delivered.
-            state.end(None);
-        }
-        if fds[0].revents == 0 {
-            continue;
-        }
-        let mut byte = 0u8;
-        // SAFETY: reads at most one byte into `byte`.
-        let read = unsafe { libc::read(libc::STDIN_FILENO, (&raw mut byte).cast(), 1) };
-        match read {
-            1 => {
-                if state.frames.feed(byte) {
-                    let message = if state.frames.open() {
-                        Message::FrameOpened
-                    } else {
-                        Message::FrameClosed
-                    };
-                    state.tell(&message);
-                }
-                return c_int::from(byte);
-            }
-            0 => return libc::EOF,
-            _ => {
-                let error = io::Error::last_os_error();
-                if !matches!(
-                    error.kind(),
-                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                ) {
-                    return state.read_failed();
-                }
-            }
-        }
-    }
+    let byte = state.next_byte();
+    state.account(byte);
+    c_int::from(byte)
 }
 
-impl State {
-    fn read_failed(&mut self) -> c_int {
-        self.input_failed = true;
-        // SAFETY: a plain integer Readline updates only on this thread.
-        let reading_key = unsafe { sys::rl_readline_state } & sys::STATE_READCMD != 0;
-        if reading_key { sys::READERR } else { libc::EOF }
+/// Readline's terminal reset, run as `readline` returns and by its cleanup
+/// for a signal. When `readline` returns inside a paste (a pasted newline
+/// that Readline, in a mode reading pastes as keys, took as Enter), the
+/// rest of the paste is read and discarded first, with the terminal still
+/// in Readline's modes, so none of it reaches whatever reads the terminal
+/// next; input after the paste's end stays queued. Then Readline's own
+/// reset runs.
+unsafe extern "C" fn deprep() {
+    if !CLEANING.load(Ordering::SeqCst)
+        && let Some(state) = state().as_mut()
+    {
+        state.finish_paste();
     }
+    // SAFETY: Readline's own reset, which this hook stands in front of.
+    unsafe { sys::rl_deprep_terminal() };
 }

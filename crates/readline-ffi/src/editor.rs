@@ -2,7 +2,7 @@
 //! take its answer.
 
 use crate::os::{self, Handler, Wake};
-use crate::wire::{MAX_LINE, Message, Request};
+use crate::wire::{MAX_LINE, Message, Relay, Request};
 use std::ffi::c_int;
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
@@ -14,7 +14,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Signals sent to the program that end a prompt: relayed to the child,
-/// which restores the terminal and ends by the signal.
+/// which restores the terminal and exits. The child ignores them from
+/// anywhere else, the keyboard included, so each acts once, here.
 const RELAYED: [c_int; 5] = [
     libc::SIGINT,
     libc::SIGTERM,
@@ -22,6 +23,10 @@ const RELAYED: [c_int; 5] = [
     libc::SIGQUIT,
     libc::SIGALRM,
 ];
+/// Ending signals delivered again to this process after a prompt, in the
+/// order the kernel delivers pending signals (lowest number first). SIGINT
+/// is not: it makes the prompt return `Interrupted`.
+const REPLAYED: [c_int; 4] = [libc::SIGHUP, libc::SIGQUIT, libc::SIGALRM, libc::SIGTERM];
 /// Variables the child may see: the character locale and where terminal
 /// descriptions live. Nothing else, so no credentials or settings.
 const ENVIRONMENT: [&str; 5] = ["LANG", "LC_ALL", "LC_CTYPE", "TERMINFO", "TERMINFO_DIRS"];
@@ -56,9 +61,11 @@ impl Editor {
     /// The caller declares that this process is that program and owns its
     /// signal handling: while a prompt is open, [`Editor::read_line`]
     /// replaces the dispositions of SIGINT, SIGTERM, SIGHUP, SIGQUIT,
-    /// SIGALRM, and SIGTSTP (unless ignored) and SIGCHLD, and restores the
-    /// previous ones before returning. A library has no business doing
-    /// that to its host, so only a program's `main` should create this.
+    /// SIGALRM, and SIGTSTP (unless ignored), and restores the previous ones
+    /// before returning. A library has no business doing that to its host,
+    /// so only a program's `main` should create this. Signal masks and
+    /// SIGCHLD are left alone: the prompt's thread may block any signal,
+    /// and the prompt's own process is waited for only once it has exited.
     pub fn standalone(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
@@ -73,12 +80,16 @@ impl Editor {
     /// a dumb terminal); `paste` asks the terminal to mark pastes.
     ///
     /// SIGINT, from the keyboard or sent to this process, ends the prompt
-    /// with `io::ErrorKind::Interrupted`. SIGTERM, SIGHUP, SIGQUIT, or
+    /// with `io::ErrorKind::Interrupted`. What this process ignores, or
+    /// blocks on every thread, does not end the prompt: only signals it
+    /// receives are relayed to the prompt's process, which ignores all
+    /// others. SIGTERM, SIGHUP, SIGQUIT, or
     /// SIGALRM sent to this process ends the prompt, restores the terminal,
-    /// and is raised again under the previous disposition, which by default
-    /// ends the process; if it returns, so does this, with `Interrupted`.
-    /// When the prompt stops (Ctrl-Z), the terminal is restored and this
-    /// process stops with it.
+    /// and is sent to this process again under the previous disposition,
+    /// which by default ends it; if it returns, so does this, with
+    /// `Interrupted`. Ctrl-Z, or SIGTSTP sent to this process, restores the
+    /// terminal and stops this process under its previous disposition; once
+    /// continued, the prompt takes the terminal back.
     pub fn read_line(
         &self,
         prompt: &str,
@@ -96,22 +107,24 @@ impl Editor {
         .encode()?;
         let ended = {
             let _prompt = lock(&PROMPT);
-            run(&self.program, &request)?
+            run(&self.program, request, paste)?
         };
         if let Some(open) = ended.frame_open {
             session.frame_open = open;
         }
-        if let Some(signal) = RELAYED[1..]
-            .iter()
-            .copied()
-            .find(|&s| os::is_set(ended.signals, s))
-        {
-            // The terminal is restored and the previous disposition back.
-            // SAFETY: raising a signal has no memory-safety preconditions.
-            unsafe { libc::raise(signal) };
-            return Err(interrupted());
+        // The terminal is restored and this process's dispositions are back:
+        // deliver what arrived for it during the prompt, as it would have.
+        let mut ending = false;
+        for signal in REPLAYED {
+            if os::is_set(ended.signals, signal) {
+                os::replay(signal);
+                ending = true;
+            }
         }
-        if os::is_set(ended.signals, libc::SIGINT) || ended.status.signal() == Some(libc::SIGINT) {
+        if os::is_set(ended.signals, libc::SIGTSTP) {
+            os::replay(libc::SIGTSTP);
+        }
+        if ending || os::is_set(ended.signals, libc::SIGINT) {
             return Err(interrupted());
         }
         match ended.reply {
@@ -140,9 +153,12 @@ impl Editor {
                     version & 0xff
                 ),
             )),
-            Some(Message::FrameOpened | Message::FrameClosed) | None => Err(io::Error::other(
-                format!("the prompt ended without an answer ({})", ended.status),
-            )),
+            Some(Message::FrameOpened | Message::FrameClosed | Message::Stopping) | None => {
+                Err(io::Error::other(match ended.status {
+                    Some(status) => format!("the prompt ended without an answer ({status})"),
+                    None => "the prompt ended without an answer".to_owned(),
+                }))
+            }
         }
     }
 }
@@ -176,33 +192,31 @@ fn marked(prompt: &str) -> String {
 
 /// How a prompt child ended.
 struct Ended {
-    status: ExitStatus,
+    /// `None` when its status was discarded (SIGCHLD ignored).
+    status: Option<ExitStatus>,
     /// Its final message, if it sent one.
     reply: Option<Message>,
     /// Whether a paste was open when it last said.
     frame_open: Option<bool>,
-    /// Signals this process received meanwhile.
+    /// Signals this process received meanwhile and has not acted on.
     signals: u64,
 }
 
 /// Run one prompt child to its end. Messages are read while waiting, so a
-/// large answer never blocks the child, and the child's exit is noticed
-/// through SIGCHLD, so a child that dies early never blocks this process.
-fn run(program: &PathBuf, request: &[u8]) -> io::Result<Ended> {
+/// large answer never blocks the child. The child's exit is noticed when
+/// its socket closes, which needs no signal, so neither a signal mask nor
+/// SIGCHLD's disposition can strand the wait.
+fn run(program: &PathBuf, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
     let (socket, theirs) = UnixStream::pair()?;
     socket.set_nonblocking(true)?;
     no_sigpipe(&socket)?;
-    let wake = Wake::new()?;
+    let wake = os::wake()?;
     os::take_pending();
     let mut handlers = Vec::new();
     for signal in RELAYED.into_iter().chain([libc::SIGTSTP]) {
         if let Some(handler) = Handler::install(signal, true)? {
             handlers.push((signal, handler));
         }
-    }
-    // Waiting needs SIGCHLD even where it was ignored.
-    if let Some(handler) = Handler::install(libc::SIGCHLD, false)? {
-        handlers.push((libc::SIGCHLD, handler));
     }
     let saved = terminal_modes();
     let child = {
@@ -221,21 +235,25 @@ fn run(program: &PathBuf, request: &[u8]) -> io::Result<Ended> {
             .stderr(Stdio::from(OwnedFd::from(theirs)));
         // The command, and with it this process's copy of the child's
         // socket, is dropped here, so the socket ends when the child does.
-        command.spawn()?
+        // The child starts with the signals it sets blocked, and unblocks
+        // them once they are set, so none takes its default action before
+        // then.
+        os::blocking(&crate::child::HANDLED, || command.spawn())??
     };
     let pid = libc::pid_t::try_from(child.id()).map_err(|_| io::Error::other("child id"))?;
     let mut supervisor = Supervisor {
         pid,
         socket,
-        request,
+        outgoing: request,
         written: 0,
         incoming: Vec::new(),
         reply: None,
         frame_open: None,
+        stopping: false,
         signals: 0,
         handlers,
     };
-    let status = supervisor.run(&wake);
+    let status = supervisor.run(wake);
     let Supervisor {
         reply,
         frame_open,
@@ -248,10 +266,9 @@ fn run(program: &PathBuf, request: &[u8]) -> io::Result<Ended> {
         && let Some(saved) = saved
     {
         // The child may have died without restoring the terminal.
-        restore_terminal(&saved);
+        restore_terminal(&saved, paste);
     }
     drop(handlers);
-    drop(wake);
     Ok(Ended {
         status,
         reply,
@@ -260,46 +277,36 @@ fn run(program: &PathBuf, request: &[u8]) -> io::Result<Ended> {
     })
 }
 
-struct Supervisor<'a> {
+struct Supervisor {
     pid: libc::pid_t,
     socket: UnixStream,
-    request: &'a [u8],
+    /// The request, then each relay, in order; the first `written` bytes
+    /// are sent.
+    outgoing: Vec<u8>,
     written: usize,
     incoming: Vec<u8>,
     reply: Option<Message>,
     frame_open: Option<bool>,
+    /// The child restored the terminal for Ctrl-Z.
+    stopping: bool,
     signals: u64,
     handlers: Vec<(c_int, Handler)>,
 }
 
-impl Supervisor<'_> {
-    fn run(&mut self, wake: &Wake) -> io::Result<ExitStatus> {
-        let mut socket_open = true;
+impl Supervisor {
+    fn run(&mut self, wake: &Wake) -> io::Result<Option<ExitStatus>> {
         loop {
             let pending = os::take_pending();
             self.signals |= pending;
-            for signal in RELAYED {
+            // For SIGTSTP the child restores the terminal and asks this
+            // process to stop.
+            for signal in RELAYED.into_iter().chain([libc::SIGTSTP]) {
                 if os::is_set(pending, signal) {
-                    // The child is not reaped yet, so `pid` is still it.
-                    // SAFETY: sending a signal has no memory-safety
-                    // preconditions.
-                    unsafe { libc::kill(self.pid, signal) };
+                    self.relay(Relay::Signal(signal));
                 }
             }
-            if let Some(status) = self.check_child()? {
-                // Whatever the child wrote is already in the socket.
-                if socket_open {
-                    self.receive();
-                }
-                return Ok(status);
-            }
-            let socket = if socket_open {
-                self.socket.as_raw_fd()
-            } else {
-                -1
-            };
-            let mut fds = [os::pollfd(wake.fd()), os::pollfd(socket)];
-            if socket_open && self.written < self.request.len() {
+            let mut fds = [os::pollfd(wake.fd()), os::pollfd(self.socket.as_raw_fd())];
+            if self.written < self.outgoing.len() {
                 fds[1].events |= libc::POLLOUT;
             }
             if !os::poll(&mut fds)? {
@@ -311,77 +318,76 @@ impl Supervisor<'_> {
             if fds[1].revents & libc::POLLOUT != 0 {
                 self.send();
             }
-            if fds[1].revents & !libc::POLLOUT != 0 && !self.receive() {
-                // The child closed its end: it is exiting, and SIGCHLD
-                // will say when.
-                socket_open = false;
+            if fds[1].revents & !libc::POLLOUT != 0 {
+                let open = self.receive();
+                if self.stopping {
+                    self.stopping = false;
+                    self.stop_with_child();
+                }
+                if !open {
+                    return self.reap();
+                }
             }
         }
     }
 
-    /// The child's status once it has exited; stops this process with it
-    /// when it stops.
-    fn check_child(&mut self) -> io::Result<Option<ExitStatus>> {
-        let mut status: c_int = 0;
-        // SAFETY: `status` is a valid out-pointer; `pid` is this process's
-        // unreaped child.
-        let found =
-            unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG | libc::WUNTRACED) };
-        if found < 0 {
+    /// The child's status, once its socket closed. It has exited or is
+    /// exiting then (or broke the protocol, and is killed), so this blocks
+    /// only briefly, whatever the signal mask.
+    fn reap(&self) -> io::Result<Option<ExitStatus>> {
+        loop {
+            let mut status: c_int = 0;
+            // SAFETY: `status` is a valid out-pointer; `pid` is this
+            // process's unreaped child.
+            let found = unsafe { libc::waitpid(self.pid, &mut status, 0) };
+            if found == self.pid {
+                return Ok(Some(ExitStatus::from_raw(status)));
+            }
             let error = io::Error::last_os_error();
-            return if error.kind() == io::ErrorKind::Interrupted {
-                Ok(None)
-            } else {
-                Err(error)
-            };
+            match error.raw_os_error() {
+                Some(libc::EINTR) => {}
+                // SIGCHLD is ignored, so the system reaped it.
+                Some(libc::ECHILD) => return Ok(None),
+                _ => return Err(error),
+            }
         }
-        if found == 0 {
-            return Ok(None);
-        }
-        if libc::WIFSTOPPED(status) {
-            self.stop_with_child(libc::WSTOPSIG(status));
-            return Ok(None);
-        }
-        Ok(Some(ExitStatus::from_raw(status)))
     }
 
-    /// The child restored the terminal and stopped: stop this process the
-    /// same way, so the shell sees the job stop, then continue the child
-    /// when continued (the shell continues both; a continue sent to this
-    /// process alone continues the child too).
-    fn stop_with_child(&mut self, signal: c_int) {
-        let signal = if [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU].contains(&signal) {
-            signal
-        } else {
-            libc::SIGSTOP
-        };
-        let stop = || {
-            // SAFETY: raising a signal has no memory-safety preconditions;
-            // it is delivered to this thread before `raise` returns.
-            unsafe { libc::raise(signal) };
-        };
-        match self.handlers.iter().find(|(s, _)| *s == signal) {
+    /// The child restored the terminal for Ctrl-Z: stop this process as
+    /// SIGTSTP would (the shell sees the job stop), then, once continued,
+    /// tell the child to take the terminal back. A Ctrl-Z this process saw
+    /// meanwhile is this same stop.
+    fn stop_with_child(&mut self) {
+        let stop = || os::replay(libc::SIGTSTP);
+        match self.handlers.iter().find(|(s, _)| *s == libc::SIGTSTP) {
             Some((_, handler)) => handler.suspended(stop),
             None => stop(),
         }
-        // A Ctrl-Z this process saw while the child handled it is done.
-        if let Ok(bit) = u32::try_from(libc::SIGTSTP) {
-            self.signals &= !1u64.checked_shl(bit).unwrap_or(0);
-        }
-        // SAFETY: as above; the stopped child is not reaped.
-        unsafe { libc::kill(self.pid, libc::SIGCONT) };
+        let tstp = os::mask(&[libc::SIGTSTP]);
+        os::discard(tstp);
+        self.signals &= !tstp;
+        self.relay(Relay::Continue);
     }
 
-    /// Send what the socket takes of the request.
+    /// Queue `relay` for the child after what is queued already, and send
+    /// what the socket takes.
+    fn relay(&mut self, relay: Relay) {
+        if let Some(byte) = relay.byte() {
+            self.outgoing.push(byte);
+            self.send();
+        }
+    }
+
+    /// Send what the socket takes of what is queued.
     fn send(&mut self) {
-        while self.written < self.request.len() {
-            match send(&self.socket, &self.request[self.written..]) {
+        while self.written < self.outgoing.len() {
+            match send(&self.socket, &self.outgoing[self.written..]) {
                 Ok(n) => self.written += n,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 // Full for now, or the child is gone: its exit says which.
                 Err(error) => {
                     if error.kind() != io::ErrorKind::WouldBlock {
-                        self.written = self.request.len();
+                        self.written = self.outgoing.len();
                     }
                     return;
                 }
@@ -401,7 +407,10 @@ impl Supervisor<'_> {
                 Ok(n) => {
                     self.incoming.extend_from_slice(&chunk[..n]);
                     if self.incoming.len() > MAX_LINE + 64 {
+                        // Not a prompt child's messages: stop it, and wait.
                         self.incoming.clear();
+                        // SAFETY: as in `run`; the child is not reaped.
+                        unsafe { libc::kill(self.pid, libc::SIGKILL) };
                         return false;
                     }
                 }
@@ -424,6 +433,7 @@ impl Supervisor<'_> {
                     match message {
                         Message::FrameOpened => self.frame_open = Some(true),
                         Message::FrameClosed => self.frame_open = Some(false),
+                        Message::Stopping => self.stopping = true,
                         message => self.reply = Some(message),
                     }
                 }
@@ -496,17 +506,44 @@ fn terminal_modes() -> Option<libc::termios> {
     Some(unsafe { modes.assume_init() })
 }
 
-/// Put back the modes saved before the prompt, unless this process is no
-/// longer in the foreground (setting them would stop it).
-fn restore_terminal(saved: &libc::termios) {
+/// After a child died without restoring the terminal (its modes differ
+/// from those saved before the prompt), turn paste marking off if the
+/// prompt asked for it and put the saved modes back, as Readline would
+/// have. Not when the terminal is this process's controlling terminal and
+/// another process group is in the foreground: the terminal is that job's
+/// then.
+fn restore_terminal(saved: &libc::termios, paste: bool) {
+    let Some(now) = terminal_modes() else {
+        return;
+    };
+    if same_modes(&now, saved) {
+        return;
+    }
     // SAFETY: no memory is passed.
     let foreground = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
     // SAFETY: as above.
-    if foreground != unsafe { libc::getpgrp() } {
+    if foreground >= 0 && foreground != unsafe { libc::getpgrp() } {
         return;
+    }
+    if paste {
+        let off = b"\x1b[?2004l";
+        // SAFETY: writes from a static buffer; a failed write changes
+        // nothing.
+        unsafe { libc::write(libc::STDOUT_FILENO, off.as_ptr().cast(), off.len()) };
     }
     // SAFETY: `saved` is a termios tcgetattr filled in.
     unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, saved) };
+}
+
+/// The modes a program sets are the same. PENDIN is the kernel's own note
+/// to reprint queued input, not one of them.
+fn same_modes(a: &libc::termios, b: &libc::termios) -> bool {
+    let local = |t: &libc::termios| t.c_lflag & !libc::PENDIN;
+    a.c_iflag == b.c_iflag
+        && a.c_oflag == b.c_oflag
+        && a.c_cflag == b.c_cflag
+        && local(a) == local(b)
+        && a.c_cc == b.c_cc
 }
 
 #[cfg(test)]

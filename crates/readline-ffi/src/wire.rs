@@ -2,9 +2,12 @@
 //! socket. Every field is length-prefixed and bounded, so neither side
 //! allocates more than the limits below for a malformed or hostile peer.
 //!
-//! The program writes one [`Request`]. The child answers with any number of
-//! frame notices while the prompt is open, then exactly one final message.
+//! The program writes one [`Request`], then a [`Relay`] byte for each
+//! signal it receives and, after each [`Message::Stopping`], once the job
+//! continues. The child answers with any number of frame and stop notices
+//! while the prompt is open, then exactly one final message.
 
+use std::ffi::c_int;
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 4] = b"ftp1";
@@ -14,6 +17,48 @@ const MAX_TERMINAL: usize = 256;
 const MAX_HISTORY_ENTRIES: usize = 1000;
 const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_LINE: usize = 1024 * 1024;
+
+/// The program's word to the child after the request, one byte each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Relay {
+    /// The job stopped for Ctrl-Z has continued.
+    Continue,
+    /// The program received this signal.
+    Signal(c_int),
+}
+
+/// The signals a [`Relay`] carries, with their bytes.
+const RELAY_SIGNALS: [(u8, c_int); 6] = [
+    (b'i', libc::SIGINT),
+    (b't', libc::SIGTERM),
+    (b'h', libc::SIGHUP),
+    (b'q', libc::SIGQUIT),
+    (b'a', libc::SIGALRM),
+    (b'z', libc::SIGTSTP),
+];
+
+impl Relay {
+    /// Its byte; `None` for a signal no relay carries.
+    pub(crate) fn byte(self) -> Option<u8> {
+        match self {
+            Self::Continue => Some(b'c'),
+            Self::Signal(signal) => RELAY_SIGNALS
+                .iter()
+                .find(|&&(_, s)| s == signal)
+                .map(|&(byte, _)| byte),
+        }
+    }
+
+    pub(crate) fn from_byte(byte: u8) -> Option<Self> {
+        if byte == b'c' {
+            return Some(Self::Continue);
+        }
+        RELAY_SIGNALS
+            .iter()
+            .find(|&&(b, _)| b == byte)
+            .map(|&(_, signal)| Self::Signal(signal))
+    }
+}
 
 const PASTE: u8 = 1;
 const FRAME_OPEN: u8 = 2;
@@ -101,6 +146,9 @@ pub(crate) enum Message {
     /// A paste began; its end has not been read yet.
     FrameOpened,
     FrameClosed,
+    /// Ctrl-Z: the terminal is restored; stop the job, then send
+    /// [`Relay::Continue`].
+    Stopping,
     /// Final: the accepted line, after the terminal was restored and all
     /// output was written.
     Line(Vec<u8>),
@@ -123,6 +171,7 @@ impl Message {
         match self {
             Self::FrameOpened => out.push(b'O'),
             Self::FrameClosed => out.push(b'C'),
+            Self::Stopping => out.push(b'S'),
             Self::Line(line) => {
                 out.push(b'L');
                 put(&mut out, line);
@@ -153,6 +202,7 @@ impl Message {
         Ok(Some(match tag[0] {
             b'O' => Self::FrameOpened,
             b'C' => Self::FrameClosed,
+            b'S' => Self::Stopping,
             b'L' => Self::Line(take(input, MAX_LINE)?),
             b'E' => Self::EndOfInput,
             b'R' => Self::Refused,
@@ -262,6 +312,7 @@ mod tests {
         let messages = [
             Message::FrameOpened,
             Message::FrameClosed,
+            Message::Stopping,
             Message::Line(b"1,\n3".to_vec()),
             Message::Line(Vec::new()),
             Message::EndOfInput,
@@ -279,6 +330,21 @@ mod tests {
             assert_eq!(Message::read(&mut input).unwrap().as_ref(), Some(message));
         }
         assert_eq!(Message::read(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn relays_round_trip() {
+        let mut relays = vec![Relay::Continue];
+        relays.extend(
+            RELAY_SIGNALS
+                .iter()
+                .map(|&(_, signal)| Relay::Signal(signal)),
+        );
+        for relay in relays {
+            assert_eq!(Relay::from_byte(relay.byte().unwrap()), Some(relay));
+        }
+        assert_eq!(Relay::Signal(libc::SIGWINCH).byte(), None);
+        assert_eq!(Relay::from_byte(b'?'), None);
     }
 
     #[test]
