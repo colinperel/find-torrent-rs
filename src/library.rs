@@ -10,7 +10,7 @@ use regex::Regex;
 
 use crate::airdates::{Episode, ShowSchedule, local_today};
 use crate::formatting::{cell_len, ellipsize, grouped, terminal_text};
-use crate::models::Settings;
+use crate::models::{Magnitude, Settings};
 use crate::titles::{
     Kind, has_episode_marker, indexed_episodes, kind_marker, pack_seasons, parsed_title,
     release_episodes, release_kind, title_tokens,
@@ -151,7 +151,7 @@ impl EpisodeIndex {
             if season == 0 {
                 series.specials.contains(&number)
             } else {
-                series.episodes.contains(&(season, number))
+                series.episodes.contains(&Episode::new(season, number))
             }
         }) {
             return None;
@@ -243,7 +243,7 @@ fn scan_episodes(dir: &Path, series: &mut Series, visit_subfolder: bool) {
                 if season == 0 {
                     series.specials.insert(number);
                 } else {
-                    series.episodes.insert((season, number));
+                    series.episodes.insert(Episode::new(season, number));
                 }
             }
         }
@@ -260,8 +260,8 @@ pub struct EpisodeProgress {
 }
 
 impl EpisodeProgress {
-    pub fn future(&self) -> Option<(NaiveDate, Episode)> {
-        self.upcoming.first().copied()
+    pub fn future(&self) -> Option<&(NaiveDate, Episode)> {
+        self.upcoming.first()
     }
 }
 
@@ -272,12 +272,12 @@ pub fn episode_progress(
     today: NaiveDate,
 ) -> EpisodeProgress {
     let coverage = schedule.episode_coverage(today);
-    let missing: BTreeSet<_> = coverage.aired.difference(owned).copied().collect();
-    let frontier = owned.last().copied();
+    let missing: BTreeSet<_> = coverage.aired.difference(owned).cloned().collect();
+    let frontier = owned.last();
     let backlog = missing
         .iter()
-        .copied()
         .take_while(|&ep| frontier.is_some_and(|last| ep <= last))
+        .cloned()
         .collect();
     let ready = frontier
         .filter(|_| schedule.status() == Some("Running"))
@@ -288,18 +288,19 @@ pub fn episode_progress(
                     std::ops::Bound::Unbounded,
                 ))
                 .next()
-                .copied()
+                .cloned()
         });
     let mut upcoming = schedule
         .airdates()
-        .range((1, 0)..)
-        .filter_map(|(&ep, &day)| (day > today).then_some((day, ep)))
+        .range(Episode::new(1, 0)..)
+        .filter(|&(_, day)| *day > today)
+        .map(|(ep, &day)| (day, ep.clone()))
         .collect::<Vec<_>>();
     upcoming.sort_unstable();
     let dates_incomplete = (coverage.aired.is_empty() && upcoming.is_empty())
         || schedule
             .known_episodes()
-            .range((1, 0)..)
+            .range(Episode::new(1, 0)..)
             .any(|ep| !schedule.airdates().contains_key(ep));
     EpisodeProgress {
         missing,
@@ -351,10 +352,10 @@ impl LibraryScan {
                 && let Some(series) = index.series.get(&tokens)
             {
                 let coverage = schedule.episode_coverage(today.unwrap_or_else(local_today));
-                if seasons.iter().all(|season| {
+                if seasons.iter().all(|&season| {
                     coverage
                         .complete_seasons
-                        .get(season)
+                        .get(&Magnitude::from(u64::from(season)))
                         .is_some_and(|episodes| episodes.is_subset(series.episodes()))
                 }) {
                     return Some(format!(
@@ -446,7 +447,7 @@ fn render_status(
     let empty = BTreeSet::new();
     let owned = series.map_or(&empty, Series::episodes);
     let progress = episode_progress(schedule, owned, today);
-    let tail = if let Some((day, (season, episode))) = progress.future() {
+    let tail = if let Some((day, Episode(season, episode))) = progress.future() {
         format!(" · next S{season:02}E{episode:02} {day}")
     } else if schedule.status() == Some("Ended") {
         " · ended".to_owned()
@@ -483,7 +484,7 @@ fn render_status(
             .iter()
             .filter_map(|ep| schedule.airdates().get(ep))
             .max();
-        let groups = episode_groups(progress.missing.iter().copied(), aired.iter().copied());
+        let groups = episode_groups(progress.missing.iter(), aired.iter());
         // Python measures each joined line with Rich, not the sum of its parts.
         if let Some(latest) = latest {
             let dated = format!(" ({} {latest})", if new { "aired" } else { "latest aired" });
@@ -502,36 +503,38 @@ fn render_status(
 }
 
 /// Compress missing episodes against the aired list; both streams are sorted and unique.
-fn episode_groups(
-    missing: impl Iterator<Item = Episode>,
-    aired: impl Iterator<Item = Episode>,
+fn episode_groups<'a>(
+    missing: impl Iterator<Item = &'a Episode>,
+    aired: impl Iterator<Item = &'a Episode>,
 ) -> Vec<(String, usize)> {
     let mut groups = Vec::new();
     let mut all = aired.peekable();
     let mut missing = missing.peekable();
-    while let Some((season, first)) = missing.next() {
+    while let Some(Episode(season, first)) = missing.next() {
         let numbers: Vec<_> = std::iter::once(first)
             .chain(std::iter::from_fn(|| {
                 missing
-                    .next_if(|(s, _)| *s == season)
-                    .map(|(_, number)| number)
+                    .next_if(|Episode(s, _)| s == season)
+                    .map(|Episode(_, number)| number)
             }))
             .collect();
-        while all.next_if(|(s, _)| *s < season).is_some() {}
+        while all.next_if(|Episode(s, _)| s < season).is_some() {}
         let mut count = 0;
-        while all.next_if(|(s, _)| *s == season).is_some() {
+        while all.next_if(|Episode(s, _)| s == season).is_some() {
             count += 1;
         }
         if count == numbers.len() {
             groups.push((format!("S{season:02} (all {count})"), count));
             continue;
         }
-        // Ordered unique numbers can be compressed without expanding a range or overflowing u32.
+        // Check adjacency without expanding any ranges or narrowing the coordinates.
         let mut numbers = numbers.into_iter().peekable();
         while let Some(start) = numbers.next() {
             let mut end = start;
             let mut count = 1;
-            while let Some(next) = numbers.next_if(|&next| next - end == 1) {
+            while let Some(next) =
+                numbers.next_if(|next| end.as_biguint() + 1u32 == *next.as_biguint())
+            {
                 end = next;
                 count += 1;
             }
@@ -608,16 +611,18 @@ fn scan_warning(kind: &str, path: &Path) -> String {
 mod tests {
     use std::cell::Cell;
 
-    use super::{episode_groups, fit_episode_groups};
+    use super::{Episode, episode_groups, fit_episode_groups};
 
     #[test]
     fn large_episode_status_groups_once_and_measures_only_the_needed_prefix() {
-        let aired = (1..=60).flat_map(|s| (1..=250).map(move |e| (s, e)));
-        let missing = aired.clone().filter(|&(_, e)| e % 2 == 0);
+        let aired: Vec<_> = (1..=60)
+            .flat_map(|s| (1..=250).map(move |e| Episode::new(s, e)))
+            .collect();
+        let missing = aired.iter().skip(1).step_by(2);
         let (mut missing_visits, mut aired_visits) = (0, 0);
         let groups = episode_groups(
             missing.inspect(|_| missing_visits += 1),
-            aired.inspect(|_| aired_visits += 1),
+            aired.iter().inspect(|_| aired_visits += 1),
         );
         assert_eq!((missing_visits, aired_visits), (7_500, 15_000));
 

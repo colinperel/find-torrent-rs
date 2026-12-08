@@ -269,7 +269,7 @@ fn language_and_suspect_filters_apply_before_display_limit() {
 
 #[test]
 fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
-    use find_torrent::airdates::ShowSchedule;
+    use find_torrent::airdates::{Episode, ShowSchedule};
     let today = NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
     let single = row("MobLand S02E07 Ace of Spades 1080p AMZN WEB-DL");
     let batch = [
@@ -283,7 +283,7 @@ fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
         let future = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
         let schedule = ShowSchedule::new(
             "MobLand",
-            [((2, 7), date), ((2, 8), future)].into(),
+            [(Episode::new(2, 7), date), (Episode::new(2, 8), future)].into(),
             None,
             Default::default(),
         );
@@ -307,7 +307,10 @@ fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
         );
         assert_eq!(r.flags[3], Some(Suspicion::Archive("rar")));
         assert_eq!(
-            schedule.episode_coverage(today).aired.contains(&(2, 7)),
+            schedule
+                .episode_coverage(today)
+                .aired
+                .contains(&Episode::new(2, 7)),
             day == 29
         );
     }

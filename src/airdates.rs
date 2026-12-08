@@ -8,10 +8,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{Local, NaiveDate};
 
-use crate::models::Release;
+use crate::models::{Magnitude, Release};
 use crate::titles::{query_show, release_episodes, title_tokens};
 
-pub type Episode = (u32, u32);
+/// Episode identity, ordered by season and then episode number.
+/// Schedule coordinates can exceed the fixed-width title grammar.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Episode(pub Magnitude, pub Magnitude);
+
+impl Episode {
+    pub fn new(season: u32, number: u32) -> Self {
+        Self(u64::from(season).into(), u64::from(number).into())
+    }
+}
 
 pub fn local_today() -> NaiveDate {
     Local::now().date_naive()
@@ -20,7 +29,7 @@ pub fn local_today() -> NaiveDate {
 #[derive(Debug)]
 pub struct EpisodeCoverage {
     pub aired: BTreeSet<Episode>,
-    pub complete_seasons: BTreeMap<u32, BTreeSet<Episode>>,
+    pub complete_seasons: BTreeMap<Magnitude, BTreeSet<Episode>>,
 }
 
 /// An immutable schedule snapshot. Clones share the snapshot and its coverage cache.
@@ -46,7 +55,7 @@ impl ShowSchedule {
     ) -> Self {
         let name = name.into();
         let tokens = title_tokens(&name);
-        known_episodes.extend(airdates.keys().copied());
+        known_episodes.extend(airdates.keys().cloned());
         Self(Arc::new(ScheduleData {
             name,
             tokens,
@@ -93,12 +102,13 @@ impl ShowSchedule {
             .or_insert_with(|| {
                 let aired = self
                     .airdates()
-                    .iter()
-                    .filter_map(|(&ep, &day)| (ep.0 > 0 && day <= today).then_some(ep))
+                    .range(Episode::new(1, 0)..)
+                    .filter(|&(_, day)| *day <= today)
+                    .map(|(ep, _)| ep.clone())
                     .collect::<BTreeSet<_>>();
-                let mut seasons = BTreeMap::<u32, BTreeSet<Episode>>::new();
-                for &ep in self.known_episodes().range((1, 0)..) {
-                    seasons.entry(ep.0).or_default().insert(ep);
+                let mut seasons = BTreeMap::<Magnitude, BTreeSet<Episode>>::new();
+                for ep in self.known_episodes().range(Episode::new(1, 0)..) {
+                    seasons.entry(ep.0.clone()).or_default().insert(ep.clone());
                 }
                 seasons.retain(|_, episodes| episodes.is_subset(&aired));
                 Arc::new(EpisodeCoverage {
@@ -117,7 +127,7 @@ impl ShowSchedule {
         }
         let mut first = None;
         for number in episodes {
-            let &day = self.airdates().get(&(season, number))?;
+            let &day = self.airdates().get(&Episode::new(season, number))?;
             if day.signed_duration_since(today).num_days() <= 1 {
                 return None;
             }

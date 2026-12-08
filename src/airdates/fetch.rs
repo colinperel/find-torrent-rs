@@ -5,16 +5,15 @@ use std::{
 };
 
 use reqwest::{Client, StatusCode};
-use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use super::ShowSchedule;
+use super::{Episode, ShowSchedule};
 use crate::{
     client::transport::{BodyError, bounded_json, safe_http_client, transport_kind},
     config::tvmaze_base_url,
     datetime::parse_date,
-    models::wire_text,
+    models::{Magnitude, wire_text},
     titles::title_tokens,
 };
 
@@ -37,16 +36,6 @@ impl fmt::Display for AirdatesError {
     }
 }
 impl std::error::Error for AirdatesError {}
-
-#[derive(Deserialize)]
-struct Candidate {
-    id: u64,
-    name: String,
-}
-#[derive(Deserialize)]
-struct CandidateMatch {
-    show: Candidate,
-}
 
 async fn request(
     http: &Client,
@@ -95,15 +84,18 @@ pub async fn fetch_schedule(
         let list = request(&http, &base, "search/shows", &[("q", show)], false)
             .await?
             .ok_or(AirdatesError::UnexpectedResponse)?;
-        let candidates: Vec<CandidateMatch> =
-            serde_json::from_value(list).map_err(|_| AirdatesError::UnexpectedResponse)?;
+        let candidates = list.as_array().ok_or(AirdatesError::UnexpectedResponse)?;
         let mut ids = BTreeSet::new();
-        for CandidateMatch { show: candidate } in candidates {
-            if candidate.id == 0 {
-                return Err(AirdatesError::UnexpectedResponse);
-            }
-            if title_tokens(&candidate.name) == tokens {
-                ids.insert(candidate.id);
+        for candidate in candidates {
+            let show = &candidate["show"];
+            let id = Magnitude::from_json(&show["id"])
+                .filter(|id| !id.is_zero())
+                .ok_or(AirdatesError::UnexpectedResponse)?;
+            let name = show["name"]
+                .as_str()
+                .ok_or(AirdatesError::UnexpectedResponse)?;
+            if title_tokens(name) == tokens {
+                ids.insert(id);
             }
         }
         let mut ids = ids.into_iter();
@@ -131,39 +123,40 @@ pub async fn fetch_schedule(
         )
         .await?
     };
-    body.map(|v| parse_show(v, &tokens))
+    body.as_ref()
+        .map(|v| parse_show(v, &tokens))
         .transpose()
         .map(Option::flatten)
 }
 
-#[derive(Deserialize)]
-struct Show {
-    name: String,
-    #[serde(default)]
-    status: Value,
-    #[serde(rename = "_embedded")]
-    embedded: Embedded,
-}
-
-#[derive(Deserialize)]
-struct Embedded {
-    #[serde(default)]
-    episodes: Vec<serde_json::Map<String, Value>>,
-}
-
-fn parse_show(body: Value, wanted: &[String]) -> Result<Option<ShowSchedule>, AirdatesError> {
-    let show: Show = serde_json::from_value(body).map_err(|_| AirdatesError::UnexpectedResponse)?;
-    if wanted.is_empty() || title_tokens(&show.name) != wanted {
+fn parse_show(body: &Value, wanted: &[String]) -> Result<Option<ShowSchedule>, AirdatesError> {
+    let name = body["name"]
+        .as_str()
+        .ok_or(AirdatesError::UnexpectedResponse)?;
+    let embedded = body["_embedded"]
+        .as_object()
+        .ok_or(AirdatesError::UnexpectedResponse)?;
+    let episodes = match embedded.get("episodes") {
+        Some(value) => value
+            .as_array()
+            .ok_or(AirdatesError::UnexpectedResponse)?
+            .as_slice(),
+        None => &[],
+    };
+    if episodes.iter().any(|ep| !ep.is_object()) {
+        return Err(AirdatesError::UnexpectedResponse);
+    }
+    if wanted.is_empty() || title_tokens(name) != wanted {
         return Ok(None);
     }
     let mut airdates = BTreeMap::new();
-    let mut known = BTreeSet::new();
-    for episode in show.embedded.episodes {
-        let count = |field: &str| u32::try_from(episode.get(field)?.as_u64()?).ok();
+    let mut undated = BTreeSet::new();
+    for episode in episodes {
+        let count = |field: &str| Magnitude::from_json(&episode[field]);
         let (Some(season), Some(number)) = (count("season"), count("number")) else {
             continue;
         };
-        if number == 0
+        if number.is_zero()
             || episode
                 .get("type")
                 .and_then(wire_text)
@@ -171,19 +164,21 @@ fn parse_show(body: Value, wanted: &[String]) -> Result<Option<ShowSchedule>, Ai
         {
             continue;
         }
-        known.insert((season, number));
+        let ep = Episode(season, number);
         if let Some(day) = episode
             .get("airdate")
             .and_then(wire_text)
             .and_then(parse_date)
         {
-            airdates.entry((season, number)).or_insert(day);
+            airdates.entry(ep).or_insert(day);
+        } else {
+            undated.insert(ep);
         }
     }
     Ok(Some(ShowSchedule::new(
-        show.name,
+        name,
         airdates,
-        wire_text(&show.status).map(str::to_owned),
-        known,
+        wire_text(&body["status"]).map(str::to_owned),
+        undated,
     )))
 }

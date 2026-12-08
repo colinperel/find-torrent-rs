@@ -25,17 +25,24 @@ fn aired() -> NaiveDate {
     date(2026, 10, 20)
 }
 
+fn episode_set(pairs: impl IntoIterator<Item = (u32, u32)>) -> BTreeSet<Episode> {
+    pairs.into_iter().map(|(s, n)| Episode::new(s, n)).collect()
+}
+
 fn schedule(
     name: &str,
-    dates: impl IntoIterator<Item = (Episode, NaiveDate)>,
+    dates: impl IntoIterator<Item = ((u32, u32), NaiveDate)>,
     status: Option<&str>,
-    known: impl IntoIterator<Item = Episode>,
+    known: impl IntoIterator<Item = (u32, u32)>,
 ) -> ShowSchedule {
     ShowSchedule::new(
         name,
-        dates.into_iter().collect(),
+        dates
+            .into_iter()
+            .map(|((s, n), day)| (Episode::new(s, n), day))
+            .collect(),
         status.map(str::to_owned),
-        known.into_iter().collect(),
+        episode_set(known),
     )
 }
 
@@ -45,7 +52,7 @@ fn touch(root: &Path, relative: &str) {
     File::create(path).unwrap();
 }
 
-fn own(root: &Path, name: &str, episodes: impl IntoIterator<Item = Episode>) {
+fn own(root: &Path, name: &str, episodes: impl IntoIterator<Item = (u32, u32)>) {
     for (season, episode) in episodes {
         // Folder supplies the canonical name, never the name in the filename.
         touch(
@@ -253,7 +260,7 @@ fn pack_with_undated_or_future_episode_stays_visible() {
             !schedule
                 .episode_coverage(today())
                 .complete_seasons
-                .contains_key(&1)
+                .contains_key(&1u64.into())
         );
         assert_eq!(
             library
@@ -312,24 +319,27 @@ fn next_aired_crosses_seasons_without_queuing_backlog_specials_or_future() {
         ((3, 1), future),
     ];
     for (status, ready) in [
-        (Some("Running"), Some((2, 1))),
+        (Some("Running"), Some(Episode::new(2, 1))),
         (Some("Ended"), None),
         (None, None),
     ] {
         let schedule = schedule("Fixture", dates, status, [(2, 3)]);
-        let progress = episode_progress(&schedule, &BTreeSet::from([(1, 1), (1, 3)]), today());
+        let progress = episode_progress(&schedule, &episode_set([(1, 1), (1, 3)]), today());
         assert_eq!(progress.ready, ready);
-        assert_eq!(progress.backlog, [(1, 2)]);
-        assert_eq!(progress.missing, BTreeSet::from([(1, 2), (2, 1)]));
-        assert_eq!(progress.upcoming, [(future, (2, 2)), (future, (3, 1))]);
-        assert_eq!(progress.future(), Some((future, (2, 2))));
+        assert_eq!(progress.backlog, [Episode::new(1, 2)]);
+        assert_eq!(progress.missing, episode_set([(1, 2), (2, 1)]));
+        assert_eq!(
+            progress.upcoming,
+            [(future, Episode::new(2, 2)), (future, Episode::new(3, 1))]
+        );
+        assert_eq!(progress.future(), Some(&(future, Episode::new(2, 2))));
         assert!(progress.dates_incomplete);
         // Direct callers may include specials in their inventory. They count as an
         // owned frontier, but a special can never itself be a missing or ready episode.
-        let specials = episode_progress(&schedule, &BTreeSet::from([(0, 8)]), today());
+        let specials = episode_progress(&schedule, &episode_set([(0, 8)]), today());
         assert_eq!(
             specials.ready,
-            (status == Some("Running")).then_some((1, 1))
+            (status == Some("Running")).then(|| Episode::new(1, 1))
         );
         assert!(specials.backlog.is_empty());
         assert_eq!(
@@ -616,7 +626,10 @@ fn grace_day_is_not_aired_coverage() {
         let title = "MobLand S02E07 Ace of Spades 1080p AMZN WEB-DL";
         assert_eq!(schedule.unaired(title, today).is_some(), hidden);
         assert_eq!(
-            schedule.episode_coverage(today).aired.contains(&(2, 7)),
+            schedule
+                .episode_coverage(today)
+                .aired
+                .contains(&Episode::new(2, 7)),
             day == 29
         );
     }
@@ -858,7 +871,7 @@ fn non_utf8_media_paths_preserve_episode_identity_and_duplicate_series_state() {
     assert_eq!(index.series().len(), 3);
     let fixture = &index.series()[&["fixture".to_owned(), "show".to_owned()][..]];
     assert!(fixture.is_incomplete());
-    assert_eq!(fixture.episodes(), &BTreeSet::from([(1, 1), (1, 9)]));
+    assert_eq!(fixture.episodes(), &episode_set([(1, 1), (1, 9)]));
     for (title, label) in [
         ("Fixture Show S01E01", "Fixture Show - S01E01"),
         ("Fixture Show S01E09", "Fixture Show - S01E09"),
@@ -899,7 +912,7 @@ fn duplicate_series_are_incomplete_but_preserve_warn_only_episode_matches() {
     let series = index.series().values().next().unwrap();
     assert_eq!(series.name(), "Fixture Show");
     assert!(series.is_incomplete());
-    assert_eq!(series.episodes(), &BTreeSet::from([(1, 1), (1, 2)]));
+    assert_eq!(series.episodes(), &episode_set([(1, 1), (1, 2)]));
     assert_eq!(
         index.match_title("Fixture Show S01E01-E02").as_deref(),
         Some("Fixture Show - S01E01-E02")
