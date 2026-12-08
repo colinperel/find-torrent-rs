@@ -140,6 +140,29 @@ async fn unique_lookup_uses_distinct_ids_and_rechecks_the_detail_name() {
 }
 
 #[tokio::test]
+async fn unique_detail_accepts_an_exact_show_and_propagates_service_status() {
+    for (status, expected) in [
+        (StatusCode::OK, Ok(Some("Fixture Show".to_owned()))),
+        (StatusCode::NOT_FOUND, Ok(None)),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Err(AirdatesError::RateLimited),
+        ),
+    ] {
+        let s = fixture(move |r| match r.uri().path() {
+            "/search/shows" => {
+                Json(json!([{"show":{"name":"Fixture Show","id":2}}])).into_response()
+            }
+            "/shows/2" => (status, Json(payload(json!([])))).into_response(),
+            _ => panic!("unexpected TVmaze endpoint"),
+        })
+        .await;
+        let schedule = fetch_schedule(&s.url, "Fixture Show", true).await;
+        assert_eq!(schedule.map(|s| s.map(|s| s.name().to_owned())), expected);
+    }
+}
+
+#[tokio::test]
 async fn unknown_schedules_and_bad_payloads_have_separate_outcomes() {
     for (body, outcome) in [
         (json!({"name":"Different Show", "_embedded":{}}), Ok(false)),
