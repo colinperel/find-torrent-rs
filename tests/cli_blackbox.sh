@@ -1754,13 +1754,12 @@ stop_fake
 
 # These probes run the shipped orchestration from this same Cargo package.
 # Each invocation must execute one exact test, not merely exit zero (as an
-# unmatched libtest filter does). The first rendezvous also pins warning order.
-probe_ok=1
-run_cargo_test --lib cli::run::tests::scan_overlaps_search_and_warns_before_render || probe_ok=0
+# unmatched libtest filter does). Keep the overlap and message order independent:
+# the former uses a two-way rendezvous, the latter captures the real process.
 assert "the library walk overlaps the Prowlarr search (rendezvous, not clock)" \
-  test "${probe_ok}" -eq 1
+  run_cargo_test --lib cli::run::tests::scan_overlaps_search_and_warns_before_render
 assert "library warnings reach the UI after the join and before the render" \
-  test "${probe_ok}" -eq 1
+  run_cargo_test --test=cli_entrypoint_test search_and_scan_warnings_reach_the_terminal_before_the_first_result
 assert "a failed search propagates only after the library scan was joined" \
   run_cargo_test --lib cli::run::tests::scan_is_joined_on_search_failure
 
