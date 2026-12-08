@@ -14,6 +14,39 @@ async fn expect_text(app: &mut App, screen: &mut Terminal<TestBackend>, needle: 
     .unwrap_or_else(|_| panic!("expected visible {needle}"));
 }
 
+fn ctrl(ch: char) -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
+}
+
+fn open_protocol_with_drafts(app: &mut App, screen: &mut Terminal<TestBackend>) {
+    app.event(key(KeyCode::Char('/'))).unwrap();
+    app.event(Event::Paste("draft query".into())).unwrap();
+    app.event(key(KeyCode::Esc)).unwrap();
+    app.event(key(KeyCode::Char('f'))).unwrap();
+    app.event(Event::Paste("movies,5000".into())).unwrap();
+    for code in [KeyCode::Tab, KeyCode::Tab, KeyCode::Enter, KeyCode::Down] {
+        app.event(key(code)).unwrap();
+    }
+    assert!(paint(app, screen).contains("protocol: usenet"));
+}
+
+fn assert_protocol_resumed(app: &mut App, screen: &mut Terminal<TestBackend>) {
+    let main = paint(app, screen);
+    assert!(main.contains("protocol: usenet"), "overlay remains open");
+    assert!(main.lines().nth(1).unwrap().contains("draft query"));
+    assert!(main.contains("movies,5000"), "filter bar and draft remain");
+    // Enter applies the highlight from before the modal. Enter again reopens
+    // this same Select, where Up and Enter restore the original protocol.
+    app.event(key(KeyCode::Enter)).unwrap();
+    let selected = paint(app, screen);
+    assert!(selected.contains("protocol: usenet"));
+    assert!(!selected.contains("protocol: any"));
+    for code in [KeyCode::Enter, KeyCode::Up, KeyCode::Enter] {
+        app.event(key(code)).unwrap();
+    }
+    assert!(paint(app, screen).contains("protocol: torrent"));
+}
+
 #[tokio::test]
 async fn up_next_opens_only_exact_episode_results_from_cache() {
     let dates = Arc::new(AtomicUsize::new(0));
@@ -87,10 +120,15 @@ async fn up_next_opens_only_exact_episode_results_from_cache() {
     let mut screen = Terminal::new(TestBackend::new(120, 32)).unwrap();
     app.mount(Rect::new(0, 0, 120, 32)).unwrap();
     expect_text(&mut app, &mut screen, "library index ready").await;
-    let open = || Event::Key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
-    app.event(open()).unwrap();
+    app.event(key(KeyCode::Esc)).unwrap(); // move from the splash query to the pane
+    open_protocol_with_drafts(&mut app, &mut screen);
+    app.event(ctrl('n')).unwrap();
     assert!(paint(&mut app, &mut screen).contains("Search all ready"));
+    app.event(key(KeyCode::Esc)).unwrap();
+    assert_protocol_resumed(&mut app, &mut screen);
     assert_eq!(dates.load(Ordering::SeqCst), 0);
+    assert!(queries.lock().unwrap().is_empty());
+    app.event(ctrl('n')).unwrap();
     app.event(key(KeyCode::Char('r'))).unwrap();
     expect_text(&mut app, &mut screen, "Schedule check complete").await;
     assert!(paint(&mut app, &mut screen).contains("ready S01E02"));
@@ -113,7 +151,7 @@ async fn up_next_opens_only_exact_episode_results_from_cache() {
         app.event(key(KeyCode::Char('d'))).unwrap();
         assert!(paint(&mut app, &mut screen).contains("n cancel"));
         app.event(key(KeyCode::Char('n'))).unwrap();
-        app.event(open()).unwrap();
+        app.event(ctrl('n')).unwrap();
         assert!(paint(&mut app, &mut screen).contains("1 exact listings"));
     }
     assert_eq!(
@@ -122,4 +160,74 @@ async fn up_next_opens_only_exact_episode_results_from_cache() {
     );
     assert_eq!(dates.load(Ordering::SeqCst), 2);
     assert_eq!(grabs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn quit_guard_and_denied_up_next_preserve_the_main_dropdown() {
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let grabs = Arc::new(AtomicUsize::new(0));
+    let grab = {
+        let (entered, release, grabs) = (entered.clone(), release.clone(), grabs.clone());
+        move || {
+            let (entered, release, grabs) = (entered.clone(), release.clone(), grabs.clone());
+            async move {
+                grabs.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                StatusCode::OK
+            }
+        }
+    };
+    let searches = Arc::new(AtomicUsize::new(0));
+    let search = {
+        let searches = searches.clone();
+        move || {
+            searches.fetch_add(1, Ordering::SeqCst);
+            async {
+                Json(
+                    json!([{"title":"Guard Fixture 2025","protocol":"torrent","seeders":30,
+                    "guid":"guard-fixture","indexerId":1}]),
+                )
+            }
+        }
+    };
+    let fixture = server::Server::start(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async { Json(json!([{"id":1,"name":"Fixture","enable":true}])) }),
+            )
+            .route("/api/v1/search", get(search).post(grab)),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(settings(&fixture.url, root.path()), "original");
+    let mut screen = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    app.mount(Rect::new(0, 0, 120, 32)).unwrap();
+    expect_text(&mut app, &mut screen, "1 of 1").await;
+    app.event(key(KeyCode::Char('d'))).unwrap();
+    assert!(paint(&mut app, &mut screen).contains("n cancel"));
+    assert_eq!(grabs.load(Ordering::SeqCst), 0);
+    app.event(key(KeyCode::Char('y'))).unwrap(); // one intentional loopback POST
+    tokio::time::timeout(Duration::from_secs(30), entered.notified())
+        .await
+        .unwrap();
+    app.event(key(KeyCode::Esc)).unwrap(); // hide progress, leave grab in flight
+
+    open_protocol_with_drafts(&mut app, &mut screen);
+    app.event(ctrl('n')).unwrap();
+    let denied = paint(&mut app, &mut screen);
+    assert!(denied.contains("TVmaze is disabled"));
+    assert!(denied.contains("protocol: usenet"), "no modal took focus");
+    app.event(ctrl('q')).unwrap();
+    assert!(paint(&mut app, &mut screen).contains("keep working"));
+    app.event(key(KeyCode::Esc)).unwrap();
+    assert!(!app.exiting());
+    assert_protocol_resumed(&mut app, &mut screen);
+
+    release.notify_one();
+    expect_text(&mut app, &mut screen, "✓ 1 grabbed").await;
+    assert_eq!(searches.load(Ordering::SeqCst), 1);
+    assert_eq!(grabs.load(Ordering::SeqCst), 1);
 }

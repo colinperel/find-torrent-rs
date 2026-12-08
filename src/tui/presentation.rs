@@ -8,7 +8,7 @@ use crate::formatting::{
     SeedTier, cell_len, cell_spans, grouped, human_size, seed_tier, seeders_span, size,
     terminal_text,
 };
-use crate::models::{Release, ReleaseProtocol, SortOrder};
+use crate::models::{Magnitude, Release, ReleaseProtocol, SortOrder};
 use crate::results::Suspicion;
 use crate::titles::{QUALITY_ROLES, quality_labels};
 use ratatui::{
@@ -55,6 +55,20 @@ pub const GRABBED_GLYPH: &str = "✓";
 pub const NOT_GRABBABLE_GLYPH: &str = "–";
 pub const SUSPECT_GLYPH: &str = "!";
 pub const SPINNER_FRAMES: [&str; 4] = ["◐", "◓", "◑", "◒"];
+
+/// Spell the limit for an editable field without the rounding of `human_size`.
+pub(super) fn lossless_size(bytes: Option<&Magnitude>) -> String {
+    let Some(bytes) = bytes else {
+        return String::new();
+    };
+    let number = bytes.as_biguint();
+    for (unit, shift) in [('T', 40), ('G', 30), ('M', 20), ('K', 10)] {
+        if number.trailing_zeros().is_some_and(|zeros| zeros >= shift) {
+            return format!("{}{unit}", number >> shift);
+        }
+    }
+    format!("{bytes}B")
+}
 
 pub fn color_style(mut style: Style, no_color: bool) -> Style {
     if no_color {

@@ -285,11 +285,71 @@ fn numeric_drafts_keep_last_applied_values_and_clear_only_their_own_errors() {
     let error = app.controls.numeric_error().unwrap();
     assert!(error.starts_with("max size:"));
     assert!(!error.contains("notavalidunit"));
+    assert_eq!(
+        error,
+        "max size: unknown size unit '<redacted>'; use one of: b, g, gb, gib, k, kb, kib, m, mb, mib, t, tb, tib"
+    );
     app.key(Esc);
     assert!(app.controls.numeric_error().is_none());
     assert_eq!(app.input(ControlId::MaxSize).value, "2G");
     assert_eq!(app.input(ControlId::MinSeeders).value, "7");
     assert!(!app.controls.filter_bar_open());
+}
+
+#[test]
+fn diagnostics_explain_invalid_drafts_without_echoing_them() {
+    let mut app = Main::new("fixture");
+    app.controls.focus_results(true);
+    app.key(Char('f'));
+    for draft in ["movies,t", "https://fixture.invalid/?token=synthetic\x1b"] {
+        app.paste(draft);
+        assert_eq!(
+            app.key(Enter),
+            Action::NetworkError(concat!(
+                "categories: '<redacted>' is neither an integer category id nor one of: ",
+                "apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx"
+            ).into())
+        );
+        assert!(app.controls.network_dirty(&app.request));
+        app.modified(Char('u'), KeyModifiers::CONTROL);
+    }
+    app.paste("-1");
+    assert_eq!(
+        app.key(Enter),
+        Action::NetworkError("categories: category ids cannot be negative".into())
+    );
+    app.modified(Char('u'), KeyModifiers::CONTROL);
+    app.paste("movies,2000,tv");
+    let Action::Search(request) = app.key(Enter) else {
+        panic!("valid category aliases and IDs should submit");
+    };
+    assert_eq!(request.categories, Some(vec![2000.into(), 5000.into()]));
+
+    app.key(Char('f'));
+    for _ in 0..6 {
+        app.key(Tab);
+    }
+    assert_eq!(app.controls.focus(), Focus::Control(ControlId::MaxSize));
+    assert_eq!(app.paste("7m"), Action::FiltersChanged);
+    assert_eq!(app.key(Char('i')), Action::Noop);
+    assert!(app.controls.numeric_error().is_some());
+    assert_eq!(app.filters.live().max_size_bytes, Some((7 << 20).into()));
+    app.key(Char('b'));
+    assert!(app.controls.numeric_error().is_none());
+    for (draft, error) in [
+        (
+            "-1G",
+            "must be a number with an optional unit, for example '10', '700M', or '4.5GB'",
+        ),
+        ("0B", "must be a positive size of at least one byte"),
+    ] {
+        app.modified(Char('u'), KeyModifiers::CONTROL);
+        assert_eq!(app.paste(draft), Action::Noop);
+        assert_eq!(
+            app.controls.numeric_error(),
+            Some(format!("max size: {error}").as_str())
+        );
+    }
 }
 
 #[test]

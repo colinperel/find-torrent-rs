@@ -119,7 +119,9 @@ ambiguous or unavailable schedule does not block an ordinary release search.
 ## Differences from the Python version
 
 Usage errors exit 2, but clap's wording and choice of which invalid argument
-to report can differ from argparse. Outside editable prompts and the
+to report can differ from argparse. The TUI lists accepted category names and
+size units without echoing the rejected token: a pasted draft can contain
+credentials or a private URL. Outside editable prompts and the
 fullscreen interface, an unhandled SIGINT terminates the process by
 signal rather than printing Python's `Aborted.` message; the shell
 reports status 130 in either case.

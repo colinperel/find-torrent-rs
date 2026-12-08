@@ -1,5 +1,5 @@
 //! Select options and application of local filter shortcuts and choices.
-use super::{Action, Controls, bindings::RegionMove, derive_automatic_filters};
+use super::{Action, Controls, bindings::RegionMove};
 use crate::{
     formatting::terminal_text,
     models::{IndexerRef, ProtocolFilter, RESOLUTIONS, SortOrder},
@@ -327,7 +327,7 @@ impl Controls {
             }
             Local::Reset => {
                 filters.reset();
-                derive_automatic_filters(filters.live_mut(), request);
+                filters.live_mut().derive_automatic(request);
                 self.sync_local_fields(filters.live());
                 return Action::ResetFilters;
             }
@@ -348,7 +348,7 @@ impl Controls {
             }
             Choice::Protocol(value) => {
                 filters.protocol_filter = value;
-                derive_automatic_filters(filters, request);
+                filters.derive_automatic(request);
             }
             Choice::Sort(value) => {
                 filters.sort_order = value;

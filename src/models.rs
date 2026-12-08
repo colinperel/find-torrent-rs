@@ -94,7 +94,28 @@ pub fn positive_int(value: &str) -> Result<Magnitude, String> {
     magnitude_argument(value, true)
 }
 
+/// How to report an invalid option token. Interactive drafts can contain
+/// pasted credentials or URLs: escaping a token doesn't make it safe to echo.
+#[derive(Clone, Copy)]
+pub(crate) enum InvalidToken {
+    Quote,
+    Redact,
+}
+
+impl InvalidToken {
+    fn label(self, token: &str) -> String {
+        match self {
+            Self::Quote => python_repr(token),
+            Self::Redact => "'<redacted>'".into(),
+        }
+    }
+}
+
 pub fn size_to_bytes(s: &str) -> Result<Magnitude, String> {
+    size_to_bytes_with(s, InvalidToken::Quote)
+}
+
+pub(crate) fn size_to_bytes_with(s: &str, invalid: InvalidToken) -> Result<Magnitude, String> {
     // ASCII classes, matched after Python's strip and casefold.
     static SIZE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A([0-9]+)(?:\.([0-9]+))?[\t\n\x0B\x0C\r ]*([a-z]*)\z")
@@ -113,7 +134,8 @@ pub fn size_to_bytes(s: &str) -> Result<Magnitude, String> {
         "t" | "tb" | "tib" => 1 << 40,
         unit => {
             return Err(format!(
-                "unknown size unit '{unit}'; use one of: b, g, gb, gib, k, kb, kib, m, mb, mib, t, tb, tib"
+                "unknown size unit {}; use one of: b, g, gb, gib, k, kb, kib, m, mb, mib, t, tb, tib",
+                invalid.label(unit)
             ));
         }
     };
@@ -191,16 +213,33 @@ pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, S
 }
 
 pub fn category_ids(s: &str) -> Result<Vec<Magnitude>, String> {
+    category_ids_with(s, InvalidToken::Quote)
+}
+
+pub(crate) fn category_ids_with(s: &str, invalid: InvalidToken) -> Result<Vec<Magnitude>, String> {
     let mut result = Vec::new();
     for part in split_nonempty_csv(s, "category list")? {
-        let id=match casefold(part).as_str(){
-            "console"|"games"=>1000.into(),"movie"|"movies"=>2000.into(),"audio"|"music"=>3000.into(),
-            "apps"|"pc"|"software"=>4000.into(),"tv"=>5000.into(),"xxx"=>6000.into(),"book"|"books"=>7000.into(),"other"=>8000.into(),
-            _=> nonnegative_int(part).map_err(|err| if err == "cannot be negative" {
-                "category ids cannot be negative".to_owned()
-            } else {
-                format!("{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx", python_repr(part))
-            })?,
+        let id = match casefold(part).as_str() {
+            "console" | "games" => 1000.into(),
+            "movie" | "movies" => 2000.into(),
+            "audio" | "music" => 3000.into(),
+            "apps" | "pc" | "software" => 4000.into(),
+            "tv" => 5000.into(),
+            "xxx" => 6000.into(),
+            "book" | "books" => 7000.into(),
+            "other" => 8000.into(),
+            _ => match nonnegative_int(part) {
+                Ok(id) => id,
+                Err(error) if error == "cannot be negative" => {
+                    return Err("category ids cannot be negative".into());
+                }
+                Err(_) => {
+                    return Err(format!(
+                        "{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx",
+                        invalid.label(part)
+                    ));
+                }
+            },
         };
         if !result.contains(&id) {
             result.push(id)

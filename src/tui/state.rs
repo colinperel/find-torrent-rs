@@ -11,12 +11,12 @@ use crate::airdates::ShowSchedule;
 use crate::client::{IndexerAnswer, MergedSearch};
 use crate::formatting::{ellipsize, terminal_text};
 use crate::models::{
-    ContentKey, IndexerRef, Magnitude, ParsedRows, ProtocolFilter, Release, ReleaseProtocol,
-    SortOrder, nonnegative_int, size_to_bytes,
+    ContentKey, IndexerRef, InvalidToken, Magnitude, ParsedRows, ProtocolFilter, Release,
+    ReleaseProtocol, SortOrder, default_sort_order, nonnegative_int, size_to_bytes_with,
 };
 use crate::python::python_strip;
 use crate::results::{LaunchFilters, Suspicion};
-use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter};
+use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, query_kind};
 
 pub const SORT_CYCLE: [SortOrder; 4] = [
     SortOrder::Quality,
@@ -113,6 +113,16 @@ impl TuiFilters {
         }
     }
 
+    /// Update only defaults: explicit choices stay put across requests and protocols.
+    pub(crate) fn derive_automatic(&mut self, request: &SearchRequest) {
+        if !self.kind_explicit {
+            self.kind = query_kind(&request.query);
+        }
+        if !self.sort_explicit {
+            self.sort_order = default_sort_order(self.protocol_filter, request.browse);
+        }
+    }
+
     /// Copy every local filter but the season one, which follows the query.
     fn copy_mode_fields(&mut self, source: &Self) {
         let season_only = self.season_only;
@@ -206,7 +216,7 @@ pub fn parse_min_seeders_text(value: &str) -> Result<Magnitude, String> {
 pub fn parse_size_text(value: &str) -> Result<Option<Magnitude>, String> {
     match python_strip(value) {
         "" => Ok(None),
-        value => size_to_bytes(value).map(Some),
+        value => size_to_bytes_with(value, InvalidToken::Redact).map(Some),
     }
 }
 

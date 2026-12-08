@@ -7,9 +7,9 @@ mod input;
 mod tests;
 
 use crate::{
-    models::{Magnitude, category_ids, default_sort_order},
+    models::{InvalidToken, Magnitude, category_ids_with},
     python::python_strip,
-    titles::{casefold, query_kind},
+    titles::casefold,
 };
 use crossterm::event::{Event, KeyCode};
 
@@ -17,6 +17,7 @@ use super::{
     footer::Hint,
     history::QueryHistory,
     layout::{Control, ControlId, Controls as LayoutControls, Dropdown, Focus, Input},
+    presentation::lossless_size,
     state::{ModeFilters, SearchRequest, TuiFilters, parse_min_seeders_text, parse_size_text},
 };
 use bindings::Command;
@@ -158,7 +159,7 @@ impl Controls {
             query,
             categories: Edit::new(&category_text(request)),
             min_seeders: Edit::new(&filters.min_seeders.to_string()),
-            max_size: Edit::new(&size_text(filters)),
+            max_size: Edit::new(&lossless_size(filters.max_size_bytes.as_ref())),
             title: Edit::new(&filters.title_contains),
             seed_error: None,
             size_error: None,
@@ -243,7 +244,7 @@ impl Controls {
     pub fn enter_request(&mut self, request: &SearchRequest, filters: &mut ModeFilters) {
         self.browse_draft = false;
         let changed_mode = filters.switch(request.browse);
-        derive_automatic_filters(filters.live_mut(), request);
+        filters.live_mut().derive_automatic(request);
         if changed_mode {
             self.sync_local_fields(filters.live());
         }
@@ -426,14 +427,16 @@ impl Controls {
             self.min_seeders.set(&filters.min_seeders.to_string());
         }
         if self.size_error.take().is_some() {
-            self.max_size.set(&size_text(filters));
+            self.max_size
+                .set(&lossless_size(filters.max_size_bytes.as_ref()));
         }
         self.focus_results(self.viewport.table);
     }
 
     fn sync_local_fields(&mut self, filters: &TuiFilters) {
         self.min_seeders.set(&filters.min_seeders.to_string());
-        self.max_size.set(&size_text(filters));
+        self.max_size
+            .set(&lossless_size(filters.max_size_bytes.as_ref()));
         self.title.set(&filters.title_contains);
         self.seed_error = None;
         self.size_error = None;
@@ -526,12 +529,7 @@ impl Controls {
                     live.max_size_bytes = value;
                 }
                 Err(error) => {
-                    let safe = if error.starts_with("unknown size unit") {
-                        "unknown size unit; use B, K, M, G, or T"
-                    } else {
-                        &error
-                    };
-                    self.size_error = Some(format!("max size: {safe}"));
+                    self.size_error = Some(format!("max size: {error}"));
                     return Action::Noop;
                 }
             },
@@ -654,18 +652,11 @@ impl Controls {
     }
 }
 
-fn parse_categories(text: &str) -> Result<Option<Vec<Magnitude>>, &'static str> {
-    let text = python_strip(text);
-    if text.is_empty() {
-        return Ok(None);
+fn parse_categories(text: &str) -> Result<Option<Vec<Magnitude>>, String> {
+    match python_strip(text) {
+        "" => Ok(None),
+        text => category_ids_with(text, InvalidToken::Redact).map(Some),
     }
-    category_ids(text)
-        .map(Some)
-        .map_err(|error| match error.as_str() {
-            "category list contains an empty item" => "category list contains an empty item",
-            "category ids cannot be negative" => "category ids cannot be negative",
-            _ => "use comma-separated category names or numeric IDs, for example movies or tv",
-        })
 }
 
 fn category_text(request: &SearchRequest) -> String {
@@ -676,26 +667,4 @@ fn category_text(request: &SearchRequest) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(",")
-}
-
-fn size_text(filters: &TuiFilters) -> String {
-    let Some(bytes) = &filters.max_size_bytes else {
-        return String::new();
-    };
-    let number = bytes.as_biguint();
-    for (unit, shift) in [('T', 40), ('G', 30), ('M', 20), ('K', 10)] {
-        if number.trailing_zeros().is_some_and(|zeros| zeros >= shift) {
-            return format!("{}{unit}", number >> shift);
-        }
-    }
-    format!("{bytes}B")
-}
-
-fn derive_automatic_filters(filters: &mut TuiFilters, request: &SearchRequest) {
-    if !filters.kind_explicit {
-        filters.kind = query_kind(&request.query);
-    }
-    if !filters.sort_explicit {
-        filters.sort_order = default_sort_order(filters.protocol_filter, request.browse);
-    }
 }
