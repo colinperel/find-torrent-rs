@@ -194,7 +194,7 @@ async fn unknown_schedules_and_bad_payloads_have_separate_outcomes() {
 #[tokio::test]
 async fn a_silent_endpoint_does_not_hold_a_schedule_lookup_indefinitely() {
     // Real socket and request timeout; no unroutable addresses or sleep.
-    let s = Server::start(Router::new().fallback(|| std::future::pending::<StatusCode>())).await;
+    let s = Server::start(Router::new().fallback(std::future::pending::<StatusCode>)).await;
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(12),
         fetch_schedule(&s.url, "Fixture Show", false),
