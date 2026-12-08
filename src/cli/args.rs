@@ -48,7 +48,7 @@ pub struct Arguments {
     pub max_size_bytes: Option<u64>,
 
     /// Restrict the search to Prowlarr indexer names containing this text.
-    #[arg(short, long)]
+    #[arg(short, long, allow_negative_numbers = true)]
     pub indexer: Option<String>,
 
     /// Restrict results to torrent (default), usenet, or any protocol.
@@ -66,7 +66,13 @@ pub struct Arguments {
     pub categories: Option<CategoryIds>,
 
     /// Grab displayed results, e.g. 1, 1-3,7, or all.
-    #[arg(id = "grab", short = 'g', long = "grab", value_name = "SPEC")]
+    #[arg(
+        id = "grab",
+        short = 'g',
+        long = "grab",
+        value_name = "SPEC",
+        allow_negative_numbers = true
+    )]
     pub grab_spec: Option<String>,
 
     /// Grab the first grabbable displayed result; use --max-size to cap unattended grabs.
@@ -198,6 +204,7 @@ fn command() -> Command {
             .arg(
                 Arg::new("query")
                     .value_name("QUERY")
+                    .allow_negative_numbers(true)
                     .num_args(0..)
                     .help("Search terms; quotes are optional, e.g. ubuntu 24.04"),
             )
@@ -221,6 +228,20 @@ where
 {
     let mut command = command();
     let mut matches = command.try_get_matches_from_mut(args)?;
+    // argparse consumes one contiguous run of positional search terms. Don't
+    // silently search for a different title after an intervening option.
+    if let Some(indices) = matches.indices_of("query") {
+        let mut previous = None;
+        for i in indices {
+            if previous.is_some_and(|last| last + 1 != i) {
+                return Err(command.error(
+                    ErrorKind::UnknownArgument,
+                    "unexpected query terms after an option; keep search terms together",
+                ));
+            }
+            previous = Some(i);
+        }
+    }
     let mut args = Arguments::from_arg_matches_mut(&mut matches)?;
     args.query = matches
         .remove_many::<String>("query")
@@ -260,9 +281,6 @@ where
 /// Parse one-based displayed-row numbers into distinct indices in input order.
 /// `count` is the actual number of displayed rows, not the requested cap.
 pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
-    if count == 0 {
-        return Err("no displayed results to select".into());
-    }
     if matches!(spec.trim().to_ascii_lowercase().as_str(), "all" | "a" | "*") {
         return Ok((0..count).collect());
     }

@@ -11,11 +11,11 @@ fn parse<const N: usize>(args: [&str; N]) -> Result<Arguments, clap::Error> {
 }
 
 #[test]
-fn accepts_short_flags_and_interleaved_trimmed_query_terms() {
+fn accepts_short_flags_before_and_after_trimmed_query_terms() {
     let args = parse([
-        "  Film ",
         "-i",
         " archive  ",
+        "  Film ",
         "  ",
         " title ",
         "--limit",
@@ -320,7 +320,7 @@ fn selection_is_bounded_distinct_and_keeps_input_order() {
     );
     for all in [" all ", "A", " * "] {
         assert_eq!(parse_selection(all, 3).unwrap(), [0, 1, 2]);
-        assert!(parse_selection(all, 0).is_err());
+        assert!(parse_selection(all, 0).unwrap().is_empty());
     }
     for (spec, message) in [
         ("", "empty item"),
@@ -342,6 +342,32 @@ fn selection_is_bounded_distinct_and_keeps_input_order() {
     ] {
         let err = parse_selection(spec, 6).unwrap_err();
         assert!(err.contains(message), "{spec:?}: {err}");
+    }
+}
+
+#[test]
+fn negative_numbers_are_values_and_query_words_stay_together() {
+    assert_eq!(parse(["movie", "-1"]).unwrap().query, "movie -1");
+    assert_eq!(parse(["film", "--", "-x"]).unwrap().query, "film -x");
+    assert_eq!(
+        parse(["film", "--grab", "-1"])
+            .unwrap()
+            .grab_spec
+            .as_deref(),
+        Some("-1")
+    );
+    assert_eq!(
+        parse(["--indexer", "-1", "film"])
+            .unwrap()
+            .indexer
+            .as_deref(),
+        Some("-1")
+    );
+    for args in [
+        ["film", "--no-color", "extra"],
+        ["movie", "--list-only", "2"],
+    ] {
+        assert_eq!(parse(args).unwrap_err().exit_code(), 2);
     }
 }
 
