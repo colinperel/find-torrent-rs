@@ -1,0 +1,400 @@
+use std::path::Path;
+use std::process::Command;
+
+use clap::error::ErrorKind;
+use find_torrent::cli::args::{Arguments, parse_args, parse_selection};
+use find_torrent::models::{ConfigDefaults, ProtocolFilter, SortOrder};
+use find_torrent::titles::KindFilter;
+
+fn parse<const N: usize>(args: [&str; N]) -> Result<Arguments, clap::Error> {
+    parse_args(["find-torrent"].into_iter().chain(args))
+}
+
+#[test]
+fn accepts_short_flags_and_interleaved_trimmed_query_terms() {
+    let args = parse([
+        "  Film ",
+        "-i",
+        " archive  ",
+        "  ",
+        " title ",
+        "--limit",
+        "9",
+        "-n",
+        "20",
+        "-s",
+        "0",
+        "-S",
+        " 4.5GiB ",
+        "-p",
+        " ANY ",
+        "--sort",
+        " OLDEST ",
+        "-c",
+        "movies,5000",
+        "-g",
+        "1-3,7",
+        "-y",
+        "-r",
+        "--no-color",
+        "--resolution",
+        "1080P, sd",
+        "--kind",
+        "packs",
+        "--english-only",
+        "--include-suspect",
+    ])
+    .unwrap();
+    assert_eq!(args.query, "Film title");
+    assert_eq!(args.indexer.as_deref(), Some("archive"));
+    assert_eq!(args.limit, 9);
+    assert_eq!(args.show, Some(20));
+    assert_eq!(args.grab_spec.as_deref(), Some("1-3,7"));
+    assert!(args.wants_grab() && args.assume_yes && args.remote && args.no_color);
+    assert!(!args.browse && !args.tui && !args.grab_top && !args.json_output && !args.list_only);
+    let launched = args.resolve_filters(&ConfigDefaults::default());
+    assert_eq!(launched.categories, Some(vec![2000, 5000]));
+    assert!(launched.sort_explicit);
+    let f = launched.filters;
+    assert_eq!(f.min_seeders, 0);
+    assert_eq!(f.max_size_bytes, Some(9 << 29));
+    assert_eq!(f.protocol_filter, ProtocolFilter::Any);
+    assert_eq!(f.sort_order, SortOrder::Oldest);
+    assert_eq!(f.resolution, ["1080p".into(), "SD".into()].into());
+    assert_eq!(f.kind, KindFilter::Packs);
+    assert!(f.english_only && !f.hide_suspect);
+}
+
+#[test]
+fn accepts_long_flags_and_action_modes() {
+    let args = parse([
+        "--browse",
+        "--categories=tv",
+        "--show",
+        "3",
+        "--min-seeders",
+        "2",
+        "--max-size",
+        "8",
+        "--indexer",
+        "index",
+        "--protocol",
+        "usenet",
+        "--grab-top",
+        "--yes",
+        "--remote",
+    ])
+    .unwrap();
+    assert!(args.browse && args.grab_top && args.wants_grab() && args.assume_yes && args.remote);
+    assert!(args.query.is_empty());
+    assert_eq!(args.show, Some(3));
+    assert_eq!(args.min_seeders, Some(2));
+    assert_eq!(args.max_size_bytes, Some(8 << 30));
+    assert_eq!(args.indexer.as_deref(), Some("index"));
+    assert_eq!(args.protocol_filter, Some(ProtocolFilter::Usenet));
+    assert_eq!(args.categories, Some(vec![5000]));
+    assert_eq!(
+        parse(["film", "--grab", "1"]).unwrap().grab_spec.as_deref(),
+        Some("1")
+    );
+    assert!(parse(["film", "-t"]).unwrap().grab_top);
+    assert!(parse(["film", "-j"]).unwrap().json_output);
+    let listed = parse(["film", "--list-only", "--json"]).unwrap();
+    assert!(listed.list_only && listed.json_output && !listed.wants_grab());
+    assert!(parse(["--tui"]).unwrap().tui);
+    assert!(parse(["-b", "-c", "tv", "--tui", "  "]).unwrap().browse);
+    assert_eq!(
+        parse(["--", "--part-of-title"]).unwrap().query,
+        "--part-of-title"
+    );
+    assert_eq!(
+        parse(["film", "--show=1", "--show=2"]).unwrap().show,
+        Some(2)
+    );
+    let empty_grab = parse(["film", "--grab", "", "--yes"]).unwrap();
+    assert!(empty_grab.wants_grab());
+    assert!(parse_selection(empty_grab.grab_spec.as_deref().unwrap(), 2).is_err());
+}
+
+#[test]
+fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
+    for (args, diagnostic) in [
+        (&[][..], "query must not be empty"),
+        (&["  "][..], "query must not be empty"),
+        (&["film", "--indexer", "  "], "--indexer must not be empty"),
+        (&["-b", "film", "-c", "movies"], "takes no query terms"),
+        (&["-b"], "requires --categories"),
+        (&["-b", "--tui"], "requires --categories"),
+        (&["film", "--grab", "", "--grab-top"], "--grab-top"),
+        (&["film", "--grab", "1", "--list-only"], "--list-only"),
+        (&["film", "--grab-top", "--list-only"], "--list-only"),
+        (
+            &["film", "--json", "--grab", ""],
+            "--json cannot be combined",
+        ),
+        (
+            &["film", "--json", "--grab-top"],
+            "--json cannot be combined",
+        ),
+        (&["film", "--yes"], "--yes requires --grab or --grab-top"),
+        (
+            &["--tui", "--grab", ""],
+            "--tui selects and confirms interactively",
+        ),
+        (
+            &["--tui", "--grab-top"],
+            "--tui selects and confirms interactively",
+        ),
+        (
+            &["--tui", "--list-only"],
+            "--tui selects and confirms interactively",
+        ),
+        (
+            &["--tui", "--yes"],
+            "--tui selects and confirms interactively",
+        ),
+        (
+            &["--tui", "--json"],
+            "--tui selects and confirms interactively",
+        ),
+        (&["film", "--show", "0"], "must be 1 or greater"),
+        (&["film", "--limit", "-5"], "must be 1 or greater"),
+        (&["film", "--min-seeders", "-1"], "cannot be negative"),
+        (&["film", "--max-size", "NaN"], "must be a number"),
+        (&["film", "--max-size", "0"], "must be a positive size"),
+        (&["film", "--protocol", "nntp"], "torrent, usenet, any"),
+        (&["film", "--sort", "invalid"], "must be one of:"),
+        (&["film", "--kind", "Packs"], "all, packs, episodes"),
+        (
+            &["film", "--kind", "pack"],
+            "a similar value exists: 'packs'",
+        ),
+        (
+            &["film", "--categories", "tv,"],
+            "category list contains an empty item",
+        ),
+        (
+            &["film", "--resolution", "720p,"],
+            "resolution must be a comma-separated set",
+        ),
+        (&["film", "--res", "720p"], "unexpected argument"),
+        (&["-V"], "unexpected argument"),
+    ] {
+        let error =
+            parse_args(["find-torrent"].into_iter().chain(args.iter().copied())).unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{args:?}");
+        assert!(error.use_stderr(), "{args:?}");
+        let text = error.to_string();
+        assert!(text.contains(diagnostic), "{args:?}: {text}");
+        assert!(text.contains("--help"), "{args:?}: {text}");
+        assert!(!text.contains('\x1b'), "{args:?}: {text}");
+    }
+    let browse_error = parse(["--browse"]).unwrap_err().to_string();
+    assert!(
+        browse_error.contains("Usage: find-torrent"),
+        "{browse_error}"
+    );
+}
+
+#[test]
+fn omitted_filters_use_config_but_explicit_launch_flags_win() {
+    let config = ConfigDefaults {
+        min_seeders: Some(0),
+        max_size_bytes: Some(1),
+        resolution: Some(["720p".into()].into()),
+        protocol_filter: Some(ProtocolFilter::Usenet),
+        sort_order: Some(SortOrder::Title),
+        english_only: Some(false),
+        hide_suspect: Some(true),
+        hide_in_library: Some(false),
+        season_only: Some(false),
+        categories: Some(vec![2000]),
+    };
+    let args = parse(["film"]).unwrap();
+    assert_eq!(args.limit, 400);
+    assert!(args.show.is_none());
+    assert!(args.kind.is_none());
+    let builtin = args.resolve_filters(&ConfigDefaults::default());
+    assert_eq!(builtin.filters.sort_order, SortOrder::Quality);
+    assert_eq!(builtin.filters.min_seeders, 5);
+    assert!(builtin.filters.prefer_english && !builtin.sort_explicit);
+    assert!(!builtin.filters.english_only && builtin.filters.hide_suspect);
+
+    let tui = parse(["film", "--tui"]).unwrap();
+    assert!(
+        tui.resolve_filters(&ConfigDefaults::default())
+            .filters
+            .english_only
+    );
+    let configured = tui.resolve_filters(&config);
+    assert_eq!(configured.categories, Some(vec![2000]));
+    assert!(configured.sort_explicit);
+    assert!(!configured.hide_in_library && !configured.season_only);
+    let f = configured.filters;
+    assert_eq!(f.min_seeders, 0);
+    assert_eq!(f.max_size_bytes, Some(1));
+    assert_eq!(f.resolution, ["720p".into()].into());
+    assert_eq!(f.protocol_filter, ProtocolFilter::Usenet);
+    assert_eq!(f.sort_order, SortOrder::Title);
+    assert!(!f.prefer_english && !f.english_only && f.hide_suspect);
+
+    let args = parse([
+        "film",
+        "-s5",
+        "-S10M",
+        "--resolution=1080p",
+        "-p",
+        "torrent",
+        "--sort=quality",
+        "--english-only",
+        "--include-suspect",
+        "-c",
+        "tv",
+        "--show=20",
+        "--kind=all",
+    ])
+    .unwrap();
+    assert!(args.show.is_some());
+    assert_eq!(args.kind, Some(KindFilter::All));
+    assert_eq!(
+        args.resolve_filters(&config).filters,
+        args.resolve_filters(&ConfigDefaults::default()).filters
+    );
+    assert_eq!(args.resolve_filters(&config).categories, Some(vec![5000]));
+
+    // Even when the application's settings include categories, browse cannot
+    // reach filter resolution without a category supplied on the command line.
+    assert!(parse(["--browse"]).is_err());
+    let browse = parse(["--browse", "-c", "tv"]).unwrap();
+    assert_eq!(browse.resolve_filters(&config).categories, Some(vec![5000]));
+}
+
+#[test]
+fn implicit_sorts_follow_resolved_protocol_and_mode() {
+    let usenet = ConfigDefaults {
+        protocol_filter: Some(ProtocolFilter::Usenet),
+        ..ConfigDefaults::default()
+    };
+    for (args, default_sort) in [
+        (parse(["film"]).unwrap(), SortOrder::Quality),
+        (
+            parse(["--browse", "-c", "movies"]).unwrap(),
+            SortOrder::Seeders,
+        ),
+    ] {
+        assert_eq!(
+            args.resolve_filters(&ConfigDefaults::default())
+                .filters
+                .sort_order,
+            default_sort
+        );
+        let configured = args.resolve_filters(&usenet);
+        assert_eq!(configured.filters.sort_order, SortOrder::Newest);
+        assert!(!configured.sort_explicit);
+        assert_eq!(configured.filters.prefer_english, !args.browse);
+    }
+    for (args, sort) in [
+        (
+            parse(["film", "-p", "torrent"]).unwrap(),
+            SortOrder::Quality,
+        ),
+        (
+            parse(["-b", "-c", "tv", "-p", "any"]).unwrap(),
+            SortOrder::Seeders,
+        ),
+        (
+            parse(["-b", "-c", "tv", "-p", "any", "--sort=title"]).unwrap(),
+            SortOrder::Title,
+        ),
+        (parse(["film", "-p", "any"]).unwrap(), SortOrder::Newest),
+    ] {
+        assert_eq!(args.resolve_filters(&usenet).filters.sort_order, sort);
+    }
+}
+
+#[test]
+fn selection_is_bounded_distinct_and_keeps_input_order() {
+    assert_eq!(
+        parse_selection("4, 1 - 3, 2,4-5, +6, 6-6", 6).unwrap(),
+        [3, 0, 1, 2, 4, 5]
+    );
+    for all in [" all ", "A", " * "] {
+        assert_eq!(parse_selection(all, 3).unwrap(), [0, 1, 2]);
+        assert!(parse_selection(all, 0).is_err());
+    }
+    for (spec, message) in [
+        ("", "empty item"),
+        (" ", "empty item"),
+        (",", "empty item"),
+        ("1,,2", "empty item"),
+        ("1,", "empty item"),
+        ("q", "bad value"),
+        ("e", "bad value"),
+        ("yes", "bad value"),
+        ("0", "out of range"),
+        ("1-99999999999", "out of range"),
+        ("99", "out of range"),
+        ("0-2", "out of range"),
+        ("3-2", "reversed range"),
+        ("1-", "bad range"),
+        ("-1", "bad range"),
+        ("1-2-3", "bad range"),
+    ] {
+        let err = parse_selection(spec, 6).unwrap_err();
+        assert!(err.contains(message), "{spec:?}: {err}");
+    }
+}
+
+#[test]
+fn help_and_version_without_settings() {
+    // A subprocess keeps process-global env changes away from other tests.
+    let fixture = tempfile::tempdir().unwrap();
+    let xdg = fixture.path().join("config%dir  with spaces");
+    let own_test = std::env::current_exe().unwrap();
+    for root in [Path::new("relative"), xdg.as_path()] {
+        let output = Command::new(&own_test)
+            .args(["--exact", "help_and_version_child"])
+            .env_clear()
+            .env("HOME", "")
+            .env("XDG_CONFIG_HOME", root)
+            .env("FIND_TORRENT_ARGS_CHILD", "1")
+            .env("CLICOLOR_FORCE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[test]
+fn help_and_version_child() {
+    if std::env::var_os("FIND_TORRENT_ARGS_CHILD").is_none() {
+        return;
+    }
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").unwrap();
+    let xdg = Path::new(&xdg);
+    let expected = if xdg.is_absolute() {
+        xdg.join("find-torrent/config.toml")
+    } else {
+        "~/.config/find-torrent/config.toml".into()
+    };
+    for flag in ["-h", "--help"] {
+        let error = parse([flag]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        assert_eq!(error.exit_code(), 0);
+        assert!(!error.use_stderr());
+        let help = error.to_string();
+        assert!(help.contains(expected.to_str().unwrap()), "{help}");
+        assert!(help.contains("--remote") && help.contains("Exit codes:"));
+        assert!(!help.contains('\x1b'));
+    }
+    let version = parse(["--version"]).unwrap_err();
+    assert_eq!(version.kind(), ErrorKind::DisplayVersion);
+    assert_eq!(version.exit_code(), 0);
+    assert!(!version.use_stderr());
+    assert_eq!(version.to_string(), "find-torrent 2.22.2\n");
+    assert_eq!(parse(["film"]).unwrap().query, "film");
+}

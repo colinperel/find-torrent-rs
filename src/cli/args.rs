@@ -1,0 +1,301 @@
+//! Command-line syntax and displayed-row selection.
+
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsString;
+
+use clap::{
+    Arg, ArgAction, ArgGroup, Args, ColorChoice, Command, FromArgMatches,
+    builder::{PossibleValuesParser, TypedValueParser},
+    error::ErrorKind,
+};
+
+use crate::config::default_config_path;
+use crate::formatting::printable;
+use crate::models::{
+    ConfigDefaults, DEFAULT_SEARCH_LIMIT, ProtocolFilter, SortOrder, category_ids, nonnegative_int,
+    parse_resolution, positive_int, size_to_bytes, split_nonempty_csv,
+};
+use crate::results::LaunchFilters;
+use crate::titles::KindFilter;
+
+// Treat a comma-separated category list as one clap value.
+type CategoryIds = Vec<u64>;
+
+#[derive(Args, Debug, Clone)]
+pub struct Arguments {
+    #[arg(skip)]
+    pub query: String,
+
+    /// List recent releases instead of searching; takes no query and requires --categories.
+    #[arg(short, long)]
+    pub browse: bool,
+
+    /// Maximum results to request from each indexer, independent of the displayed row cap.
+    #[arg(long, default_value_t = DEFAULT_SEARCH_LIMIT, value_parser = positive_int, allow_negative_numbers = true)]
+    pub limit: usize,
+
+    /// Maximum filtered results to display (default: 20, or terminal height in --tui).
+    #[arg(short = 'n', long, value_parser = positive_int, allow_negative_numbers = true)]
+    pub show: Option<usize>,
+
+    /// Exclude torrents below this seeder count (default: 5); unknown counts are exempt.
+    #[arg(short = 's', long, value_parser = nonnegative_int, allow_negative_numbers = true)]
+    pub min_seeders: Option<u64>,
+
+    /// Exclude releases larger than this size or of unknown size. Bare numbers mean GiB;
+    /// B/K/M/G/T and KiB/MiB/GiB/TiB suffixes use binary units (e.g. 700M or 4.5GiB).
+    #[arg(short = 'S', long = "max-size", value_name = "SIZE", value_parser = size_to_bytes, allow_negative_numbers = true)]
+    pub max_size_bytes: Option<u64>,
+
+    /// Restrict the search to Prowlarr indexer names containing this text.
+    #[arg(short, long)]
+    pub indexer: Option<String>,
+
+    /// Restrict results to torrent (default), usenet, or any protocol.
+    #[arg(short = 'p', long = "protocol", value_name = "PROTOCOL")]
+    pub protocol_filter: Option<ProtocolFilter>,
+
+    /// Sort by quality, seeders, newest, oldest, largest, smallest, title, indexer,
+    /// or prowlarr. Defaults to quality for a torrent search, seeders for a torrent
+    /// or any-protocol browse, and newest otherwise.
+    #[arg(long = "sort", value_name = "ORDER")]
+    pub sort_order: Option<SortOrder>,
+
+    /// Comma-separated Torznab category names or IDs, e.g. movies,tv or 2000,5000.
+    #[arg(short, long, value_name = "LIST", value_parser = category_ids)]
+    pub categories: Option<CategoryIds>,
+
+    /// Grab displayed results, e.g. 1, 1-3,7, or all.
+    #[arg(id = "grab", short = 'g', long = "grab", value_name = "SPEC")]
+    pub grab_spec: Option<String>,
+
+    /// Grab the first grabbable displayed result; use --max-size to cap unattended grabs.
+    #[arg(short = 't', long)]
+    pub grab_top: bool,
+
+    /// Display results without an interactive selection prompt.
+    #[arg(long)]
+    pub list_only: bool,
+
+    /// Keep only these resolutions: 2160p,1080p,720p,SD (comma-separated).
+    #[arg(long, value_name = "LIST", value_parser = parse_resolution)]
+    pub resolution: Option<BTreeSet<String>>,
+
+    /// Show all releases, season packs, or episodes (default: all).
+    #[arg(long, value_parser = kind_parser())]
+    pub kind: Option<KindFilter>,
+
+    /// Hide releases tagged with only non-English audio (unknown audio stays).
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub english_only: Option<bool>,
+
+    /// Show and allow grabbing likely fakes, which are hidden by default.
+    /// JSON always includes them with a suspect reason.
+    #[arg(long, action = ArgAction::SetTrue)]
+    pub include_suspect: Option<bool>,
+
+    /// Skip confirmation for an explicit --grab or --grab-top action.
+    #[arg(short = 'y', long = "yes")]
+    pub assume_yes: bool,
+
+    /// Emit credential-safe JSON instead of a table.
+    #[arg(short = 'j', long = "json")]
+    pub json_output: bool,
+
+    /// Disable terminal colors while retaining the formatted layout.
+    #[arg(long)]
+    pub no_color: bool,
+
+    #[arg(short, long)]
+    pub remote: bool,
+
+    /// Open the keyboard UI. Search terms are optional; needs an interactive terminal.
+    #[arg(long)]
+    pub tui: bool,
+}
+
+impl Arguments {
+    pub fn wants_grab(&self) -> bool {
+        self.grab_spec.is_some() || self.grab_top
+    }
+
+    pub fn resolve_filters(&self, config: &ConfigDefaults) -> LaunchFilters {
+        LaunchFilters::resolve(
+            &ConfigDefaults {
+                min_seeders: self.min_seeders,
+                max_size_bytes: self.max_size_bytes,
+                resolution: self.resolution.clone(),
+                protocol_filter: self.protocol_filter,
+                sort_order: self.sort_order,
+                english_only: self.english_only,
+                hide_suspect: self.include_suspect.map(|include| !include),
+                categories: self.categories.clone(),
+                ..ConfigDefaults::default()
+            },
+            config,
+            self.browse,
+            self.tui,
+            self.kind,
+        )
+    }
+}
+
+fn kind_parser() -> impl TypedValueParser<Value = KindFilter> {
+    const CHOICES: [(&str, KindFilter); 3] = [
+        ("all", KindFilter::All),
+        ("packs", KindFilter::Packs),
+        ("episodes", KindFilter::Episodes),
+    ];
+    PossibleValuesParser::new(CHOICES.map(|(name, _)| name)).try_map(|value| {
+        CHOICES
+            .into_iter()
+            .find_map(|(name, kind)| (name == value).then_some(kind))
+            .ok_or("unknown release kind")
+    })
+}
+
+const HELP_EPILOG: &str = "Examples:
+  find-torrent ubuntu 24.04 server
+  find-torrent debian 12 netinst -s 20 -S 10
+  find-torrent big buck bunny --indexer archive --grab 1
+  find-torrent fedora workstation --grab-top --yes
+  find-torrent arch linux --categories apps --json | jq
+  find-torrent --browse -c movies
+  find-torrent --browse -c tv -s 50 --list-only
+
+Exit codes:
+  0  success (results shown, or every requested grab succeeded)
+  1  no results, cancelled confirmation, or a grab failed
+  2  usage or configuration error";
+
+fn command() -> Command {
+    let config_path = default_config_path().map_or_else(
+        |_| "~/.config/find-torrent/config.toml".to_owned(),
+        |path| {
+            path.to_string_lossy()
+                .chars()
+                .map(|c| if printable(c) { c } else { ' ' })
+                .collect()
+        },
+    );
+    Arguments::augment_args(
+        Command::new(env!("CARGO_PKG_NAME"))
+            .bin_name(env!("CARGO_PKG_NAME"))
+            .version(env!("CARGO_PKG_VERSION"))
+            .disable_version_flag(true)
+            .color(ColorChoice::Never)
+            .args_override_self(true)
+            .about(
+                "Search Prowlarr, display ranked releases, and optionally send selected results \
+                 to its configured Download Client.",
+            )
+            .arg(
+                Arg::new("version")
+                    .long("version")
+                    .action(ArgAction::Version)
+                    .help("Print version"),
+            )
+            .arg(
+                Arg::new("query")
+                    .value_name("QUERY")
+                    .num_args(0..)
+                    .help("Search terms; quotes are optional, e.g. ubuntu 24.04"),
+            )
+            .after_help(HELP_EPILOG),
+    )
+    .group(ArgGroup::new("selection-action").args(["grab", "grab_top", "list_only"]))
+    .mut_arg("remote", |arg| {
+        arg.help(format!(
+            "Target the remote_url from {config_path} instead of loopback (HTTPS required); \
+             put api_key in that same file when no Prowlarr config.xml is available"
+        ))
+    })
+}
+
+/// Parse full argv, including the program name. Help and version are returned
+/// as clap errors with exit code 0 and stdout as their destination.
+pub fn parse_args<I, T>(args: I) -> Result<Arguments, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let mut command = command();
+    let mut matches = command.try_get_matches_from_mut(args)?;
+    let mut args = Arguments::from_arg_matches_mut(&mut matches)?;
+    args.query = matches
+        .remove_many::<String>("query")
+        .into_iter()
+        .flatten()
+        .map(|word| word.trim().to_owned())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    args.indexer = args.indexer.map(|indexer| indexer.trim().to_owned());
+    // clap's SetTrue fills in false even when the option is absent. Only a
+    // supplied flag overrides config or a mode-specific default.
+    args.english_only = args.english_only.filter(|&set| set);
+    args.include_suspect = args.include_suspect.filter(|&set| set);
+
+    let wants_grab = args.wants_grab();
+    let usage_error = if args.browse && !args.query.is_empty() {
+        "--browse lists recent releases and takes no query terms; drop the terms, or drop --browse to search for them"
+    } else if args.browse && args.categories.is_none() {
+        "--browse requires --categories, for example -c movies"
+    } else if !args.browse && !args.tui && args.query.is_empty() {
+        "query must not be empty"
+    } else if args.indexer.as_deref() == Some("") {
+        "--indexer must not be empty"
+    } else if args.tui && (wants_grab || args.list_only || args.assume_yes || args.json_output) {
+        "--tui selects and confirms interactively, so it cannot be combined with --grab, --grab-top, --list-only, --yes or --json"
+    } else if args.json_output && wants_grab {
+        "--json cannot be combined with --grab or --grab-top"
+    } else if args.assume_yes && !wants_grab {
+        "--yes requires --grab or --grab-top"
+    } else {
+        return Ok(args);
+    };
+    Err(command.error(ErrorKind::ArgumentConflict, usage_error))
+}
+
+/// Parse one-based displayed-row numbers into distinct indices in input order.
+/// `count` is the actual number of displayed rows, not the requested cap.
+pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
+    if count == 0 {
+        return Err("no displayed results to select".into());
+    }
+    if matches!(spec.trim().to_ascii_lowercase().as_str(), "all" | "a" | "*") {
+        return Ok((0..count).collect());
+    }
+
+    let check = |number: i128| {
+        usize::try_from(number)
+            .ok()
+            .filter(|&n| (1..=count).contains(&n))
+            .map(|n| n - 1)
+            .ok_or_else(|| format!("result {number} is out of range (1-{count})"))
+    };
+    let mut seen = HashSet::new();
+    let mut selected = Vec::new();
+    for part in split_nonempty_csv(spec, "selection")? {
+        let range = if let Some((low, high)) = part.split_once('-') {
+            let endpoint = |text: &str| {
+                text.trim()
+                    .parse::<i128>()
+                    .map_err(|_| format!("bad range: {part:?}"))
+            };
+            let (low, high) = (endpoint(low)?, endpoint(high)?);
+            if low > high {
+                return Err(format!("reversed range: {part:?}"));
+            }
+            check(low)?..=check(high)?
+        } else {
+            let number = part
+                .parse::<i128>()
+                .map_err(|_| format!("bad value: {part:?}"))?;
+            let index = check(number)?;
+            index..=index
+        };
+        selected.extend(range.filter(|&index| seen.insert(index)));
+    }
+    Ok(selected)
+}
