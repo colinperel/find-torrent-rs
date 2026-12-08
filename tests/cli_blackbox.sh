@@ -51,8 +51,18 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 WORK="$(mktemp -d /tmp/find-torrent.XXXXXXXX)" || exit 1
 
-SCRIPT="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' \
-  "${2:-${REPO_ROOT}/target/debug/find-torrent}")" || exit 1
+# Native dependencies can embed the target-dir spelling in the binary.
+# Keep that spelling for Cargo's layout, but follow executable symlinks and
+# fall back to the resolved path if a directory alias hides the layout.
+SCRIPT="$(python3 - "${2:-${REPO_ROOT}/target/debug/find-torrent}" <<'PY'
+import sys
+from pathlib import Path
+
+supplied = Path(sys.argv[1]).absolute()
+resolved = supplied.resolve()
+print(resolved if supplied.is_symlink() or supplied.parts[-2:] != resolved.parts[-2:] else supplied)
+PY
+)" || exit 1
 if [[ ! -f ${SCRIPT} || ! -x ${SCRIPT} ]]; then
   printf 'Not an executable find-torrent binary: %s\n' "${SCRIPT}" >&2
   exit 1

@@ -35,7 +35,10 @@ Run `find-torrent --help` for all switches.
 `just cli-release` runs the same suite on the release binary. Both use
 loopback fixtures and temporary configuration, not your Prowlarr settings.
 These gates need Bash, Python 3, curl, and a populated Cargo cache; the
-harness checks the binary against this checkout with Cargo offline.
+harness checks the binary against this checkout with Cargo offline. For a
+separate `--target-dir`, set `FIND_TORRENT_BIN` to the built executable using
+the same absolute target-directory spelling passed to Cargo (for example,
+`/tmp` rather than `/private/tmp` on macOS).
 
 To compare release JSON and actual requests against a read-only checkout of
 the Python oracle with its development environment installed:
