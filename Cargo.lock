@@ -624,6 +624,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "expat"
+version = "0.1.0-beta.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86c0444ae0155aaecb51e35d4a0edf7a2e57cbf457804a6da5b61038865c2a43"
+
+[[package]]
 name = "fancy-regex"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -678,8 +684,10 @@ dependencies = [
  "crossterm",
  "data-encoding",
  "encoding_rs",
+ "expat",
  "fancy-regex 0.16.2",
  "flate2",
+ "getrandom 0.4.4",
  "icu_casemap",
  "icu_normalizer",
  "icu_properties",
@@ -691,7 +699,6 @@ dependencies = [
  "readline-ffi",
  "regex",
  "reqwest",
- "roxmltree",
  "rustix",
  "serde",
  "serde_json",
@@ -2067,15 +2074,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "roxmltree"
-version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
-dependencies = [
- "memchr",
 ]
 
 [[package]]

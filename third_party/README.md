@@ -50,6 +50,14 @@ run the Rust loader:
   | cmp - src/config/xml_codecs.rs
 ```
 
+## Expat-Parity XML parser
+
+Credential XML is validated by `expat` 0.1.0-beta.2 from crates.io, the
+[Expat-Parity](https://github.com/chemicalpeace/expat-parity) pure Rust port
+of libexpat 2.10.0. `licenses/expat-MIT.txt` is the published crate's `LICENSE`,
+including both the port and original libexpat copyright notices. The build
+does not use the port's test-only C oracle.
+
 ## Rich terminal layout and spinner
 
 `src/terminal.rs` ports Rich 14.3.4's console width and color rules, table

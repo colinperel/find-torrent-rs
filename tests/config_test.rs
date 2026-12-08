@@ -195,6 +195,8 @@ fn xml_allows_a_bare_doctype_but_does_not_process_entities() {
         format!("<!DOCTYPE Config [<!ENTITY sample '{SECRET}'>]><Config><ApiKey>&sample;</ApiKey></Config>"),
         format!("<!DOCTYPE Config [<!ENTITY sample '{SECRET}'>]><Config><ApiKey>otherwise-valid</ApiKey></Config>"),
         "<!DOCTYPE Config SYSTEM 'file:///synthetic/disabled.xml'><Config><ApiKey>valid-looking</ApiKey></Config>".into(),
+        "<!DOCTYPE Config []><Config><ApiKey>otherwise-valid</ApiKey></Config>".into(),
+        "<!DOCTYPE Config PUBLIC 'synthetic' 'file:///synthetic/disabled.xml'><Config><ApiKey>otherwise-valid</ApiKey></Config>".into(),
         format!("<Config><ApiKey>{SECRET}</WrongTag></Config>"),
     ] {
         f.xml(&text);
@@ -204,6 +206,59 @@ fn xml_allows_a_bare_doctype_but_does_not_process_entities() {
     f.error(false, "API key from PROWLARR_CONFIG_XML is empty");
     f.xml("<Config xmlns='urn:test'><ApiKey>wrong-namespace</ApiKey></Config>");
     f.error(false, "no <ApiKey>");
+}
+
+#[test]
+fn xml_namespaces_do_not_change_the_first_unnamespaced_key() {
+    let mut f = Fixture::new();
+    f.use_xml();
+    for xml in [
+        format!(
+            "<Config xmlns:q='urn:q'><Item q:xmlns='urn:data'><ApiKey>{XML_KEY}</ApiKey></Item><ApiKey>{ENV_KEY}</ApiKey></Config>"
+        ),
+        format!(
+            "<Config xmlns='urn:cfg'><ApiKey>{ENV_KEY}</ApiKey><Item xmlns=''><ApiKey>{XML_KEY}</ApiKey></Item></Config>"
+        ),
+        format!("<Config xmlns=''><xml:Note/><ApiKey>{XML_KEY}</ApiKey></Config>"),
+        format!(
+            "<!-- <!DOCTYPE fake [ --><?fixture <!DOCTYPE fake [ ?><!DOCTYPE p:1Config><Config xmlns:p='urn:q'><p:étude p:漢='https://fixture.invalid/'/><ApiKey>{XML_KEY}</ApiKey></Config>"
+        ),
+    ] {
+        f.xml(&xml);
+        assert_eq!(f.load(false).api_key, XML_KEY);
+    }
+}
+
+#[test]
+fn invalid_xml_namespaces_fail_closed_even_after_a_valid_key() {
+    let mut f = Fixture::new();
+    f.use_xml();
+    #[cfg(unix)]
+    {
+        f.write(format!("api_key = '{TOML_KEY}'"));
+        f.mode(0o600);
+    }
+    for xml in [
+        format!("<Config><:ApiKey>{SECRET}</:ApiKey></Config>"),
+        format!("<Config><:ApiKey>{SECRET}</ApiKey></Config>"),
+        format!("<Config><ApiKey>{SECRET}</:ApiKey></Config>"),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><:Later/></Config>"),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><Later :note='v'/></Config>"),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><Later :xmlns=''/></Config>"),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><Later xmlns:p=''/></Config>"),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><Later q:xmlns='urn:data'/></Config>"),
+        format!(
+            "<Config><ApiKey>{SECRET}</ApiKey><Later xmlns:q='urn:a' xmlns:q='urn:b'/></Config>"
+        ),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><Later xmlns:q='urn:q' q:1Note='v'/></Config>"),
+        format!("<!DOCTYPE :Config><Config><ApiKey>{SECRET}</ApiKey></Config>"),
+        format!("<!DOCTYPE Config:><Config><ApiKey>{SECRET}</ApiKey></Config>"),
+        format!("<Config><ApiKey>{SECRET}</ApiKey><😀/></Config>"),
+        format!("<Config xmlns:p='urn:}}'><ApiKey>{SECRET}</ApiKey></Config>"),
+    ] {
+        f.xml(&xml);
+        f.error(false, "cannot parse PROWLARR_CONFIG_XML");
+    }
 }
 
 #[test]
@@ -447,7 +502,7 @@ fn xml_key_ignores_comments_and_processing_instructions_but_stops_at_elements() 
 }
 
 #[test]
-fn xml_validates_processing_instruction_boundaries_and_reserved_targets() {
+fn xml_validates_declarations_and_processing_instructions() {
     fn encodings(xml: &str) -> [Vec<u8>; 6] {
         [
             xml.as_bytes().to_vec(),
@@ -478,6 +533,7 @@ fn xml_validates_processing_instruction_boundaries_and_reserved_targets() {
 
     for (pi, valid_at_start) in [
         ("<?xml!?>", false),
+        ("<?xml version='2.0'?>", false),
         ("<?xmlAversion='1.0'?>", false),
         ("<?xml\u{a0}version='1.0'?>", false),
         ("<?fixture=note?>", false),

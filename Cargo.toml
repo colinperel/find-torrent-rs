@@ -12,8 +12,10 @@ clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 data-encoding = "2"
 encoding_rs = "0.8"
+expat = "=0.1.0-beta.2"
 fancy-regex = "0.16"
 flate2 = "1"
+getrandom = "0.4"
 icu_casemap = "2.4"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data", "utf8_iter"] }
 icu_properties = "2.4"
@@ -23,7 +25,6 @@ percent-encoding = "2"
 ratatui = "0.30"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
-roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }

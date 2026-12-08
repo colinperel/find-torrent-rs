@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
+use expat::{Events, Handler, Options, Parser, Stopper};
 use icu_properties::{CodePointMapData, props::GeneralCategory};
 use regex::bytes::Regex;
 use toml::de::{DeInteger, DeTable, DeValue};
@@ -741,26 +742,58 @@ fn decode_xml(bytes: &[u8]) -> Option<Cow<'_, str>> {
     (!text.starts_with('\u{feff}')).then_some(text)
 }
 
-fn valid_xml_processing_instructions(doc: &roxmltree::Document<'_>) -> bool {
-    doc.root().descendants().all(|node| {
-        let Some(pi) = node.pi() else { return true };
-        // XML Namespaces requires a PI target to be an unprefixed name.
-        if pi.target.contains(':') {
-            return false;
+struct XmlKey {
+    stopper: Stopper,
+    depth: usize,
+    text: Option<Vec<u8>>,
+    capturing: bool,
+    rejected_doctype: bool,
+}
+
+impl Handler for XmlKey {
+    const EVENTS: Events = Events::NONE
+        .start_element(true)
+        .end_element(true)
+        .character_data(true)
+        .start_doctype_decl(true);
+
+    fn start_element(&mut self, name: &[u8], _: &[(&[u8], &[u8])], _: usize) {
+        // A new element ends .text of the already selected ApiKey. Only the
+        // first unnamespaced descendant (never the root) can start a capture.
+        self.capturing = self.depth != 0 && self.text.is_none() && name == b"ApiKey";
+        if self.capturing {
+            self.text = Some(Vec::new());
         }
-        let range = node.range();
-        let tail = doc
-            .input_text()
-            .as_bytes()
-            .get(range.clone())
-            .and_then(|raw| raw.get(2 + pi.target.len()..));
-        // roxmltree does not require whitespace between the target and data.
-        let valid_boundary = matches!(tail, Some([b' ' | b'\t' | b'\r' | b'\n', ..] | b"?>"));
-        // roxmltree exposes declarations starting with TAB, CR, or LF as PIs.
-        // decode_xml has already validated a declaration at byte zero.
-        valid_boundary
-            && (!pi.target.eq_ignore_ascii_case("xml") || (range.start == 0 && pi.target == "xml"))
-    })
+        self.depth += 1;
+    }
+
+    fn end_element(&mut self, _: &[u8]) {
+        self.capturing = false;
+        self.depth -= 1;
+    }
+
+    fn character_data(&mut self, data: &[u8]) {
+        if self.capturing
+            && let Some(text) = &mut self.text
+        {
+            text.extend_from_slice(data);
+        }
+    }
+
+    fn start_doctype_decl(
+        &mut self,
+        _: &[u8],
+        system: Option<&[u8]>,
+        public: Option<&[u8]>,
+        subset: bool,
+    ) {
+        if subset || system.is_some() || public.is_some() {
+            // This event precedes subset processing. Keep the rejection
+            // even if the parser refuses the non-resumable stop.
+            self.rejected_doctype = true;
+            let _ = self.stopper.stop(false);
+        }
+    }
 }
 
 fn xml_key(file: &File, source: &str) -> Result<String> {
@@ -775,49 +808,31 @@ fn xml_key(file: &File, source: &str) -> Result<String> {
             "cannot parse {source}: invalid or unsupported XML encoding"
         ))
     })?;
-    let doc = match roxmltree::Document::parse(&xml) {
-        Ok(doc) => doc,
-        Err(roxmltree::Error::DtdDetected) => {
-            // Permit only a bare <!DOCTYPE name>. roxmltree still validates the name
-            // and syntax; do not let it process internal subsets or external IDs.
-            if !xml.match_indices("<!DOCTYPE").all(|(start, marker)| {
-                xml[start + marker.len()..]
-                    .split_once('>')
-                    .is_some_and(|(declaration, _)| {
-                        !declaration.contains(['<', '[', '\'', '"'])
-                            && declaration.split_ascii_whitespace().count() == 1
-                    })
-            }) {
-                return Err(parse_error());
-            }
-            roxmltree::Document::parse_with_options(
-                &xml,
-                roxmltree::ParsingOptions {
-                    allow_dtd: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|_| parse_error())?
-        }
-        Err(_) => return Err(parse_error()),
+    // Expat's name tables use a keyed hash; untrusted XML must not know its salt.
+    let mut salt = [0; 16];
+    getrandom::fill(&mut salt).map_err(|_| error("cannot obtain randomness for the XML parser"))?;
+    // The input has already been decoded; don't reinterpret a legacy encoding
+    // declaration. Use the same namespace separator as ElementTree.
+    let options = Options::new().encoding(b"UTF-8").namespace_separator(b'}');
+    let mut parser = Parser::try_with_options(salt, options).ok_or_else(parse_error)?;
+    let mut key = XmlKey {
+        stopper: parser.stopper(),
+        depth: 0,
+        text: None,
+        capturing: false,
+        rejected_doctype: false,
     };
-    if !valid_xml_processing_instructions(&doc) {
+    parser
+        .parse_with(&mut key, xml.as_bytes(), true)
+        .map_err(|_| parse_error())?;
+    if key.rejected_doctype {
         return Err(parse_error());
     }
-    let element = doc
-        .root_element()
-        .descendants()
-        .skip(1)
-        .find(|node| node.has_tag_name("ApiKey") && node.tag_name().namespace().is_none())
+    let text = key
+        .text
         .ok_or_else(|| error(format!("no <ApiKey> element in {source}")))?;
-    // ElementTree ignores comments and PIs; its .text ends at the first child element.
-    let text: String = element
-        .children()
-        .take_while(|child| !child.is_element())
-        .filter(|child| child.is_text())
-        .filter_map(|child| child.text())
-        .collect();
-    validate_key(&text, source)
+    let text = std::str::from_utf8(&text).map_err(|_| parse_error())?;
+    validate_key(text, source)
 }
 
 fn prowlarr_url(

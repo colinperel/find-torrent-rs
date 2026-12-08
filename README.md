@@ -2,7 +2,7 @@
 
 A standalone Rust terminal client for searching Prowlarr and selecting releases to grab. This private crate is not published to a registry.
 
-With stable Rust and just installed, use `just test`, `just lint`, and `just build` to run the tests, check formatting and Clippy, and build the release binary respectively.
+With stable Rust (1.99 or newer) and just installed, use `just test`, `just lint`, and `just build` to run the tests, check formatting and Clippy, and build the release binary respectively.
 
 Prompts are edited by the system's GNU Readline 8.1 or a later 8.x, linked dynamically into the `find-torrent` binary and run in a child process per prompt: install `libreadline-dev` on Debian or Ubuntu, or Homebrew's `readline` on macOS (macOS's own `libreadline` is libedit and is rejected). `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
 
@@ -52,8 +52,12 @@ Supply the key through `PROWLARR_API_KEY`, an explicitly named
 `$XDG_CONFIG_HOME/find-torrent/config.toml` (normally
 `~/.config/find-torrent/config.toml`). Use `chmod 600` for a TOML file
 containing a key. A broken explicit XML path is an error, not a fallback.
-Rust accepts XML 1.0 Fifth Edition names, including some element, attribute,
-and processing-instruction names that the Python reference's Expat rejects.
+The credential loader pins `expat` 0.1.0-beta.2, a pure Rust port, for
+namespace-aware validation and to refuse external identifiers and internal
+subsets before processing them. A bare `DOCTYPE` is allowed. The parser
+requires a `1.` followed by digits in an explicit version declaration.
+Like the Python reference, it uses Expat's XML 1.0 Fourth Edition name
+rules and namespace separator.
 Host applications can pass `find_torrent::config::HostDefaults` to
 `load_settings` to provide an optional Prowlarr XML path and a media root
 containing `Movies` and `TV Shows`. No Python adapter is needed.
