@@ -1,4 +1,7 @@
-//! Show schedules and air-date checks, independent of the schedule provider.
+//! Show schedules, their keyless TVmaze lookup and local air-date checks.
+
+mod fetch;
+pub use fetch::{AirdatesError, fetch_schedule};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};

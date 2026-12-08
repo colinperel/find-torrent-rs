@@ -238,7 +238,7 @@ pub struct ParsedRows<T> {
     pub skipped: usize,
 }
 
-fn wire_text(v: &Value) -> Option<&str> {
+pub(crate) fn wire_text(v: &Value) -> Option<&str> {
     v.as_str()
         .map(|s| s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)))
         .filter(|s| !s.is_empty())
