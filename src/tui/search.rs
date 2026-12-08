@@ -53,8 +53,12 @@ pub enum SearchMessage {
         schedule: Option<ShowSchedule>,
         failed: bool,
     },
-    /// A worker panicked; `handle` resumes the panic on the UI thread.
-    WorkerPanicked(Box<dyn Any + Send>),
+    /// A worker of `generation` panicked; `handle` resumes the panic on the
+    /// UI thread unless that search was cancelled, replaced or shut down.
+    WorkerPanicked {
+        generation: u64,
+        panic: Box<dyn Any + Send>,
+    },
 }
 
 impl fmt::Debug for SearchMessage {
@@ -89,7 +93,10 @@ impl fmt::Debug for SearchMessage {
                 .field("generation", generation)
                 .field("failed", failed)
                 .finish_non_exhaustive(),
-            Self::WorkerPanicked(_) => f.write_str("WorkerPanicked"),
+            Self::WorkerPanicked { generation, .. } => f
+                .debug_struct("WorkerPanicked")
+                .field("generation", generation)
+                .finish_non_exhaustive(),
         }
     }
 }
@@ -127,7 +134,7 @@ pub fn spawn_on(handle: tokio::runtime::Handle) -> Spawn {
 /// failed earlier reply. `shown` is the outcome the rows were derived from.
 pub fn paint_now(state: &Searching, shown: Option<&SearchOutcome>) -> bool {
     state.answered() <= 1
-        || (shown.is_none_or(|outcome| outcome.releases.is_empty())
+        || (shown.is_none_or(SearchOutcome::is_empty)
             && state.merged.as_ref().is_some_and(|m| m.has_releases()))
 }
 
@@ -144,6 +151,9 @@ pub struct SearchController {
     shutdown: CancellationToken,
     /// The newest search whose TVmaze lookup has started: one per search.
     airdates_generation: u64,
+    /// Running TVmaze lookups, stopped once their generation can no longer
+    /// take the answer.
+    airdates: Vec<(u64, CancellationToken)>,
     clock: Box<dyn Fn() -> Instant + Send>,
     state: SessionState,
 }
@@ -169,6 +179,7 @@ impl SearchController {
             cancelled: CancellationToken::new(),
             shutdown: CancellationToken::new(),
             airdates_generation: 0,
+            airdates: Vec::new(),
             clock: Box::new(Instant::now),
             state: SessionState::Idle(Idle { request: initial }),
         }
@@ -260,46 +271,49 @@ impl SearchController {
             skipped_indexers: 0,
             other_episodes: 0,
         });
-        self.launch(search_worker(
-            self.prowlarr.clone(),
-            request.clone(),
-            self.limit.clone(),
+        self.prune_airdates();
+        self.launch(
             generation,
-            self.cancelled.clone(),
-            self.post.clone(),
-        ));
-        self.start_airdates(&request.query, &[], generation);
+            search_worker(
+                self.prowlarr.clone(),
+                request.clone(),
+                self.limit.clone(),
+                generation,
+                self.cancelled.clone(),
+                self.post.clone(),
+            ),
+        );
+        if self.wants_airdates(generation)
+            && let Some(show) = lookup_show(&request.query, &[])
+        {
+            self.start_airdates(show, generation);
+        }
         match &self.state {
             SessionState::Searching(searching) => searching,
             _ => unreachable!("start just installed a search"),
         }
     }
 
-    /// Look the query's show up on TVmaze beside the search: at the start
-    /// when the query names one, else once a release shows a bare query is a
-    /// series. At most once per search.
-    fn start_airdates(
-        &mut self,
-        query: &str,
-        releases: &[crate::models::Release],
-        generation: u64,
-    ) {
-        let Some(url) = &self.airdates_url else {
-            return;
-        };
-        if self.airdates_generation == generation {
-            return;
-        }
-        let Some(show) = lookup_show(query, releases) else {
+    /// Whether this search may still look its show up on TVmaze beside the
+    /// search: at most once, as soon as the query names the show or a
+    /// release shows a bare query is a series ([`lookup_show`]).
+    fn wants_airdates(&self, generation: u64) -> bool {
+        self.airdates_url.is_some() && self.airdates_generation != generation
+    }
+
+    fn start_airdates(&mut self, show: String, generation: u64) {
+        let Some(url) = self.airdates_url.clone() else {
             return;
         };
         self.airdates_generation = generation;
-        let (url, post, shutdown) = (url.clone(), self.post.clone(), self.shutdown.clone());
-        self.launch(async move {
+        let stop = self.shutdown.child_token();
+        self.airdates.push((generation, stop.clone()));
+        let post = self.post.clone();
+        self.launch(generation, async move {
             let lookup = fetch_schedule(&url, &show, false);
             let result = tokio::select! {
                 biased;
-                () = shutdown.cancelled() => return,
+                () = stop.cancelled() => return,
                 result = lookup => result,
             };
             let (schedule, failed) = match result {
@@ -314,15 +328,30 @@ impl SearchController {
         });
     }
 
+    /// Stop the lookups whose answer no state would take any more.
+    fn prune_airdates(&mut self) {
+        let state = &self.state;
+        self.airdates.retain(|(generation, stop)| {
+            let joins = takes_airdates(state, *generation);
+            if !joins {
+                stop.cancel();
+            }
+            joins
+        });
+    }
+
     /// Run `work` as its own task so a panic reaches the UI thread instead
     /// of leaving the session searching forever.
-    fn launch(&self, work: impl Future<Output = ()> + Send + 'static) {
+    fn launch(&self, generation: u64, work: impl Future<Output = ()> + Send + 'static) {
         let post = self.post.clone();
         (self.spawn)(Box::pin(async move {
             if let Err(error) = tokio::spawn(work).await
                 && error.is_panic()
             {
-                post(SearchMessage::WorkerPanicked(error.into_panic()));
+                post(SearchMessage::WorkerPanicked {
+                    generation,
+                    panic: error.into_panic(),
+                });
             }
         }));
     }
@@ -343,6 +372,7 @@ impl SearchController {
         self.cancelled.cancel();
         self.generation += 1;
         self.state = restored;
+        self.prune_airdates();
         Some(&self.state)
     }
 
@@ -354,6 +384,7 @@ impl SearchController {
             outcome,
             generation: self.generation,
         });
+        self.prune_airdates();
         match &self.state {
             SessionState::Loaded(loaded) => loaded,
             _ => unreachable!("show_cached just installed a result"),
@@ -363,7 +394,9 @@ impl SearchController {
     /// Esc on a failed search with earlier results: back to those.
     pub fn dismiss_failure(&mut self) -> Option<&Loaded> {
         let previous = self.failed()?.previous.clone()?;
+        self.generation += 1;
         self.state = SessionState::Loaded(previous);
+        self.prune_airdates();
         match &self.state {
             SessionState::Loaded(loaded) => Some(loaded),
             _ => None,
@@ -375,10 +408,19 @@ impl SearchController {
         self.shutdown.cancel();
         self.cancelled.cancel();
         self.generation += 1;
+        self.airdates.clear();
     }
 
     fn is_shut_down(&self) -> bool {
         self.shutdown.is_cancelled()
+    }
+
+    /// Whether `generation`'s workers still matter: its search is the
+    /// newest, or its rows are shown or restorable. Their faults surface;
+    /// a cancelled, replaced or shut-down search's do not.
+    fn is_live(&self, generation: u64) -> bool {
+        !self.is_shut_down()
+            && (generation == self.generation || takes_airdates(&self.state, generation))
     }
 
     // ── messages (UI thread) ─────────────────────────────────────────
@@ -424,8 +466,8 @@ impl SearchController {
                 schedule,
                 failed,
             } => self.airdates_landed(generation, schedule, failed),
-            SearchMessage::WorkerPanicked(panic) => {
-                if !self.is_shut_down() {
+            SearchMessage::WorkerPanicked { generation, panic } => {
+                if self.is_live(generation) {
                     std::panic::resume_unwind(panic);
                 }
                 None
@@ -434,6 +476,7 @@ impl SearchController {
     }
 
     fn answered(&mut self, generation: u64, mut answer: IndexerAnswer) -> Option<SearchUpdate> {
+        let wants_airdates = self.wants_airdates(generation);
         let searching = self.current(generation)?;
         let merged = searching.merged.as_mut()?;
         if let Some(target) = &searching.request.episode_target {
@@ -443,10 +486,14 @@ impl SearchController {
                 .retain(|release| target.matches(&release.title));
             searching.other_episodes += received - answer.releases.len();
         }
-        let query = searching.request.query.clone();
-        let releases = answer.releases.clone();
+        // Decided on the borrowed reply before it moves into the merge.
+        let show = wants_airdates
+            .then(|| lookup_show(&searching.request.query, &answer.releases))
+            .flatten();
         merged.add(answer);
-        self.start_airdates(&query, &releases, generation);
+        if let Some(show) = show {
+            self.start_airdates(show, generation);
+        }
         Some(SearchUpdate::Progressed)
     }
 
@@ -463,11 +510,8 @@ impl SearchController {
         }
         let finished = searching.clone();
         let outcome = finished.outcome().unwrap_or_else(|| {
-            let mut outcome = SearchOutcome::new(
-                finished.request.clone(),
-                Vec::new(),
-                finished.matched_indexers.clone(),
-            );
+            let mut outcome = SearchOutcome::new(finished.request.clone(), Vec::new(), None);
+            outcome.matched_indexers = finished.matched_indexers.clone();
             outcome.schedule = finished.schedule.clone();
             outcome.airdates_failed = finished.airdates_failed;
             outcome
@@ -485,6 +529,7 @@ impl SearchController {
             error,
             previous: finished.previous.clone(),
         });
+        self.prune_airdates();
         SearchUpdate::Failed { finished }
     }
 
@@ -522,6 +567,26 @@ impl SearchController {
             }
             _ => None,
         }
+    }
+}
+
+/// Whether a TVmaze answer for `generation` would join `state`: its own
+/// search, running or landed, or the result Esc restores.
+fn takes_airdates(state: &SessionState, generation: u64) -> bool {
+    match state {
+        SessionState::Searching(state) => {
+            state.generation == generation
+                || state
+                    .previous
+                    .as_ref()
+                    .is_some_and(|p| p.generation == generation)
+        }
+        SessionState::Loaded(state) => state.generation == generation,
+        SessionState::Failed(state) => state
+            .previous
+            .as_ref()
+            .is_some_and(|p| p.generation == generation),
+        SessionState::Idle(_) => false,
     }
 }
 
@@ -671,7 +736,7 @@ mod tests {
     }
 
     fn titles(outcome: &SearchOutcome) -> Vec<&str> {
-        outcome.releases.iter().map(|r| r.title.as_str()).collect()
+        outcome.releases().map(|r| r.title.as_str()).collect()
     }
 
     /// Search to `Loaded` with one answer.
@@ -759,11 +824,8 @@ mod tests {
             unreachable!("landed")
         };
         assert_eq!(titles(&loaded.outcome), ["A1", "A2", "C1"]);
-        // Identities survive the merge, so a cursor anchored mid-stream holds.
-        assert!(Arc::ptr_eq(
-            &loaded.outcome.release_ids,
-            &partial.release_ids
-        ));
+        // Landing shares the streamed listings: same identities, no copies.
+        assert!(loaded.outcome.same_listings(&partial));
     }
 
     #[test]
@@ -807,7 +869,10 @@ mod tests {
                 schedule: Some(schedule()),
                 failed: false,
             },
-            SearchMessage::WorkerPanicked(Box::new("late")),
+            SearchMessage::WorkerPanicked {
+                generation: pending,
+                panic: Box::new("late"),
+            },
         ] {
             assert!(controller.handle(message).is_none());
         }
@@ -965,14 +1030,100 @@ mod tests {
         assert!(loaded.generation > generation && loaded.outcome.schedule.is_some());
     }
 
+    fn panics(controller: &mut SearchController, generation: u64) -> bool {
+        let message = SearchMessage::WorkerPanicked {
+            generation,
+            panic: Box::new("worker bug"),
+        };
+        let caught =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| controller.handle(message)));
+        match caught {
+            Ok(update) => {
+                assert!(update.is_none());
+                false
+            }
+            Err(payload) => {
+                assert_eq!(payload.downcast_ref::<&str>(), Some(&"worker bug"));
+                true
+            }
+        }
+    }
+
     #[test]
-    fn a_worker_panic_surfaces_on_the_ui_thread() {
+    fn only_a_live_search_s_worker_panic_unwinds_the_ui_thread() {
         let mut controller = offline(false);
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            controller.handle(SearchMessage::WorkerPanicked(Box::new("worker bug")))
-        }));
-        let payload = caught.err().unwrap_or_else(|| unreachable!());
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"worker bug"));
+        let cancelled = controller
+            .start(SearchRequest::new("cancelled", false, None, None))
+            .generation;
+        assert!(panics(&mut controller, cancelled));
+        controller.cancel();
+        assert!(!panics(&mut controller, cancelled));
+
+        let shown = land(&mut controller, "shown", "Shown.2024");
+        assert!(panics(&mut controller, shown));
+        let replaced = controller
+            .start(SearchRequest::new("replaced", false, None, None))
+            .generation;
+        let current = controller
+            .start(SearchRequest::new("current", false, None, None))
+            .generation;
+        assert!(!panics(&mut controller, replaced));
+        assert!(panics(&mut controller, current));
+        // The restorable rows' TVmaze lookup still matters.
+        assert!(panics(&mut controller, shown));
+        controller.handle(SearchMessage::LookupFailed {
+            generation: current,
+            message: "boom".into(),
+        });
+        assert!(panics(&mut controller, current) && panics(&mut controller, shown));
+        controller.dismiss_failure();
+        assert!(!panics(&mut controller, current) && panics(&mut controller, shown));
+
+        controller.shutdown();
+        assert!(!panics(&mut controller, shown));
+    }
+
+    #[test]
+    fn tvmaze_lookups_stop_once_no_state_would_take_their_answer() {
+        let mut controller = offline(true);
+        let lookups = |controller: &SearchController| -> Vec<(u64, bool)> {
+            let lookups = controller.airdates.iter();
+            lookups.map(|(g, stop)| (*g, stop.is_cancelled())).collect()
+        };
+        let shown = land(
+            &mut controller,
+            "Fixture Show S01E01",
+            "Fixture.Show.S01E01",
+        );
+        let replaced = controller
+            .start(SearchRequest::new("Fixture Show S01E02", false, None, None))
+            .generation;
+        let stopped = controller.airdates[1].1.clone();
+        assert_eq!(lookups(&controller), [(shown, false), (replaced, false)]);
+        let current = controller
+            .start(SearchRequest::new("Fixture Show S01E03", false, None, None))
+            .generation;
+        assert!(stopped.is_cancelled());
+        assert_eq!(lookups(&controller), [(shown, false), (current, false)]);
+        controller.cancel();
+        assert_eq!(lookups(&controller), [(shown, false)]);
+
+        // A bare query looks its show up once a release shows it is a
+        // series, judged on the reply before it is merged.
+        let bare = controller
+            .start(SearchRequest::new("Fixture Show", false, None, None))
+            .generation;
+        controller.handle(targets_for(bare, &[1, 2], 0));
+        assert_eq!(lookups(&controller), [(shown, false)]);
+        controller.handle(SearchMessage::Answered {
+            generation: bare,
+            answer: answer(1, &["Fixture.Show.S02E01.1080p"]),
+        });
+        assert_eq!(lookups(&controller), [(shown, false), (bare, false)]);
+        assert_eq!(controller.outcome().map(|o| o.len()), Some(1));
+
+        controller.shutdown();
+        assert!(controller.airdates.is_empty());
     }
 
     // ── loopback ─────────────────────────────────────────────────────
@@ -1245,6 +1396,38 @@ mod tests {
                 assert!(live.controller.handle(message).is_none(), "{transition}");
             }
             assert!(live.controller.outcome().is_none(), "{transition}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leaving_a_search_stops_its_tvmaze_lookup() {
+        for transition in ["cancel", "replace", "shutdown"] {
+            let fake = fake(1, |id| vec![release_payload("Other.Film.2024", id)]).await;
+            let mut live = live(&fake, true, false);
+            live.controller
+                .start(SearchRequest::new("Fixture Show S01E02", false, None, None));
+            let (name, _) = live.step().await;
+            assert!(name.starts_with("TargetsKnown"));
+            fake.wait(|fake| fake.tvmaze_calls.load(Ordering::SeqCst) == 1)
+                .await;
+            match transition {
+                "cancel" => assert!(live.controller.cancel().is_some()),
+                "replace" => {
+                    let replacement = SearchRequest::new("Other Film", false, None, None);
+                    live.controller.start(replacement);
+                }
+                _ => live.controller.shutdown(),
+            }
+            fake.open(1);
+            // TVmaze never answers: only the cancellation ends its worker.
+            live.join_workers().await;
+            while let Ok(message) = live.messages.try_recv() {
+                assert!(!format!("{message:?}").starts_with("AirdatesLanded"));
+                live.controller.handle(message);
+            }
+            assert_eq!(fake.tvmaze_calls.load(Ordering::SeqCst), 1, "{transition}");
+            let schedule = live.controller.outcome().and_then(|o| o.schedule);
+            assert!(schedule.is_none(), "{transition}");
         }
     }
 

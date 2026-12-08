@@ -511,13 +511,14 @@ impl MergedSearch {
             .unwrap_or(usize::MAX)
     }
 
-    /// Insert `answer` at its target-order position.
-    pub fn add(&mut self, answer: IndexerAnswer) {
+    /// Insert `answer` at its target-order position, which is returned.
+    pub fn add(&mut self, answer: IndexerAnswer) -> usize {
         let rank = self.position(&answer.indexer);
         let at = self
             .answers
             .partition_point(|existing| self.position(&existing.indexer) <= rank);
         self.answers.insert(at, answer);
+        at
     }
 
     pub fn releases(&self) -> impl Iterator<Item = &Release> {

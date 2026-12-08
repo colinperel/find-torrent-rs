@@ -12,11 +12,13 @@ use crate::airdates::{ShowSchedule, local_today};
 use crate::formatting::grouped;
 use crate::library::LibraryScan;
 use crate::models::{ContentKey, Magnitude, Release};
-use crate::results::{ExclusionReason, Filters, Overlays, Suspicion, filter_results, suspicion};
+use crate::results::{ExclusionReason, Filters, Overlays, Suspicion, filter_listings, suspicion};
 use crate::titles::{
     EncodeIdentity, Kind, KindFilter, casefold, encode_identity, query_season, release_kind,
 };
-use crate::tui::state::{ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key};
+use crate::tui::state::{
+    Listing, ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key,
+};
 
 /// The most rows `+` can show.
 pub const SHOW_CEILING: usize = 500;
@@ -331,7 +333,7 @@ impl RowModel {
             return;
         };
         let (mut packs, mut episodes) = (false, false);
-        for release in outcome.releases.iter() {
+        for release in outcome.releases() {
             match release_kind(&release.title) {
                 Kind::Pack => packs = true,
                 Kind::Episode => episodes = true,
@@ -344,9 +346,11 @@ impl RowModel {
         }
         if !self.show_manual {
             let available = default_rows(self);
-            self.show_limit = available.min(outcome.releases.len());
+            self.show_limit = available.min(outcome.len());
         }
-        let releases = &outcome.releases[..];
+        let listings: Vec<&Listing> = outcome.listings().collect();
+        let releases: Vec<&Release> = listings.iter().map(|l| &*l.release).collect();
+        let releases = &releases[..];
         let hide = filters.hide_in_library && self.library_check_active();
         let filtered = {
             let schedule = outcome.schedule.as_ref();
@@ -354,7 +358,7 @@ impl RowModel {
             let suspect = move |release: &Release| suspicion(release, schedule, today);
             let in_library = |release: &Release| self.library_match(release).is_some();
             let marked = |release: &Release| self.is_marked(release);
-            filter_results(
+            filter_listings(
                 releases,
                 &Filters {
                     protocol_filter: filters.protocol_filter,
@@ -422,7 +426,7 @@ impl RowModel {
         let mut show = self.show_limit;
         if !self.show_manual {
             for (position, (_, members)) in groups.iter().enumerate() {
-                if position + 1 > show && members.iter().any(|&i| self.is_marked(&releases[i])) {
+                if position + 1 > show && members.iter().any(|&i| self.is_marked(releases[i])) {
                     show = position + 1;
                 }
             }
@@ -443,9 +447,9 @@ impl RowModel {
                     .enumerate()
                     .map(|(member, &i)| ResultRow {
                         position: 0,
-                        release: releases[i].clone(),
-                        id: outcome.release_ids[i],
-                        selected: self.is_marked(&releases[i]),
+                        release: listings[i].release.clone(),
+                        id: listings[i].id,
+                        selected: self.is_marked(releases[i]),
                         suspect: filtered.flags[i].clone(),
                         group: key.clone(),
                         group_size: members.len(),
@@ -626,7 +630,7 @@ impl RowModel {
     /// caller re-derives.
     pub fn bump_show(&mut self, delta: isize) -> Option<usize> {
         let outcome = self.outcome.as_ref()?;
-        let ceiling = SHOW_CEILING.min(outcome.releases.len());
+        let ceiling = SHOW_CEILING.min(outcome.len());
         let new_limit = if delta > 0 {
             if self.show_limit >= ceiling {
                 return None;
@@ -692,7 +696,7 @@ type Group = (Option<EncodeIdentity>, Vec<usize>);
 
 /// Group ranked releases (indices into `releases`, in rank order) without
 /// treating ambiguous listings as encodes.
-fn encode_groups(releases: &[Release], ranked: &[usize]) -> Vec<Group> {
+fn encode_groups(releases: &[&Release], ranked: &[usize]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut by_media: HashMap<EncodeIdentity, usize> = HashMap::new();
     for &i in ranked {
@@ -720,7 +724,7 @@ fn encode_groups(releases: &[Release], ranked: &[usize]) -> Vec<Group> {
         let mut targets: HashSet<(&Magnitude, &str)> = HashSet::new();
         let mut encodes = Vec::new();
         for i in members {
-            let release = &releases[i];
+            let release = releases[i];
             let name = casefold(&release.title);
             let target = release.grab_target();
             if names.contains(&name) || target.is_some_and(|t| targets.contains(&t)) {
@@ -745,8 +749,11 @@ fn encode_groups(releases: &[Release], ranked: &[usize]) -> Vec<Group> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ProtocolFilter, ReleaseProtocol, SortOrder};
-    use crate::tui::state::SearchRequest;
+    use std::time::Instant;
+
+    use crate::client::IndexerAnswer;
+    use crate::models::{IndexerRef, ProtocolFilter, ReleaseProtocol, SortOrder};
+    use crate::tui::state::{SearchPhase, SearchRequest, Searching, StreamedSearch};
 
     fn release(title: &str, guid: &str, seeders: u64, hash: Option<String>) -> Release {
         let mut payload = serde_json::json!({
@@ -768,6 +775,46 @@ mod tests {
 
     fn outcome(releases: Vec<Release>, browse: bool) -> SearchOutcome {
         SearchOutcome::new(SearchRequest::new("", browse, None, None), releases, None)
+    }
+
+    /// The snapshot after each reply of a streaming search, one per indexer.
+    fn streamed<const N: usize>(replies: [Vec<Release>; N]) -> [SearchOutcome; N] {
+        let indexers: Vec<_> = (1..=N as u64)
+            .map(|id| IndexerRef {
+                indexer_id: id.into(),
+                name: format!("Fixture {id}"),
+                enabled: true,
+            })
+            .collect();
+        let now = Instant::now();
+        let mut searching = Searching {
+            request: SearchRequest::new("", true, None, None),
+            generation: 1,
+            phase: SearchPhase::Searching,
+            since: now,
+            phase_started: now,
+            previous: None,
+            merged: Some(StreamedSearch::new(indexers.clone())),
+            matched_indexers: None,
+            schedule: None,
+            airdates_failed: false,
+            skipped_indexers: 0,
+            other_episodes: 0,
+        };
+        let mut replies = indexers.into_iter().zip(replies);
+        std::array::from_fn(|_| {
+            let (indexer, releases) = replies.next().unwrap_or_else(|| unreachable!());
+            let answer = IndexerAnswer {
+                indexer,
+                releases,
+                error: None,
+                skipped: 0,
+            };
+            if let Some(merged) = searching.merged.as_mut() {
+                merged.add(answer);
+            }
+            searching.outcome().unwrap_or_else(|| unreachable!())
+        })
     }
 
     fn titles(model: &RowModel) -> Vec<&str> {
@@ -837,14 +884,14 @@ mod tests {
         let outcome = outcome(vec![first.clone(), second.clone()], true);
         let mut model = model();
         model.derive(Some(outcome.clone()), &filters(), |_| 10);
-        let shown: Vec<_> = model.rows().map(|row| row.release.clone()).collect();
+        let shown: Vec<_> = model.rows().map(|row| (*row.release).clone()).collect();
         assert!(shown == [second, first.clone()]);
         assert!(model.set_selected(1, true));
         model.derive(Some(outcome), &filters(), |_| 10);
         let picked: Vec<_> = model
             .picked()
             .into_iter()
-            .map(|row| row.release.clone())
+            .map(|row| (*row.release).clone())
             .collect();
         assert!(picked == [first]);
     }
@@ -905,14 +952,11 @@ mod tests {
                 Some(format!("{:040x}", 3)),
             ),
         ];
-        let outcome = outcome(releases, false);
+        let outcome = outcome(releases.clone(), false);
         let mut model = RowModel::new(2, true);
         let filters = filters();
         model.derive(Some(outcome.clone()), &filters, |_| 10);
-        assert_eq!(
-            titles(&model),
-            [&outcome.releases[0].title, &outcome.releases[2].title]
-        );
+        assert_eq!(titles(&model), [&releases[0].title, &releases[2].title]);
         let head = model.row(0).cloned();
         assert!(
             head.as_ref()
@@ -935,7 +979,7 @@ mod tests {
             .iter()
             .map(|r| r.release.title.clone())
             .collect();
-        assert_eq!(picked, [outcome.releases[1].title.clone()]);
+        assert_eq!(picked, [releases[1].title.clone()]);
         // The alternate's anchor follows it into the folded group's head.
         model.toggle_group(0);
         let anchor = model.anchor(1);
@@ -1008,19 +1052,12 @@ mod tests {
     fn cursor_follows_exact_listing_and_top_stays_unless_picked() {
         let low = release("Low 2024 1080p", "low", 10, Some("1".repeat(40)));
         let high = release("High 2024 1080p", "high", 90, Some("2".repeat(40)));
-        let first = outcome(vec![low.clone()], true);
+        let [first, both] = streamed([vec![low], vec![high]]);
         let mut model = model();
         let filters = filters();
         model.derive(Some(first.clone()), &filters, |_| 10);
         let anchor = model.anchor(0);
         // A streamed better row: the untouched top cursor stays on top.
-        let mut both = first.clone();
-        let mut releases = first.releases.to_vec();
-        releases.push(high);
-        both.releases = releases.into();
-        let mut ids = first.release_ids.to_vec();
-        ids.extend(ReleaseId::fresh(1));
-        both.release_ids = ids.into();
         model.derive(Some(both.clone()), &filters, |_| 10);
         assert_eq!(model.anchor_index(keep_top(anchor.clone(), 0).as_ref()), 0);
         // A moved (or picked) cursor follows its release.

@@ -269,15 +269,38 @@ impl ReleaseId {
     }
 }
 
+/// One received listing. The release is shared, never copied, by every
+/// snapshot and row that shows it.
+#[derive(Debug, Clone)]
+pub struct Listing {
+    pub id: ReleaseId,
+    pub release: Arc<Release>,
+}
+
+/// One reply's listings, in reply order.
+pub type Batch = Arc<[Listing]>;
+
+fn batch(releases: Vec<Release>) -> Batch {
+    let ids = ReleaseId::fresh(releases.len());
+    releases
+        .into_iter()
+        .zip(ids)
+        .map(|(release, id)| Listing {
+            id,
+            release: Arc::new(release),
+        })
+        .collect()
+}
+
+/// A search's response: cheap to clone, so a paint can snapshot it.
 #[derive(Clone)]
 pub struct SearchOutcome {
     pub request: SearchRequest,
-    pub releases: Arc<[Release]>,
-    /// Parallel to `releases`.
-    pub release_ids: Arc<[ReleaseId]>,
-    pub matched_indexers: Option<Vec<IndexerRef>>,
+    /// The non-empty replies, in target order.
+    batches: Arc<[Batch]>,
+    pub matched_indexers: Option<Arc<[IndexerRef]>>,
     /// Indexers that failed while others answered; their rows are missing.
-    pub failures: Vec<IndexerAnswer>,
+    pub failures: Arc<[IndexerAnswer]>,
     /// The TVmaze answer for this search's show: `None` until it lands, when
     /// no show matched, or when the query names none.
     pub schedule: Option<ShowSchedule>,
@@ -295,13 +318,16 @@ impl SearchOutcome {
         releases: Vec<Release>,
         matched_indexers: Option<Vec<IndexerRef>>,
     ) -> Self {
-        let release_ids = ReleaseId::fresh(releases.len()).collect();
+        let batches = if releases.is_empty() {
+            Arc::from([])
+        } else {
+            Arc::from([batch(releases)])
+        };
         Self {
             request,
-            releases: releases.into(),
-            release_ids,
-            matched_indexers,
-            failures: Vec::new(),
+            batches,
+            matched_indexers: matched_indexers.map(Arc::from),
+            failures: Arc::from([]),
             schedule: None,
             airdates_failed: false,
             skipped_indexers: 0,
@@ -319,9 +345,30 @@ impl SearchOutcome {
         }
     }
 
+    /// Every listing, in target order.
+    pub fn listings(&self) -> impl Iterator<Item = &Listing> + '_ {
+        self.batches.iter().flat_map(|batch| batch.iter())
+    }
+
+    pub fn releases(&self) -> impl Iterator<Item = &Release> + '_ {
+        self.listings().map(|listing| &*listing.release)
+    }
+
+    pub fn batches(&self) -> &[Batch] {
+        &self.batches
+    }
+
+    pub fn len(&self) -> usize {
+        self.batches.iter().map(|batch| batch.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.batches.is_empty()
+    }
+
     /// The same listings (same identities) under another request's outcome.
     pub(crate) fn same_listings(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.release_ids, &other.release_ids)
+        Arc::ptr_eq(&self.batches, &other.batches)
     }
 }
 
@@ -329,7 +376,7 @@ impl fmt::Debug for SearchOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SearchOutcome")
             .field("request", &self.request)
-            .field("releases", &self.releases.len())
+            .field("releases", &self.len())
             .field("failures", &self.failures.len())
             .field("schedule", &self.schedule.as_ref().map(ShowSchedule::name))
             .field("airdates_failed", &self.airdates_failed)
@@ -339,25 +386,26 @@ impl fmt::Debug for SearchOutcome {
 
 /// A streaming search's answers, merged in target order.
 ///
-/// Wraps the client's [`MergedSearch`] (whose answers keep only their error,
-/// indexer and skip count here) and keeps the merged listings with stable
-/// identities, rebuilt once per answer rather than once per paint.
+/// The client's [`MergedSearch`] orders the replies (its answers keep only
+/// their indexer, error and skip count here); each reply's listings move
+/// into a shared [`Batch`] once, so a reply costs one pointer per earlier
+/// non-empty reply and an empty or failed reply leaves the snapshot as is.
 #[derive(Clone)]
 pub struct StreamedSearch {
     merged: MergedSearch,
-    /// Listing count of each answer, parallel to `merged.answers`.
-    lengths: Vec<usize>,
-    releases: Arc<[Release]>,
-    ids: Arc<[ReleaseId]>,
+    /// Whether each of `merged.answers` carried listings.
+    listed: Vec<bool>,
+    batches: Arc<[Batch]>,
+    failures: Arc<[IndexerAnswer]>,
 }
 
 impl StreamedSearch {
     pub fn new(indexers: Vec<IndexerRef>) -> Self {
         Self {
             merged: MergedSearch::new(indexers),
-            lengths: Vec::new(),
-            releases: Arc::from(Vec::new()),
-            ids: Arc::from(Vec::new()),
+            listed: Vec::new(),
+            batches: Arc::from([]),
+            failures: Arc::from([]),
         }
     }
 
@@ -371,15 +419,15 @@ impl StreamedSearch {
 
     /// Whether any reply so far carried a listing.
     pub fn has_releases(&self) -> bool {
-        !self.releases.is_empty()
+        !self.batches.is_empty()
     }
 
-    pub fn releases(&self) -> &Arc<[Release]> {
-        &self.releases
+    pub fn batches(&self) -> &Arc<[Batch]> {
+        &self.batches
     }
 
-    pub fn failures(&self) -> Vec<IndexerAnswer> {
-        self.merged.failures().cloned().collect()
+    pub fn failures(&self) -> &Arc<[IndexerAnswer]> {
+        &self.failures
     }
 
     pub fn skipped_releases(&self) -> usize {
@@ -391,34 +439,24 @@ impl StreamedSearch {
         self.merged.all_failed()
     }
 
-    /// Insert `answer` at its target-order position (as `MergedSearch::add`).
+    /// Insert `answer` at its target-order position.
     pub fn add(&mut self, mut answer: IndexerAnswer) {
-        let rank = |indexer: &IndexerRef| {
-            self.merged
-                .indexers
-                .iter()
-                .position(|target| target.indexer_id == indexer.indexer_id)
-                .unwrap_or(usize::MAX)
-        };
-        let own = rank(&answer.indexer);
-        let at = self
-            .merged
-            .answers
-            .partition_point(|existing| rank(&existing.indexer) <= own);
-        let before: usize = self.lengths[..at].iter().sum();
-        let new = std::mem::take(&mut answer.releases);
-        let mut releases = Vec::with_capacity(self.releases.len() + new.len());
-        releases.extend_from_slice(&self.releases[..before]);
-        let mut ids = Vec::with_capacity(releases.capacity());
-        ids.extend_from_slice(&self.ids[..before]);
-        ids.extend(ReleaseId::fresh(new.len()));
-        self.lengths.insert(at, new.len());
-        releases.extend(new);
-        releases.extend_from_slice(&self.releases[before..]);
-        ids.extend_from_slice(&self.ids[before..]);
-        self.releases = releases.into();
-        self.ids = ids.into();
-        self.merged.answers.insert(at, answer);
+        let releases = std::mem::take(&mut answer.releases);
+        let failed = answer.error.is_some();
+        let at = self.merged.add(answer);
+        self.listed.insert(at, !releases.is_empty());
+        if failed {
+            self.failures = self.merged.failures().cloned().collect();
+        }
+        if releases.is_empty() {
+            return;
+        }
+        let at = self.listed[..at].iter().filter(|&&listed| listed).count();
+        let mut batches = Vec::with_capacity(self.batches.len() + 1);
+        batches.extend_from_slice(&self.batches[..at]);
+        batches.push(batch(releases));
+        batches.extend_from_slice(&self.batches[at..]);
+        self.batches = batches.into();
     }
 }
 
@@ -461,7 +499,7 @@ pub struct Searching {
     pub phase_started: Instant,
     pub previous: Option<Loaded>,
     pub merged: Option<StreamedSearch>,
-    pub matched_indexers: Option<Vec<IndexerRef>>,
+    pub matched_indexers: Option<Arc<[IndexerRef]>>,
     pub schedule: Option<ShowSchedule>,
     pub airdates_failed: bool,
     pub skipped_indexers: usize,
@@ -483,10 +521,9 @@ impl Searching {
         let merged = self.merged.as_ref().filter(|m| m.answered() > 0)?;
         Some(SearchOutcome {
             request: self.request.clone(),
-            releases: merged.releases.clone(),
-            release_ids: merged.ids.clone(),
+            batches: merged.batches.clone(),
             matched_indexers: self.matched_indexers.clone(),
-            failures: merged.failures(),
+            failures: merged.failures.clone(),
             target_count: merged.indexers().len(),
             other_episodes: self.other_episodes,
             skipped_indexers: self.skipped_indexers,
@@ -502,7 +539,7 @@ impl Searching {
         }
         self.phase = SearchPhase::Searching;
         if self.request.indexer.is_some() {
-            self.matched_indexers = Some(targets.rows.clone());
+            self.matched_indexers = Some(targets.rows.as_slice().into());
         }
         self.skipped_indexers = targets.skipped;
         self.merged = Some(StreamedSearch::new(targets.rows));
@@ -610,7 +647,7 @@ pub fn listing_key(release: &Release) -> Option<ListingKey> {
 pub struct ResultRow {
     /// The 1-based table number; folded alternates share their head's.
     pub position: usize,
-    pub release: Release,
+    pub release: Arc<Release>,
     pub id: ReleaseId,
     pub selected: bool,
     /// Why the release looks fake; only shown rows (`x`) can carry one.
@@ -629,7 +666,7 @@ impl ResultRow {
     pub fn new(position: usize, release: Release) -> Self {
         Self {
             position,
-            release,
+            release: Arc::new(release),
             id: ReleaseId::fresh(1).next().unwrap_or(ReleaseId(0)),
             selected: false,
             suspect: None,
@@ -748,7 +785,7 @@ mod tests {
 
     #[test]
     fn streamed_answers_merge_in_target_order_and_keep_identities() {
-        let indexers: Vec<IndexerRef> = (1..=3u64)
+        let indexers: Vec<IndexerRef> = (1..=4u64)
             .map(|id| IndexerRef {
                 indexer_id: id.into(),
                 name: format!("Fixture {id}"),
@@ -762,20 +799,32 @@ mod tests {
             skipped: 1,
         };
         let mut merged = StreamedSearch::new(indexers.clone());
-        merged.add(answer(2, &["C1"]));
-        let c1 = merged.ids[0];
+        merged.add(answer(3, &["D1"]));
+        let d = merged.batches()[0].clone();
         merged.add(answer(0, &["A1", "A2"]));
-        merged.add(IndexerAnswer {
-            indexer: indexers[1].clone(),
-            releases: Vec::new(),
-            error: Some("boom".into()),
-            skipped: 0,
-        });
-        let titles: Vec<_> = merged.releases().iter().map(|r| r.title.as_str()).collect();
-        assert_eq!(titles, ["A1", "A2", "C1"]);
-        assert_eq!(merged.ids[2], c1);
-        assert_eq!(merged.answered(), 3);
-        assert_eq!(merged.skipped_releases(), 2);
+        let a = merged.batches()[0].clone();
+        let landed = merged.batches().clone();
+        // An empty or failed reply leaves the snapshot itself untouched.
+        let mut failed = answer(1, &[]);
+        failed.error = Some("boom".into());
+        merged.add(failed);
+        assert!(Arc::ptr_eq(merged.batches(), &landed));
+        // A reply landing between others shares, never copies, both sides.
+        merged.add(answer(2, &["C1"]));
+        let batches = merged.batches();
+        assert!(Arc::ptr_eq(&batches[0], &a) && Arc::ptr_eq(&batches[2], &d));
+        let outcome = |merged: &StreamedSearch| SearchOutcome {
+            batches: merged.batches().clone(),
+            ..SearchOutcome::new(SearchRequest::new("", false, None, None), Vec::new(), None)
+        };
+        let snapshot = outcome(&merged);
+        let titles: Vec<_> = snapshot.releases().map(|r| r.title.as_str()).collect();
+        assert_eq!(titles, ["A1", "A2", "C1", "D1"]);
+        let last = snapshot.listings().last().unwrap_or_else(|| unreachable!());
+        assert!(last.id == d[0].id && Arc::ptr_eq(&last.release, &d[0].release));
+        assert!(snapshot.same_listings(&outcome(&merged)));
+        assert_eq!(merged.answered(), 4);
+        assert_eq!(merged.skipped_releases(), 4);
         assert_eq!(merged.failures().len(), 1);
         assert_eq!(merged.all_failed(), None);
     }

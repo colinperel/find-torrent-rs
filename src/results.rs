@@ -65,11 +65,11 @@ fn quality_rank(r: &Release) -> [u8; 9] {
     ]
 }
 
-fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
+fn rank(indices: &mut [usize], releases: &[&Release], order: SortOrder) {
     match order {
         SortOrder::Prowlarr => (),
         SortOrder::Quality => indices.sort_by_cached_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             Reverse((
                 quality_rank(r),
                 r.seeders.as_ref(),
@@ -77,18 +77,18 @@ fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
             ))
         }),
         SortOrder::Seeders => indices.sort_by_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             Reverse((
                 r.seeders.as_ref(),
                 r.published.unwrap_or(DateTime::UNIX_EPOCH),
             ))
         }),
         SortOrder::Newest => indices.sort_by_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             Reverse((r.published, r.seeders.as_ref()))
         }),
         SortOrder::Oldest => indices.sort_by_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             (
                 r.published.is_none(),
                 r.published,
@@ -96,7 +96,7 @@ fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
             )
         }),
         SortOrder::Largest => indices.sort_by_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             Reverse((
                 r.size_bytes.as_ref(),
                 r.seeders.as_ref(),
@@ -104,7 +104,7 @@ fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
             ))
         }),
         SortOrder::Smallest => indices.sort_by_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             (
                 r.size_bytes.is_none(),
                 r.size_bytes.as_ref(),
@@ -112,11 +112,11 @@ fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
             )
         }),
         SortOrder::Title => indices.sort_by_cached_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             (titles::casefold(&r.title), Reverse(r.seeders.as_ref()))
         }),
         SortOrder::Indexer => indices.sort_by_cached_key(|&i| {
-            let r = &releases[i];
+            let r = releases[i];
             (titles::casefold(&r.indexer), titles::casefold(&r.title))
         }),
     }
@@ -291,7 +291,7 @@ impl Candidates {
         }
         self.hidden.insert(reason, count);
     }
-    fn identify(&mut self, releases: &[Release]) {
+    fn identify(&mut self, releases: &[&Release]) {
         let mut matched = HashMap::new();
         let mut keys = vec![0; releases.len()];
         for &i in &self.rows {
@@ -315,12 +315,12 @@ impl Candidates {
     }
     fn representatives(
         &self,
-        releases: &[Release],
+        releases: &[&Release],
         prefer: Option<&dyn Fn(&Release) -> bool>,
     ) -> Vec<usize> {
         let mut winners = HashMap::new();
         for (order, &i) in self.rows.iter().enumerate() {
-            let r = &releases[i];
+            let r = releases[i];
             let priority = (
                 r.can_grab(),
                 prefer.is_some_and(|test| test(r)),
@@ -343,6 +343,17 @@ pub fn filter_results(
     f: &Filters,
     overlays: Overlays<'_>,
 ) -> FilteredResults {
+    filter_listings(&releases.iter().collect::<Vec<_>>(), f, overlays)
+}
+
+/// [`filter_results`] over borrowed releases, for callers that keep their
+/// listings in separately owned batches (a streaming search) rather than one
+/// contiguous list.
+pub fn filter_listings(
+    releases: &[&Release],
+    f: &Filters,
+    overlays: Overlays<'_>,
+) -> FilteredResults {
     use ExclusionReason::*;
     let mut c = Candidates {
         rows: (0..releases.len()).collect(),
@@ -354,7 +365,7 @@ pub fn filter_results(
         !f.protocol_filter.matches(releases[i].protocol)
     });
     c.exclude(Seeders, |i| {
-        let r = &releases[i];
+        let r = releases[i];
         r.protocol == ReleaseProtocol::Torrent
             && r.seeders.as_ref().is_some_and(|n| n < &f.min_seeders)
     });
@@ -376,7 +387,7 @@ pub fn filter_results(
     });
     let mut flags = vec![None; releases.len()];
     for &i in &c.rows {
-        flags[i] = overlays.suspect.and_then(|flag| flag(&releases[i]))
+        flags[i] = overlays.suspect.and_then(|flag| flag(releases[i]))
     }
     let suspect_total = c
         .rows
@@ -416,7 +427,7 @@ pub fn filter_results(
     }
     let unhidden = c.representatives(releases, overlays.prefer_listing);
     let kept = if let Some(test) = overlays.in_library {
-        c.exclude(Library, |i| test(&releases[i]));
+        c.exclude(Library, |i| test(releases[i]));
         c.representatives(releases, overlays.prefer_listing)
     } else {
         unhidden.clone()
