@@ -1,0 +1,3 @@
+warning: a long warning message that 
+certainly needs to wrap across several 
+lines of output

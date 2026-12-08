@@ -271,6 +271,20 @@ pub fn grouped(n: u64) -> String {
     }
     output
 }
+/// How healthy a torrent swarm looks; both UIs color seeder counts by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeedTier {
+    Strong,
+    Healthy,
+    Weak,
+}
+pub fn seed_tier(seeders: u64) -> SeedTier {
+    match seeders {
+        100.. => SeedTier::Strong,
+        20.. => SeedTier::Healthy,
+        _ => SeedTier::Weak,
+    }
+}
 pub fn shared_target_note(omitted: usize, kept: usize) -> String {
     format!(
         "Result {omitted} shares a Prowlarr target with result {kept}; omitted from this batch."

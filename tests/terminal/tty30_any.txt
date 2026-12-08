@@ -1,0 +1,15 @@
+Prowlarr results  “movie”
+         Si…    Indexer       
+──────────────────────────────
+         2.…    TorrentLeech  
+         10…    Pirate        
+           ?    X             
+         51…    NZBgeek       
+         2.…    Some Very L…  
+5 shown · 5 unique matches · 5
+returned by Prowlarr · 1 
+already in library · 1 suspect
+(likely fake)
+Filters: protocol any · sort 
+newest · torrent seeders ≥ 5 ·
+hiding suspect

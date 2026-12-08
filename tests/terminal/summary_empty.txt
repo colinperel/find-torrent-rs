@@ -1,0 +1,6 @@
+Prowlarr results  “Show”
+No releases matched.
+0 shown · 1 unique match · 1 returned by Prowlarr
+2 packs hidden
+1 suspect release hidden (unaired episode or archive file) — --include-suspect shows them
+Filters: protocol torrent · sort quality · torrent seeders ≥ 5 · kind episodes · hiding suspect

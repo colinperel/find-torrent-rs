@@ -10,4 +10,5 @@ pub mod library;
 pub mod models;
 mod python;
 pub mod results;
+pub mod terminal;
 pub mod titles;

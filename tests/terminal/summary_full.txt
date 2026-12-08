@@ -1,0 +1,11 @@
+Prowlarr results  “Show”
+  #   Release                                                                                                              Seeds          Size     Age   Indexer
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  1   Show.S01.1080p.WEB-DL.ENG-GRP                                                                                           50      1.40 GiB       ?   Idx    
+1 shown · 1,300 unique matches · 1,500 returned by Prowlarr · 100 duplicates removed · 294 more not shown — use -n 295
+1,001 foreign language hidden
+1 episode hidden
+2 releases at other resolutions hidden
+1 suspect release hidden (unaired episode or archive file) — --include-suspect shows them
+Filters: protocol torrent · sort quality · torrent seeders ≥ 1,234 · ≤ 4.50 GiB · resolution 2160p,1080p · kind packs · English only · including suspect · 
+categories 5000,2000 · indexers “Alpha, Beta [31m”

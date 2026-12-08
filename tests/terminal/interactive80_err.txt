@@ -1,0 +1,6 @@
+✗ 2. Amélie.2001.1080p.WEB-DL
+  outcome is unknown; check history
+warning: first line
+    second  line
+third
+error: bad thing happened

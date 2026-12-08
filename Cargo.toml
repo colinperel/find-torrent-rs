@@ -23,6 +23,7 @@ ratatui = "0.30"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 roxmltree = "0.21"
+rustyline = { version = "19", default-features = false, features = ["buffer-redux"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
@@ -37,6 +38,9 @@ nix = { version = "0.32", default-features = false, features = ["user"] }
 [dev-dependencies]
 axum = "0.8"
 tempfile = "3"
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", default-features = false, features = ["term"] }
 
 [lints.rust]
 unsafe_code = "forbid"

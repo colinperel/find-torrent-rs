@@ -1,0 +1,13 @@
+Prowlarr results  “movie”
+   S…    Size     Indexer              …
+────────────────────────────────────────
+   3…   2.79…     TorrentLeech          
+   1…   1023…     Pirate               …
+    ?       ?     X                     
+    –   512 B     NZBgeek               
+    ?   2.00…     Some Very Long …      
+5 shown · 5 unique matches · 5 returned 
+by Prowlarr · 1 already in library · 1 
+suspect (likely fake)
+Filters: protocol torrent · sort quality
+· torrent seeders ≥ 5 · hiding suspect

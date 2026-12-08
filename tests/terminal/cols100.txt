@@ -1,0 +1,10 @@
+Prowlarr results  “movie”
+  #   Release        Seeds          Size     Age   Indexer                            Ready   In lib
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  1   Movi…OOD         300      2.79 GiB     10d   TorrentLeech                        yes          
+  2   Amél…-DL       1,234   1023.95 MiB    13mo   Pirate                              yes     yes  
+  3   映画…END           ?             ?       ?   X                                   yes          
+  4   Usen…020           –         512 B     24h   NZBgeek                             yes          
+  5   Unkn…ing           ?      2.00 KiB       ?   Some Very Long Indexer Name Here    no           
+5 shown · 5 unique matches · 5 returned by Prowlarr · 1 already in library · 1 suspect (likely fake)
+Filters: protocol torrent · sort quality · torrent seeders ≥ 5 · hiding suspect

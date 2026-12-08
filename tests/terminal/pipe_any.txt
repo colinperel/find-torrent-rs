@@ -1,0 +1,10 @@
+Prowlarr results  “movie”
+  #   Release                                                                                                                                                                            Protocol      Seeds          Size     Age   Indexer                            Ready   In lib
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  1   Movie.2012.1080p.BluRay.x264-GOOD                                                                                                                                                  torrent         300      2.79 GiB     10d   TorrentLeech                        yes          
+  2   Amélie.2001.1080p.WEB-DL                                                                                                                                                           torrent       1,234   1023.95 MiB    13mo   Pirate                              yes     yes  
+  3   映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画映画XYZEND             torrent           ?             ?       ?   X                                   yes          
+  4   Usenet.Thing.2020                                                                                                                                                                  usenet            –         512 B     24h   NZBgeek                             yes          
+  5   Unknown.Proto.Thing                                                                                                                                                                unknown           ?      2.00 KiB       ?   Some Very Long Indexer Name Here    no           
+5 shown · 5 unique matches · 5 returned by Prowlarr · 1 already in library · 1 suspect (likely fake)
+Filters: protocol any · sort newest · torrent seeders ≥ 5 · hiding suspect
