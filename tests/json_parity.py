@@ -87,9 +87,25 @@ def compare(rust, oracle, root):
                    PROWLARR_API_KEY="fixture-parity")
         python = [oracle / ".venv/bin/python", "-I", "-B", "-c", ORACLE, oracle]
         seen = {}
+        log = root / "requests"
+        def requests():
+            messages = [line.split("\t", 2) for line in log.read_text().splitlines()]
+            for kind, credential, _ in messages:
+                if kind == "TVMAZE":
+                    assert not credential, "TVmaze received a credential"
+                else:
+                    assert kind in {"GETINDEXERS", "GETKEYS", "GETQS", "GET"}, "unexpected request"
+                    assert credential == env["PROWLARR_API_KEY"], "missing Prowlarr credential"
+            # Parameter ordering and concurrent arrival order do not affect a GET.
+            return sorted((kind, detail) for kind, _, detail in messages if kind != "GET")
         for args in CASES:
+            log.write_text("")
             expected = projection(python, args, env, root)
+            expected_requests = requests()
+            log.write_text("")
             actual = projection([rust], args, env, root)
+            if requests() != expected_requests:
+                raise AssertionError(f"request projections differ for {args}")
             # Preserve list order and JSON scalar types (True == 1 in Python)
             # but ignore object-key order and serializer indentation.
             if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
