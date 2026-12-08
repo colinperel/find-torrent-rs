@@ -339,7 +339,17 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
             && screen.contains("1 of 1")
             && screen.contains("d grab")
     };
-    tui.until("successful result row", results);
+    // A partial row can expose grab before search completion resets focus.
+    tui.until("settled result row", |screen| {
+        results(screen)
+            && !screen.contains("searching")
+            && !screen.contains("cancel search")
+            && screen.lines().any(|line| {
+                line.contains("witness.film.2024")
+                    && line.contains("1080p web-dl")
+                    && line.contains("42")
+            })
+    });
     tui.assert_terminal_owned();
 
     // Make copy eligible before moving focus. The fixture never supplies a
