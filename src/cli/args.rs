@@ -15,6 +15,7 @@ use crate::models::{
     ConfigDefaults, DEFAULT_SEARCH_LIMIT, ProtocolFilter, SortOrder, category_ids, nonnegative_int,
     parse_resolution, positive_int, size_to_bytes, split_nonempty_csv,
 };
+use crate::python::{python_int_text, python_repr, python_strip};
 use crate::results::LaunchFilters;
 use crate::titles::KindFilter;
 
@@ -247,11 +248,13 @@ where
         .remove_many::<String>("query")
         .into_iter()
         .flatten()
-        .map(|word| word.trim().to_owned())
+        .map(|word| python_strip(&word).to_owned())
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    args.indexer = args.indexer.map(|indexer| indexer.trim().to_owned());
+    args.indexer = args
+        .indexer
+        .map(|indexer| python_strip(&indexer).to_owned());
     // clap's SetTrue fills in false even when the option is absent. Only a
     // supplied flag overrides config or a mode-specific default.
     args.english_only = args.english_only.filter(|&set| set);
@@ -281,12 +284,16 @@ where
 /// Parse one-based displayed-row numbers into distinct indices in input order.
 /// `count` is the actual number of displayed rows, not the requested cap.
 pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
-    if matches!(spec.trim().to_ascii_lowercase().as_str(), "all" | "a" | "*") {
+    if matches!(
+        python_strip(spec).to_ascii_lowercase().as_str(),
+        "all" | "a" | "*"
+    ) {
         return Ok((0..count).collect());
     }
 
-    let check = |number: i128| {
-        usize::try_from(number)
+    let check = |number: &str| {
+        number
+            .parse::<usize>()
             .ok()
             .filter(|&n| (1..=count).contains(&n))
             .map(|n| n - 1)
@@ -296,21 +303,20 @@ pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
     let mut selected = Vec::new();
     for part in split_nonempty_csv(spec, "selection")? {
         let range = if let Some((low, high)) = part.split_once('-') {
-            let endpoint = |text: &str| {
-                text.trim()
-                    .parse::<i128>()
-                    .map_err(|_| format!("bad range: {part:?}"))
+            let endpoint = |text| {
+                python_int_text(text).ok_or_else(|| format!("bad range: {}", python_repr(part)))
             };
             let (low, high) = (endpoint(low)?, endpoint(high)?);
-            if low > high {
-                return Err(format!("reversed range: {part:?}"));
+            // The first '-' is the delimiter, so a valid low cannot be negative.
+            // Normalized decimal strings compare exactly even far beyond usize.
+            if high.starts_with('-') || (low.len(), &low) > (high.len(), &high) {
+                return Err(format!("reversed range: {}", python_repr(part)));
             }
-            check(low)?..=check(high)?
+            check(&low)?..=check(&high)?
         } else {
-            let number = part
-                .parse::<i128>()
-                .map_err(|_| format!("bad value: {part:?}"))?;
-            let index = check(number)?;
+            let number =
+                python_int_text(part).ok_or_else(|| format!("bad value: {}", python_repr(part)))?;
+            let index = check(&number)?;
             index..=index
         };
         selected.extend(range.filter(|&index| seen.insert(index)));

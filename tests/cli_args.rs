@@ -318,7 +318,13 @@ fn selection_is_bounded_distinct_and_keeps_input_order() {
         parse_selection("4, 1 - 3, 2,4-5, +6, 6-6", 6).unwrap(),
         [3, 0, 1, 2, 4, 5]
     );
-    for all in [" all ", "A", " * "] {
+    assert_eq!(parse_selection(" +０_２, ٤-５, 4", 5).unwrap(), [1, 3, 4]);
+    let huge = "9".repeat(100);
+    assert_eq!(
+        parse_selection(&format!("1-{huge}"), 5).unwrap_err(),
+        format!("result {huge} is out of range (1-5)")
+    );
+    for all in [" all ", "A", " * ", "\u{1e}All\u{1c}"] {
         assert_eq!(parse_selection(all, 3).unwrap(), [0, 1, 2]);
         assert!(parse_selection(all, 0).unwrap().is_empty());
     }
@@ -336,6 +342,7 @@ fn selection_is_bounded_distinct_and_keeps_input_order() {
         ("99", "out of range"),
         ("0-2", "out of range"),
         ("3-2", "reversed range"),
+        ("1--२", "reversed range"),
         ("1-", "bad range"),
         ("-1", "bad range"),
         ("1-2-3", "bad range"),
