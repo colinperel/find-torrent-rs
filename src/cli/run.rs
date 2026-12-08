@@ -5,7 +5,9 @@ use std::sync::Arc;
 use crate::airdates::{ShowSchedule, fetch_schedule, local_today, lookup_show};
 use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
 use crate::config::{HostDefaults, load_settings};
-use crate::formatting::{shared_target_note, terminal_lines, terminal_text};
+use crate::formatting::{
+    confirmation_size_fits, human_size_fits, shared_target_note, terminal_lines, terminal_text,
+};
 use crate::library::{LibraryScan, scan_libraries};
 use crate::models::{
     GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
@@ -272,6 +274,20 @@ async fn run(
         json_output(&rows)?;
         return Ok(u8::from(rows.is_empty()));
     }
+    // The oracle cannot show these sizes before it would send any POST.
+    // Keep the approximate view for humans, but do not turn a failed
+    // unattended run into a grab just because that fallback can render.
+    if args.assume_yes
+        && (!human_size_fits(filters.max_size_bytes.as_ref())
+            || rows
+                .iter()
+                .any(|row| !human_size_fits(row.release.size_bytes.as_ref())))
+    {
+        return Err(Failure::Operational(
+            "grab not sent: a size in the listing is too large to display without approximation"
+                .into(),
+        ));
+    }
     ui.render_results(&Listing {
         query: &args.query,
         browse: args.browse,
@@ -399,6 +415,11 @@ async fn grab_releases(
             }
             ui.invalid_selection(msg)?;
             continue;
+        }
+        if args.assume_yes && !confirmation_size_fits(plan.send.iter().map(|&i| rows[i].release)) {
+            return Err(Failure::Operational(
+                "grab not sent: the confirmation total is too large to display without approximation".into(),
+            ));
         }
         ui.render_confirmation(rows, &plan.send)?;
         if args.assume_yes {

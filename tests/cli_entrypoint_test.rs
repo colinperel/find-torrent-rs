@@ -1,9 +1,10 @@
 //! Exercise the real binary with synthetic settings and loopback-only services.
 #[path = "support/server.rs"]
 mod server;
-use axum::{Json, Router, routing::get};
+use axum::{Json, Router, body::Bytes, extract::RawQuery, http::StatusCode, routing::get};
 use serde_json::{Value, json};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 fn run(root: &TempDir, args: &[&str]) -> Output {
@@ -128,7 +129,7 @@ fn search_command(root: &TempDir, fake: &server::Server) -> Command {
         .env("PROWLARR_API_KEY", "fixture-key")
         .env("PROWLARR_URL", &fake.url)
         .env("FIND_TORRENT_TVMAZE_URL", &fake.url)
-        .args(["example", "--list-only", "--no-color"])
+        .arg("--no-color")
         .stdin(Stdio::null());
     cmd
 }
@@ -140,7 +141,8 @@ async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
     let merged = root.path().join("output");
     let stream = std::fs::File::create(&merged).unwrap();
     let mut cmd = search_command(&root, &fake);
-    cmd.env("FIND_TORRENT_MOVIES_DIR", root.path().join("missing"))
+    cmd.args(["example", "--list-only"])
+        .env("FIND_TORRENT_MOVIES_DIR", root.path().join("missing"))
         .stdout(stream.try_clone().unwrap())
         .stderr(stream);
     let status = tokio::task::spawn_blocking(move || cmd.status())
@@ -156,12 +158,54 @@ async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
 }
 
 #[tokio::test]
+async fn unattended_grab_sends_wide_id_but_declines_an_approximate_size() {
+    const ID: &str = "340282366920938463463374607431768211457";
+    let posts = Arc::new(Mutex::new(Vec::new()));
+    let recorded = posts.clone();
+    let fake = server::Server::start(Router::new()
+        .route("/api/v1/indexer", get(|| async { r#"[{"id":1,"name":"Fixture","enable":true}]"# }))
+        .route("/api/v1/search", get(|RawQuery(query): RawQuery| async move {
+            let size = if query.unwrap().contains("query=enormous") { "10000000000000000000000000000000000000000" } else { "1073741824" };
+            format!(r#"[{{"title":"Fixture","protocol":"torrent","seeders":8,"guid":"synthetic","indexerId":{ID},"size":{size}}}]"#)
+        }).post(move |body: Bytes| async move {
+            recorded.lock().unwrap().push(body);
+            StatusCode::NO_CONTENT
+        })))
+        .await;
+    let root = TempDir::new().unwrap();
+    for (query, status) in [("enormous", 1), ("ordinary", 0)] {
+        let mut cmd = search_command(&root, &fake);
+        let run =
+            tokio::task::spawn_blocking(move || cmd.args([query, "--grab-top", "--yes"]).output())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(run.status.code(), Some(status));
+        if status == 1 {
+            assert!(
+                String::from_utf8(run.stderr)
+                    .unwrap()
+                    .contains("grab not sent")
+            );
+            assert!(posts.lock().unwrap().is_empty());
+        }
+    }
+    let posts = posts.lock().unwrap();
+    assert_eq!(posts.len(), 1);
+    let post: Value = serde_json::from_slice(&posts[0]).unwrap();
+    assert_eq!(post["indexerId"].as_number().unwrap().as_str(), ID);
+    assert_eq!(post["guid"], "synthetic");
+}
+
+#[tokio::test]
 async fn emoji_variation_selectors_keep_table_cells_aligned() {
     let title = format!("Mixed.❤️.Film.2012.{}.END", "🛰️".repeat(10));
     let fake=server_with_releases(json!([{"title":title,"indexer":"Tracker #️⃣","protocol":"torrent","seeders":8,"size":500,"indexerId":1,"guid":"one"}])).await;
     let root = TempDir::new().unwrap();
     let mut cmd = search_command(&root, &fake);
-    cmd.env("UNICODE_VERSION", "latest").env("COLUMNS", "80");
+    cmd.args(["example", "--list-only"])
+        .env("UNICODE_VERSION", "latest")
+        .env("COLUMNS", "80");
     let run = tokio::task::spawn_blocking(move || cmd.output())
         .await
         .unwrap()

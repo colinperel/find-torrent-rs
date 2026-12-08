@@ -98,13 +98,16 @@ def compare(rust, oracle, root):
         python = [oracle / ".venv/bin/python", "-I", "-B", "-c", ORACLE, oracle]
         seen = {}
         log = root / "requests"
-        def requests():
+        def requests(allow_posts=False):
             messages = [line.split("\t", 2) for line in log.read_text().splitlines()]
+            allowed = {"GETINDEXERS", "GETKEYS", "GETQS", "GET"}
+            if allow_posts:
+                allowed |= {"POSTKEYS", "POSTVAL", "POST"}
             for kind, credential, _ in messages:
                 if kind == "TVMAZE":
                     assert not credential, "TVmaze received a credential"
                 else:
-                    assert kind in {"GETINDEXERS", "GETKEYS", "GETQS", "GET"}, "unexpected request"
+                    assert kind in allowed, "unexpected request"
                     assert credential == env["PROWLARR_API_KEY"], "missing Prowlarr credential"
             # The fixture's human-readable GETQS keeps the first value for each
             # parameter. Compare the underlying path and *all* values as well:
@@ -116,6 +119,8 @@ def compare(rust, oracle, root):
                     url = urlsplit(detail)
                     values = parse_qs(url.query, keep_blank_values=True)
                     result.append((kind, url.path, sorted(values.items())))
+                elif kind == "POST":
+                    result.append((kind, json.dumps(json.loads(detail), sort_keys=True)))
                 else:
                     result.append((kind, detail))
             return sorted(result)
@@ -149,6 +154,36 @@ def compare(rust, oracle, root):
         assert seen[("movie", "--protocol", "usenet", "--max-size", "1B")] == []
         assert len(seen[("languagefixture", "--english-only")]) < len(seen[("languagefixture",)])
         print(f"{len(CASES)} CLI JSON comparisons matched; library, suspect, dedupe and filter sentinels passed.")
+
+        def grab(command, args):
+            log.write_text("")
+            run = subprocess.run(
+                [*command, *args, "--yes"], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                capture_output=True, timeout=40, check=False,
+            )
+            return run, requests(allow_posts=True)
+
+        args = ("wide-grab", "--grab-top")
+        reference, expected_requests = grab(python, args)
+        actual, actual_requests = grab([rust], args)
+        assert reference.returncode == actual.returncode == 0
+        assert actual_requests == expected_requests
+        assert [item[1] for item in actual_requests if item[0] == "POST"] == [
+            json.dumps({"guid": "wide-id", "indexerId": 2**128 + 1}, sort_keys=True)
+        ]
+        for args, message in [
+            (("wide-numbers", "--grab-top"), b"a size in the listing"),
+            (("wide-grab", "--grab-top", "--max-size", f"{10**40}B"), b"a size in the listing"),
+            (("huge-total", "--grab", "all"), b"the confirmation total"),
+        ]:
+            reference, expected_requests = grab(python, args)
+            actual, actual_requests = grab([rust], args)
+            assert reference.returncode == actual.returncode == 1
+            assert b"decimal.InvalidOperation" in reference.stderr
+            assert b"grab not sent" in actual.stderr and message in actual.stderr
+            assert actual_requests == expected_requests
+            assert not any(kind.startswith("POST") for kind, *_ in actual_requests)
+        print("Wide-ID POST matched; three unrenderable unattended grabs sent no POST in either CLI.")
     finally:
         fake.terminate()
         try:

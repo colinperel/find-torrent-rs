@@ -259,28 +259,16 @@ fn fixed(n: BigUint, places: u32) -> String {
     let (whole, fraction) = digits.split_at(digits.len() - places as usize);
     format!("{whole}.{fraction}")
 }
-fn size(n: &BigUint, compact: bool) -> String {
+fn quantized_size(n: &BigUint, compact: bool) -> Option<String> {
     if n < &BigUint::from(if compact { 1000u16 } else { 1024u16 }) {
-        return format!("{n}{}B", if compact { "" } else { " " });
+        return Some(format!("{n}{}B", if compact { "" } else { " " }));
     }
-
-    // The oracle's quantize fails if the coefficient does not fit the
-    // Decimal context. In that case, keep human output short and approximate.
-    let scientific = || {
-        let digits = n.to_string();
-        format!(
-            "~{}.{}e+{} B",
-            &digits[..1],
-            &digits[1..3],
-            digits.len() - 1
-        )
-    };
     let ten = BigUint::from(10u8);
     let quantum_limit = ten.pow(DECIMAL_PRECISION as u32);
     // Even KiB rounded to an integer cannot fit for these magnitudes. Avoid
     // constructing large intermediate decimal powers just to fail quantize.
     if n >= &(&quantum_limit << 10) {
-        return scientific();
+        return None;
     }
     let mut coefficient = n.clone();
     let mut scale = 0;
@@ -303,19 +291,38 @@ fn size(n: &BigUint, compact: bool) -> String {
                 &coefficient * ten.pow(shift.unsigned_abs())
             };
             if shown >= quantum_limit {
-                return scientific();
+                return None;
             }
             if compact {
                 if shown < 1000u16.into() || (i == 4 && places == 0) {
-                    return format!("{}{unit}", fixed(shown, places));
+                    return Some(format!("{}{unit}", fixed(shown, places)));
                 }
             } else if shown < 102400u32.into() || i == 4 {
-                return format!("{} {unit}iB", fixed(shown, places));
+                return Some(format!("{} {unit}iB", fixed(shown, places)));
             }
         }
     }
     unreachable!("last unit is unbounded")
 }
+fn size(n: &BigUint, compact: bool) -> String {
+    quantized_size(n, compact).unwrap_or_else(|| {
+        // The coefficient does not fit the Decimal context. Keep human output
+        // short and clearly approximate; the domain still holds the exact value.
+        let digits = n.to_string();
+        format!(
+            "~{}.{}e+{} B",
+            &digits[..1],
+            &digits[1..3],
+            digits.len() - 1
+        )
+    })
+}
+
+/// Whether the standard (not approximate) CLI size rendering is available.
+pub(crate) fn human_size_fits(n: Option<&Magnitude>) -> bool {
+    n.is_none_or(|n| quantized_size(n.as_biguint(), false).is_some())
+}
+
 pub fn human_size(n: Option<&Magnitude>) -> String {
     n.map_or_else(|| "?".into(), |n| size(n.as_biguint(), false))
 }
@@ -391,17 +398,24 @@ pub fn seeders_span(releases: &[&Release]) -> Option<String> {
         format!("{}–{}", grouped(lo), grouped(hi))
     })
 }
+fn total_size<'a>(releases: impl IntoIterator<Item = &'a Release>) -> Option<BigUint> {
+    releases
+        .into_iter()
+        .map(|r| r.size_bytes.as_ref().map(Magnitude::as_biguint))
+        .sum()
+}
+
+pub(crate) fn confirmation_size_fits<'a>(releases: impl IntoIterator<Item = &'a Release>) -> bool {
+    total_size(releases).is_none_or(|n| quantized_size(&n, false).is_some())
+}
+
 pub fn confirmation_summary(releases: &[&Release]) -> String {
     let mut parts = vec![format!(
         "{} release{}",
         releases.len(),
         if releases.len() == 1 { "" } else { "s" }
     )];
-    if let Some(total) = releases
-        .iter()
-        .map(|r| r.size_bytes.as_ref().map(Magnitude::as_biguint))
-        .sum::<Option<BigUint>>()
-    {
+    if let Some(total) = total_size(releases.iter().copied()) {
         parts.push(format!("{} total", size(&total, false)))
     }
     if let Some(span) = seeders_span(releases) {

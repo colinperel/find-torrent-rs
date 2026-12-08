@@ -76,8 +76,10 @@ nonnegative integers. Decimal integer options and incoming JSON integer tokens
 follow CPython's default 4300-digit limit; `PYTHONINTMAXSTRDIGITS` is not read.
 JSON floats are not counts, even when mathematically integral. `--max-size`
 uses 28 significant digits for unit conversion, then rounds up to whole bytes.
-When a size is too large for Python's human formatting, the human view shows
-approximate scientific notation in bytes; JSON still reports the exact size.
+When a size is too large for Python's human formatting, listings and interactive
+confirmation show approximate scientific notation in bytes; JSON still reports
+the exact size. An unattended grab (`--yes`) stops before sending anything if
+its listing or confirmation would need that approximation.
 
 Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice,
 read once per process. Third-party notices for the adapted width tables and date
