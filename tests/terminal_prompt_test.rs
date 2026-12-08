@@ -28,7 +28,7 @@ use find_torrent::cli::args::parse_selection;
 use find_torrent::terminal::{ConfirmationAction, Terminal, TerminalUi, install_line_editor};
 use nix::pty::{Winsize, openpty};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::io::{FdFlags, fcntl_setfd, retry_on_intr};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::termios::{LocalModes, Termios, tcgetattr, tcsetwinsize};
 
@@ -97,16 +97,15 @@ fn fixture(mode: &str) -> ! {
         }
         program(&mode);
     });
-    let mut report = open_report();
+    let report = open_report();
     if caught.is_some_and(|caught| caught.load(Ordering::SeqCst)) {
-        writeln!(report, "CONT CAUGHT").unwrap();
+        append_report_line(&report, "CONT CAUGHT");
     }
     if std::env::var_os(UNBLOCK_AFTER).is_some() {
         let set = signal_set(BLOCK_ALL);
         let mask = nix::sys::signal::SigSet::thread_get_mask().unwrap();
         let kept = set.iter().all(|signal| mask.contains(signal));
-        writeln!(report, "MASK {}", if kept { "kept" } else { "lost" }).unwrap();
-        report.flush().unwrap();
+        append_report_line(&report, if kept { "MASK kept" } else { "MASK lost" });
         // A stop pending for this caller takes effect here.
         nix::sys::signal::pthread_sigmask(
             nix::sys::signal::SigmaskHow::SIG_UNBLOCK,
@@ -114,7 +113,7 @@ fn fixture(mode: &str) -> ! {
             None,
         )
         .unwrap();
-        writeln!(report, "UNBLOCKED").unwrap();
+        append_report_line(&report, "UNBLOCKED");
     }
     std::process::exit(0);
 }
@@ -125,6 +124,14 @@ fn open_report() -> File {
         .append(true)
         .open(std::env::var(REPORT).unwrap())
         .unwrap()
+}
+
+/// Append the text and newline together so the job and shell cannot
+/// splice their records if the job stops while reporting.
+fn append_report_line(report: &File, line: &str) {
+    let record = format!("{line}\n");
+    let written = retry_on_intr(|| rustix::io::write(report, record.as_bytes())).unwrap();
+    assert_eq!(written, record.len(), "short report append");
 }
 
 /// SIGCONT caught by a handler that sets the flag returned. (Ignoring it
@@ -140,7 +147,7 @@ fn cont_disposition() -> Option<Arc<AtomicBool>> {
 
 /// The program, on the thread `standalone` started.
 fn program(mode: &str) {
-    let mut report = open_report();
+    let report = open_report();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -151,10 +158,7 @@ fn program(mode: &str) {
     runtime.block_on(async move {
         let ui = TerminalUi::new(std::env::var_os(NO_COLOR_FLAG).is_some(), false);
         assert!(ui.can_prompt());
-        let mut line = |text: String| {
-            writeln!(report, "{text}").unwrap();
-            report.flush().unwrap();
-        };
+        let line = |text: String| append_report_line(&report, &text);
         match mode {
             "leave-raw" => {
                 let mut termios = tcgetattr(std::io::stdin()).unwrap();
@@ -257,11 +261,7 @@ fn run_job() {
     let ttou = nix::sys::signal::SigSet::from(nix::sys::signal::Signal::SIGTTOU);
     nix::sys::signal::pthread_sigmask(nix::sys::signal::SigmaskHow::SIG_BLOCK, Some(&ttou), None)
         .unwrap();
-    let mut report = File::options()
-        .create(true)
-        .append(true)
-        .open(std::env::var(REPORT).unwrap())
-        .unwrap();
+    let report = open_report();
     #[expect(
         clippy::zombie_processes,
         reason = "reaped below with waitpid, which also reports stops"
@@ -276,19 +276,19 @@ fn run_job() {
         .spawn()
         .unwrap();
     let job = Pid::from_child(&job);
-    writeln!(report, "PID {}", job.as_raw_nonzero()).unwrap();
+    append_report_line(&report, &format!("PID {}", job.as_raw_nonzero()));
     let stdin = std::io::stdin();
     tcsetpgrp(&stdin, job).unwrap();
     loop {
         let (_, status) = waitpid(Some(job), WaitOptions::UNTRACED).unwrap().unwrap();
         tcsetpgrp(&stdin, getpgrp()).unwrap();
         if let Some(signal) = status.stopping_signal() {
-            writeln!(report, "STOPPED {signal} {}", terminal_mode()).unwrap();
+            append_report_line(&report, &format!("STOPPED {signal} {}", terminal_mode()));
             tcsetpgrp(&stdin, job).unwrap();
             kill_process_group(job, Signal::CONT).unwrap();
             continue;
         }
-        writeln!(report, "JOB {:?}", status.exit_status()).unwrap();
+        append_report_line(&report, &format!("JOB {:?}", status.exit_status()));
         return;
     }
 }
