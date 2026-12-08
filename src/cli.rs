@@ -2,4 +2,4 @@
 
 pub mod args;
 mod run;
-pub use run::entrypoint;
+pub use run::{command, entrypoint, run_command};

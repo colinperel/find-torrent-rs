@@ -48,20 +48,33 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
-    let args = match parse_args(argv) {
-        Ok(args) => args,
-        Err(error) => {
-            if error.use_stderr() {
-                let msg = terminal_lines(&error.to_string()).join("\n");
-                let _ = writeln!(io::stderr().lock(), "{msg}");
-                return 2;
-            }
-            // Help and version contain only static text and a sanitized config path.
-            // Leave clap’s indentation and column alignment intact.
-            let _ = write!(io::stdout().lock(), "{error}");
-            return 0;
+    match command(argv) {
+        Ok(args) => run_command(args, host),
+        Err(code) => code,
+    }
+}
+
+/// Parse once, emitting help/version or a safe usage error. The binary uses
+/// the parsed frontend to select its terminal owner before starting workers.
+pub fn command<I, T>(argv: I) -> std::result::Result<Arguments, u8>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    parse_args(argv).map_err(|error| {
+        if error.use_stderr() {
+            let msg = terminal_lines(&error.to_string()).join("\n");
+            let _ = writeln!(io::stderr().lock(), "{msg}");
+            return 2;
         }
-    };
+        // Help and version contain only static text and a sanitized config path.
+        // Leave clap’s indentation and column alignment intact.
+        let _ = write!(io::stdout().lock(), "{error}");
+        0
+    })
+}
+
+pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
     let ui = TerminalUi::new(args.no_color, args.json_output);
     let settings = match load_settings(args.remote, host) {
         Ok(settings) => settings,

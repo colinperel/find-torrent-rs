@@ -1,4 +1,4 @@
-use find_torrent::{cli::entrypoint, config::HostDefaults};
+use find_torrent::{cli, config::HostDefaults};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -6,9 +6,21 @@ fn main() -> ExitCode {
     // else of the program runs.
     #[cfg(unix)]
     readline_ffi::run_child_if_requested();
-    let program = || entrypoint(std::env::args_os(), &HostDefaults::default());
+    let args = match cli::command(std::env::args_os()) {
+        Ok(args) => args,
+        Err(code) => return code.into(),
+    };
+    // The fullscreen UI owns its terminal; it never reads a CLI prompt.
+    // It and any local browser opener inherit the caller's original mask.
     #[cfg(unix)]
-    let code = with_readline(program);
+    let tui = args.tui;
+    let program = move || cli::run_command(args, &HostDefaults::default());
+    #[cfg(unix)]
+    let code = if tui {
+        program()
+    } else {
+        with_readline(program)
+    };
     #[cfg(not(unix))]
     let code = program();
     code.into()
