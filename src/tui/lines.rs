@@ -578,12 +578,12 @@ pub fn zero_results_text(
                 scope.push_str(&format!("; {failed} failed"));
             }
             scope + "; no usable releases returned"
-        } else if outcome.other_episodes > 0 && outcome.releases.is_empty() {
+        } else if outcome.other_episodes > 0 && outcome.is_empty() {
             "no returned title confirms this show and episode".to_owned()
         } else if prepared.deduplicated_count == 0 {
             format!(
                 "{} {}; none pass the filters",
-                grouped(outcome.releases.len()),
+                grouped(outcome.len()),
                 if outcome.other_episodes > 0 {
                     "exact listings"
                 } else {

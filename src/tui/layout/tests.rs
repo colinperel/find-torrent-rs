@@ -1,11 +1,13 @@
 use super::{Body, Control, ControlId, Controls, Dropdown, Focus, Input, View, render};
 use crate::{
-    models::{Release, ReleaseProtocol, SortOrder},
+    models::{ProtocolFilter, Release, ReleaseProtocol, SortOrder},
     results::Suspicion,
     tui::{
         footer::{Action, Hint},
         lines::{self, Summary},
         presentation::{ERROR, wrap_text},
+        rows::RowModel,
+        state::{SearchOutcome, SearchRequest, TuiFilters},
         table_view::{GroupBadge, TableRow, TableView},
     },
 };
@@ -45,6 +47,55 @@ fn row(buf: &Buffer, y: u16) -> String {
     (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
 }
 
+fn fixture_release() -> Release {
+    Release {
+        title: "架空 Movie.2024.2160p.WEB-DL.DV.HDR10+.HEVC.DDP5.1-GROUP".into(),
+        indexer: "Fixture Indexer\x1b[31m".into(),
+        protocol: ReleaseProtocol::Torrent,
+        seeders: Some(481.into()),
+        size_bytes: Some((5u64 << 30).into()),
+        published: None,
+        info_hash: Some("SYNTHETIC-HASH".into()),
+        guid: Some("synthetic-guid".into()),
+        indexer_id: Some(1.into()),
+        leechers: Some(50.into()),
+        files: Some(2.into()),
+        category: Some("Movies".into()),
+        magnet_url: None,
+        download_url: None,
+        info_url: None,
+    }
+}
+
+#[test]
+fn zero_result_screen_distinguishes_missing_and_filtered_exact_listings() {
+    let request = SearchRequest::new("Fixture Show S01E03", false, None, None);
+    let filters = TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 1000.into(), None);
+    let mut rows = RowModel::new(20, true);
+    let mut term = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    for (releases, expected) in [
+        (vec![], "no returned title confirms this show and episode"),
+        (
+            vec![fixture_release(), fixture_release()],
+            "2 exact listings; none pass the filters",
+        ),
+    ] {
+        let mut outcome = SearchOutcome::new(request.clone(), releases, None);
+        outcome.other_episodes = 2;
+        rows.derive(Some(outcome), &filters, |_| 20);
+        let pane = lines::zero_results_text(&request, &rows, &filters);
+        let view = view(Body::Pane(&pane), &[]);
+        term.draw(|frame| {
+            render(frame, &view);
+        })
+        .unwrap();
+        assert!(
+            (0..16).any(|y| row(term.backend().buffer(), y).contains(expected)),
+            "{expected}"
+        );
+    }
+}
+
 #[test]
 fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     let hints = [
@@ -75,26 +126,15 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
         "██████   ██████"
     );
 
-    let release = Release {
-        title: "架空 Movie.2024.2160p.WEB-DL.DV.HDR10+.HEVC.DDP5.1-GROUP".into(),
-        indexer: "Fixture Indexer\x1b[31m".into(),
-        protocol: ReleaseProtocol::Torrent,
-        seeders: Some(481.into()),
-        size_bytes: Some((5u64 << 30).into()),
-        published: None,
-        info_hash: Some("SYNTHETIC-HASH".into()),
-        guid: Some("synthetic-guid".into()),
-        indexer_id: Some(1.into()),
-        leechers: Some(50.into()),
-        files: Some(2.into()),
-        category: Some("Movies".into()),
-        magnet_url: None,
-        download_url: None,
-        info_url: None,
-    };
+    let outcome = SearchOutcome::new(
+        SearchRequest::new("Movie", false, None, None),
+        vec![fixture_release()],
+        None,
+    );
+    let release = outcome.listings().next().unwrap().release.as_ref();
     let now = Utc.with_ymd_and_hms(2026, 10, 17, 12, 0, 0).unwrap();
     let rows = [TableRow {
-        release: &release,
+        release,
         position: 1,
         picked: true,
         grabbed: false,
@@ -137,7 +177,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     );
     let table = source.prepare(80);
     let details = lines::details_text(
-        &release,
+        release,
         Some("Movie (2024)"),
         Some(&Suspicion::Archive("rar")),
         80,
@@ -165,7 +205,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
             airdates_failed: false,
         },
     );
-    results.selection = lines::selection_text(&[&release], 1);
+    results.selection = lines::selection_text(&[release], 1);
     results.details = &details;
     results.no_color = true;
     let mut measured = None;
