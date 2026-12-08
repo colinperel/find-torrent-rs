@@ -172,13 +172,13 @@ fn directories(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     for entry in root.read_dir()? {
         let entry = entry?;
         let path = entry.path();
-        if let Ok(name) = entry.file_name().into_string()
-            && path.is_dir()
-        {
-            directories.push((name, path));
+        if path.is_dir() {
+            // Keep I/O on the native path. Undecodable bytes act as token separators;
+            // a UTF-8 display label can only show their replacement characters.
+            directories.push((entry.file_name().to_string_lossy().into_owned(), path));
         }
     }
-    directories.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    directories.sort_unstable_by(|a, b| a.1.file_name().cmp(&b.1.file_name()));
     Ok(directories)
 }
 
@@ -201,14 +201,8 @@ fn scan_episodes(dir: &Path, series: &mut Series, visit_subfolder: bool) {
                 Ok(kind)
             }
         });
-        let kind = match file_type {
-            Ok(kind) => kind,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                series.incomplete = true;
-                continue;
-            }
-        };
+        // A broken or otherwise unstatable entry does not make its directory unreadable.
+        let Ok(kind) = file_type else { continue };
         if kind.is_dir() && visit_subfolder {
             scan_episodes(&path, series, false);
         } else if kind.is_file()
@@ -220,9 +214,11 @@ fn scan_episodes(dir: &Path, series: &mut Series, visit_subfolder: bool) {
                         .iter()
                         .any(|candidate| ext.eq_ignore_ascii_case(candidate))
                 })
-            && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            && let Some(stem) = path.file_stem()
         {
-            for (season, number) in indexed_episodes(stem) {
+            // Keep the native path for I/O. Replacement characters are only parser input;
+            // the display label still comes from the canonical series folder.
+            for (season, number) in indexed_episodes(&stem.to_string_lossy()) {
                 if season == 0 {
                     series.specials.insert(number);
                 } else {
@@ -256,7 +252,7 @@ pub fn episode_progress(
 ) -> EpisodeProgress {
     let coverage = schedule.episode_coverage(today);
     let missing: BTreeSet<_> = coverage.aired.difference(owned).copied().collect();
-    let frontier = owned.last().copied().filter(|ep| ep.0 > 0);
+    let frontier = owned.last().copied();
     let backlog = missing
         .iter()
         .copied()

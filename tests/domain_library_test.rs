@@ -324,8 +324,16 @@ fn next_aired_crosses_seasons_without_queuing_backlog_specials_or_future() {
         assert_eq!(progress.upcoming, [(future, (2, 2)), (future, (3, 1))]);
         assert_eq!(progress.future(), Some((future, (2, 2))));
         assert!(progress.dates_incomplete);
+        // Direct callers may include specials in their inventory. They count as an
+        // owned frontier, but a special can never itself be a missing or ready episode.
+        let specials = episode_progress(&schedule, &BTreeSet::from([(0, 8)]), today());
         assert_eq!(
-            episode_progress(&schedule, &BTreeSet::from([(0, 8)]), today()).ready,
+            specials.ready,
+            (status == Some("Running")).then_some((1, 1))
+        );
+        assert!(specials.backlog.is_empty());
+        assert_eq!(
+            episode_progress(&schedule, &BTreeSet::new(), today()).ready,
             None
         );
     }
@@ -767,6 +775,62 @@ fn tv_scan_owns_only_regular_videos_including_valid_symlinks() {
     for n in [5, 9] {
         assert_eq!(index.match_title(&format!("Fixture Show S01E{n:02}")), None);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_loop_does_not_make_the_series_scan_incomplete() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempdir().unwrap();
+    own(root.path(), "Fixture Show", [(1, 1)]);
+    let filename = "Fixture Show S01E09.mkv";
+    symlink(filename, root.path().join("Fixture Show").join(filename)).unwrap();
+    let library = tv(root.path());
+    let index = library.episodes().unwrap();
+    assert_eq!(index.episode_count(), 1);
+    assert_eq!(index.match_title("Fixture Show S01E09"), None);
+    let schedule = schedule("Fixture Show", [((1, 1), aired())], None, []);
+    assert_eq!(
+        &*show_status(&library, &schedule, 120),
+        "Fixture Show · library complete: 1 of 1 aired"
+    );
+}
+
+// The macOS test filesystem rejects these names with EILSEQ.
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_media_paths_preserve_episode_identity_and_duplicate_series_state() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let root = tempdir().unwrap();
+    let series = root.path().join("Fixture Show");
+    fs::create_dir(&series).unwrap();
+    let path = series.join(OsStr::from_bytes(b"unrelated \xff S01E01.mkv"));
+    File::create(path).unwrap();
+    let alias = root.path().join(OsStr::from_bytes(b"Fixture Show\xff"));
+    fs::create_dir(&alias).unwrap();
+    touch(&alias, "S01E09.mkv");
+    let standalone = root.path().join(OsStr::from_bytes(b"Standalone \xff Show"));
+    touch(&standalone, "S02E03.mkv");
+    let other = root.path().join(OsStr::from_bytes(b"Other \xff Show"));
+    touch(&other, "S02E04.mkv");
+    let index = EpisodeIndex::scan(root.path()).unwrap();
+    assert_eq!(index.episode_count(), 4);
+    assert_eq!(index.series().len(), 3);
+    let fixture = &index.series()[&["fixture".to_owned(), "show".to_owned()][..]];
+    assert!(fixture.is_incomplete());
+    assert_eq!(fixture.episodes(), &BTreeSet::from([(1, 1), (1, 9)]));
+    for (title, label) in [
+        ("Fixture Show S01E01", "Fixture Show - S01E01"),
+        ("Fixture Show S01E09", "Fixture Show - S01E09"),
+        ("Standalone Show S02E03", "Standalone � Show - S02E03"),
+        ("Other Show S02E04", "Other � Show - S02E04"),
+    ] {
+        assert_eq!(index.match_title(title).as_deref(), Some(label));
+    }
+    assert_eq!(index.match_title("Standalone Show S02E04"), None);
+    assert_eq!(index.match_title("Other Show S02E03"), None);
 }
 
 #[test]
