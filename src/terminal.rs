@@ -28,12 +28,13 @@
 //! the two table shapes used here (headed SIMPLE_HEAD without edges, and a
 //! collapsed-padding grid) with horizontal padding only; the all-unwrappable
 //! collapse path only; styles reduced to bold, dim, and standard foreground
-//! colors; per-character widths from `unicode-width`; explicit signed
+//! colors; shared versioned Rich cell widths; explicit signed
 //! arithmetic; and console widths capped at `MAX_CONSOLE_WIDTH`.
 
 use crate::formatting::{
-    SeedTier, confirmation_summary, ellipsize, ellipsize_middle, grouped, human_age, human_size,
-    printable, seed_tier, shared_target_omissions, terminal_lines, terminal_text,
+    SeedTier, cell_len, cell_spans, confirmation_summary, ellipsize, ellipsize_middle, grouped,
+    human_age, human_size, measure_cells, printable, seed_tier, shared_target_omissions,
+    terminal_lines, terminal_text,
 };
 use crate::library::LibraryScan;
 use crate::models::{
@@ -50,7 +51,6 @@ use std::time::Duration;
 
 mod input;
 pub use input::{LineEditor, Terminal, install_line_editor};
-use unicode_width::UnicodeWidthChar;
 
 /// Width of piped output when `COLUMNS` is unset.
 const PIPE_WIDTH: usize = 200;
@@ -1159,14 +1159,6 @@ impl Ansi {
     }
 }
 
-fn char_cells(c: char) -> usize {
-    c.width().unwrap_or(0)
-}
-
-fn cell_len(s: &str) -> usize {
-    s.chars().map(char_cells).sum()
-}
-
 /// Characters with their resolved styles, plus the text's own base style,
 /// which (as with Rich's `Text(..., style=...)`) underlies everything later
 /// appended to it.
@@ -1196,7 +1188,7 @@ impl Text {
     }
 
     fn cells(&self) -> usize {
-        self.0.iter().map(|&(c, _)| char_cells(c)).sum()
+        measure_cells(self.0.iter().map(|&(c, _)| c))
     }
 
     fn with_base(mut self, base: Style) -> Self {
@@ -1239,22 +1231,28 @@ fn set_cell_size(text: &Text, total: isize) -> Text {
         return Text::default();
     }
     let total = total as usize;
-    let mut out = Text::default();
+    let measured = text.cells();
+    if measured <= total {
+        let mut out = text.clone();
+        out.0
+            .extend(std::iter::repeat_n((' ', PLAIN), total - measured));
+        return out;
+    }
     let mut used = 0;
-    for &(c, style) in &text.0 {
-        let width = char_cells(c);
-        if used + width > total {
-            if used < total {
-                out.0.push((' ', style));
-                used += 1;
-            }
+    let mut end = 0;
+    for (next, cells) in cell_spans(text.0.iter().map(|&(c, _)| c)) {
+        if used + cells > total {
             break;
         }
-        out.0.push((c, style));
-        used += width;
+        used += cells;
+        end = next;
     }
-    out.0
-        .extend(std::iter::repeat_n((' ', PLAIN), total - used));
+    let mut out = Text(text.0[..end].to_vec(), text.1);
+    if used < total {
+        let style = text.0.get(end).map_or(PLAIN, |&(_, style)| style);
+        out.0
+            .extend(std::iter::repeat_n((' ', style), total - used));
+    }
     out
 }
 
@@ -1296,7 +1294,7 @@ fn divide_line(chars: &[char], width: isize, fold: bool) -> Vec<usize> {
     let mut breaks = Vec::new();
     let mut offset: isize = 0;
     let mut position = 0;
-    let cells = |s: &[char]| s.iter().map(|&c| char_cells(c)).sum::<usize>() as isize;
+    let cells = |s: &[char]| measure_cells(s.iter().copied()) as isize;
     while position < chars.len() {
         let mut start = position;
         let mut end = position;
@@ -1349,16 +1347,17 @@ fn divide_line(chars: &[char], width: isize, fold: bool) -> Vec<usize> {
 fn chop_cells(word: &[char], width: usize) -> Vec<&[char]> {
     let mut lines = Vec::new();
     let (mut start, mut used) = (0, 0);
-    for (index, &c) in word.iter().enumerate() {
-        let cells = char_cells(c);
-        if used + cells > width && index > start {
+    let mut index = 0;
+    for (end, cells) in cell_spans(word.iter().copied()) {
+        if used + cells > width {
             lines.push(&word[start..index]);
             start = index;
             used = 0;
         }
         used += cells;
+        index = end;
     }
-    if start < word.len() {
+    if used != 0 {
         lines.push(&word[start..]);
     }
     lines
