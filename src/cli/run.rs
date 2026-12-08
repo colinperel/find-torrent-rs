@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::sync::Arc;
 
 use crate::airdates::{ShowSchedule, fetch_schedule, local_today, lookup_show};
 use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
@@ -189,15 +190,11 @@ async fn optional_schedule(base: Option<&url::Url>, name: Option<&str>) -> Optio
 
 /// Join both even on error: a filesystem worker must not outlive the search
 /// that scheduled it. Only the foreground task reports the scan warnings.
-async fn with_library<T, U, F>(
+async fn with_library<T>(
     scan: impl FnOnce() -> (LibraryScan, Vec<String>) + Send + 'static,
     search: impl Future<Output = Result<T>>,
-    warn: impl Fn(&str) -> io::Result<()>,
-    ready: impl FnOnce(T, LibraryScan) -> F,
-) -> Result<U>
-where
-    F: Future<Output = Result<U>>,
-{
+    mut warn: impl FnMut(&str) -> io::Result<()>,
+) -> Result<(T, LibraryScan)> {
     let (found, library) = tokio::join!(search, tokio::task::spawn_blocking(scan));
     let found = found?;
     let (library, warnings) =
@@ -205,7 +202,7 @@ where
     for warning in warnings {
         warn(&warning)?;
     }
-    ready(found, library).await
+    Ok((found, library))
 }
 
 async fn run(
@@ -216,8 +213,8 @@ async fn run(
 ) -> Result<u8> {
     let prowlarr =
         ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
-    let scan_settings = settings.clone();
-    let settings = &settings;
+    let settings = Arc::new(settings);
+    let scan_settings = Arc::clone(&settings);
     let searching = async {
         let early = lookup_show(&args.query, &[]);
         let (found, schedule) = tokio::join!(
@@ -234,65 +231,59 @@ async fn run(
         };
         Ok((found, schedule))
     };
-    with_library(
+    let ((found, schedule), library) = with_library(
         move || scan_libraries(&scan_settings),
         searching,
         |msg| ui.warning(msg),
-        |(found, schedule), library| async move {
-            let today = local_today();
-            let flags = |r: &Release| suspicion(r, schedule.as_ref(), today);
-            let mut filters = launch.filters.clone();
-            // JSON reveals suspect rows regardless of the human view setting.
-            if args.json_output {
-                filters.hide_suspect = false;
-            }
-            let prepared = filter_results(
-                &found.releases,
-                &filters,
-                Overlays {
-                    suspect: Some(&flags),
-                    ..Default::default()
-                },
-            );
-            let rows: Vec<_> = prepared
-                .displayed(args.show.unwrap_or(20))
-                .iter()
-                .map(|&i| {
-                    let release = &found.releases[i];
-                    DisplayRow {
-                        release,
-                        library_match: library.match_title(
-                            &release.title,
-                            schedule.as_ref(),
-                            today,
-                        ),
-                        suspect: prepared.flags[i].as_ref(),
-                    }
-                })
-                .collect();
-            if args.json_output {
-                json_output(&rows)?;
-                return Ok(u8::from(rows.is_empty()));
-            }
-            ui.render_results(&Listing {
-                query: &args.query,
-                browse: args.browse,
-                launch,
-                results: &prepared,
-                matched_indexers: found.matched_indexers.as_deref(),
-                library: &library,
-                rows: &rows,
-            })?;
-            if let Some(status) = library.show_status(schedule.as_ref(), today, ui.width()) {
-                ui.show_status(&status)?;
-            }
-            if rows.is_empty() {
-                return Ok(1);
-            }
-            grab_releases(args, settings, &rows, ui).await
-        },
     )
-    .await
+    .await?;
+    let today = local_today();
+    let flags = |r: &Release| suspicion(r, schedule.as_ref(), today);
+    let mut filters = launch.filters.clone();
+    // JSON reveals suspect rows regardless of the human view setting.
+    if args.json_output {
+        filters.hide_suspect = false;
+    }
+    let prepared = filter_results(
+        &found.releases,
+        &filters,
+        Overlays {
+            suspect: Some(&flags),
+            ..Default::default()
+        },
+    );
+    let rows: Vec<_> = prepared
+        .displayed(args.show.unwrap_or(20))
+        .iter()
+        .map(|&i| {
+            let release = &found.releases[i];
+            DisplayRow {
+                release,
+                library_match: library.match_title(&release.title, schedule.as_ref(), today),
+                suspect: prepared.flags[i].as_ref(),
+            }
+        })
+        .collect();
+    if args.json_output {
+        json_output(&rows)?;
+        return Ok(u8::from(rows.is_empty()));
+    }
+    ui.render_results(&Listing {
+        query: &args.query,
+        browse: args.browse,
+        launch,
+        results: &prepared,
+        matched_indexers: found.matched_indexers.as_deref(),
+        library: &library,
+        rows: &rows,
+    })?;
+    if let Some(status) = library.show_status(schedule.as_ref(), today, ui.width()) {
+        ui.show_status(&status)?;
+    }
+    if rows.is_empty() {
+        return Ok(1);
+    }
+    grab_releases(args, &settings, &rows, ui).await
 }
 
 fn json_output(rows: &[DisplayRow<'_>]) -> io::Result<()> {
@@ -452,7 +443,6 @@ async fn grab_releases(
 mod tests {
     use super::*;
     use std::{
-        cell::RefCell,
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -466,7 +456,7 @@ mod tests {
     async fn scan_overlaps_search_and_warns_before_render() {
         let (walk, walked) = oneshot::channel();
         let (search, searching) = mpsc::channel();
-        let events = RefCell::new(Vec::new());
+        let mut warnings = Vec::new();
         let outcome = with_library(
             move || {
                 walk.send(()).unwrap();
@@ -484,17 +474,13 @@ mod tests {
                 Ok(())
             },
             |warning| {
-                events.borrow_mut().push(warning.to_owned());
-                Ok(())
-            },
-            |(), _| async {
-                events.borrow_mut().push("render".into());
+                warnings.push(warning.to_owned());
                 Ok(())
             },
         )
         .await;
         outcome.unwrap();
-        assert_eq!(events.into_inner(), ["library check skipped", "render"]);
+        assert_eq!(warnings, ["library check skipped"]);
     }
 
     #[tokio::test]
@@ -518,11 +504,6 @@ mod tests {
                 Err::<(), _>(Failure::Operational("search failed".into()))
             },
             |_| panic!("unexpected warning"),
-            |(), _| {
-                std::future::ready(Err::<(), _>(Failure::Operational(
-                    "unexpected render".into(),
-                )))
-            },
         );
         tokio::pin!(work);
         tokio::select! {
