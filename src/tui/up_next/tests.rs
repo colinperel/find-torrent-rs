@@ -306,3 +306,88 @@ fn episode_labels_pad_to_two_digits_and_keep_large_numbers() {
     assert_eq!(episode_label(&Episode::new(1, 4)), "S01E04");
     assert_eq!(episode_label(&Episode::new(12, 123)), "S12E123");
 }
+
+// R1 / oracle pilot: the screen binds plain `r`, `i`, `a` and Esc; Ctrl+R,
+// Alt+A and friends are other keys. The show list wraps like OptionList.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn up_next_binds_plain_keys_and_its_list_wraps() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 80, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    let mods = [
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SUPER,
+    ];
+    for code in ['r', 'a', 'i']
+        .map(KeyCode::Char)
+        .into_iter()
+        .chain([KeyCode::Esc, KeyCode::Enter])
+    {
+        for m in mods {
+            h.press(&[KeyEvent::new(code, m)]);
+        }
+    }
+    h.settle().await;
+    assert!(!checking(&h));
+    assert_eq!(tvmaze_requests(&fake), 0, "Ctrl+R checks nothing");
+    assert!(matches!(h.workflows.modals().top(), Some(Modal::UpNext(_))));
+    assert!(h.effects.is_empty(), "{:?}", h.effects);
+    let rows = dialog(&h).library.rows.len();
+    assert_eq!(dialog(&h).highlighted(), 0);
+    h.press(&[key(KeyCode::Up)]);
+    assert_eq!(dialog(&h).highlighted(), rows - 1);
+    h.press(&[key(KeyCode::Down)]);
+    assert_eq!(dialog(&h).highlighted(), 0);
+    h.press(&[key(KeyCode::PageUp)]);
+    assert_eq!(dialog(&h).highlighted(), 0, "pages do not wrap");
+}
+
+// R1 / oracle: an aired episode past u32 is still a target: the oracle
+// searches it and lands an exact, empty result that Enter opens; there is
+// no phantom row that never searches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_episode_past_u32_searches_and_lands_an_openable_empty_result() {
+    let fake = Fake::start().await;
+    let root = tempfile::tempdir().expect("library root");
+    let show = root.path().join("Huge");
+    std::fs::create_dir_all(&show).expect("series folder");
+    std::fs::write(show.join("Huge.S01E01.mkv"), "").expect("episode file");
+    {
+        let mut state = fake.state();
+        state.tvmaze_catalog.push(json!({
+            "name": "Huge", "id": 1, "status": "Running", "_embedded": {"episodes": [
+                {"season": 1, "number": 1, "airdate": "2026-10-01"},
+                {"season": 1, "number": 9_999_999_999u64, "airdate": "2026-10-20"},
+            ]},
+        }));
+        state.search_payloads.insert(1, vec![json!({
+            "title": "Huge S01E01 1080p", "indexer": "Fixture One", "protocol": "torrent",
+            "guid": "h", "infoHash": "h", "indexerId": 1, "seeders": 10, "size": 1_000_000_000u64,
+        })]);
+    }
+    let library = Arc::new(LibraryScan::new(None, EpisodeIndex::scan(root.path())));
+    let mut h = Harness::new(&fake, true, 80, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    assert!(h.text().contains("ready S01E9999999999"), "{}", h.text());
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(fake.search_queries(), ["Huge S01E9999999999"]);
+    assert!(
+        h.text().contains("S01E9999999999 · 0 exact listings"),
+        "{}",
+        h.text()
+    );
+    h.press(&[key(KeyCode::Enter)]);
+    let Some(Effect::OpenEpisodeResults(outcome)) = h.effects.last() else {
+        panic!("{:?}", h.effects)
+    };
+    assert!(outcome.is_empty());
+    assert_eq!(fake.search_queries().len(), 1, "the cached result opens");
+}

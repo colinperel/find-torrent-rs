@@ -30,9 +30,9 @@ use crate::library::{EpisodeProgress, LibraryScan, episode_progress};
 use crate::models::{Magnitude, category_ids};
 use crate::titles::EpisodeTarget;
 use crate::tui::dialogs::chrome::{
-    Scroll, Sheet, SheetSpec, centered, default_width, draw_lines, draw_scrollbar, frame_box,
-    percent,
+    Scroll, Sheet, SheetSpec, centered, default_width, draw_lines, frame_box, percent,
 };
+use crate::tui::dialogs::options::OptionList;
 use crate::tui::dialogs::{Mailbox, WorkflowMsg};
 use crate::tui::presentation::{BOLD, wrap_text};
 use crate::tui::search::{Post, SearchController, SearchMessage, SearchUpdate, Spawn};
@@ -255,8 +255,7 @@ pub struct UpNext {
     queue: VecDeque<usize>,
     current: Option<usize>,
     search: SearchController,
-    highlighted: usize,
-    offset: usize,
+    list: OptionList,
 }
 
 /// What a key did to Up Next.
@@ -353,8 +352,7 @@ impl UpNextHost {
             queue: VecDeque::new(),
             current: None,
             search,
-            highlighted,
-            offset: 0,
+            list: OptionList::new(Some(highlighted)),
         })
     }
 
@@ -420,24 +418,25 @@ impl UpNextHost {
         }
     }
 
+    /// An unmodified key (see [`crate::tui::dialogs::plain`]): the
+    /// screen's `r`, `i`, `a` and Esc, then the focused show list.
     pub(crate) fn key(&mut self, up_next: &mut UpNext, code: KeyCode, screen: Rect) -> UpNextReply {
         match code {
             KeyCode::Char('r') => self.check(up_next),
             KeyCode::Char('i') => {
-                if let Some(row) = up_next.library.rows.get(up_next.highlighted) {
+                if let Some(row) = up_next.library.rows.get(up_next.highlighted()) {
                     return UpNextReply::Details(ScheduleDetails::new(row));
                 }
             }
             KeyCode::Char('a') => up_next.all_ready(),
             KeyCode::Esc => return up_next.back(),
-            KeyCode::Enter => return up_next.select(up_next.highlighted),
-            KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Home
-            | KeyCode::End
-            | KeyCode::PageUp
-            | KeyCode::PageDown => up_next.move_highlight(code, screen),
-            _ => {}
+            KeyCode::Enter => return up_next.select(up_next.highlighted()),
+            code => {
+                let layout = up_next.layout(screen);
+                let heights: Vec<usize> = layout.options.iter().map(Vec::len).collect();
+                let count = up_next.library.rows.len();
+                up_next.list.key(code, count, &heights, layout.list_rows);
+            }
         }
         UpNextReply::Stay
     }
@@ -534,7 +533,7 @@ impl UpNext {
     }
 
     pub fn highlighted(&self) -> usize {
-        self.highlighted
+        self.list.highlighted().unwrap_or(0)
     }
 
     fn busy(&self) -> bool {
@@ -624,20 +623,18 @@ impl UpNext {
 
     fn start_next(&mut self) {
         while let Some(index) = self.queue.pop_front() {
-            let row = &mut self.library.rows[index];
-            let Some(target) = row.target().cloned() else {
+            let row = &self.library.rows[index];
+            let Some(target) = row.target() else {
                 continue;
             };
-            let label = episode_label(&target);
-            let Episode(season, number) = &target;
-            let (Ok(season), Ok(episode)) = (
-                u32::try_from(season.as_biguint()),
-                u32::try_from(number.as_biguint()),
-            ) else {
-                // No release title can name an episode this far out.
-                row.note = format!("{label} · 0 exact listings");
-                continue;
-            };
+            let label = episode_label(target);
+            let Episode(season, number) = target;
+            // Release titles name at most season 99 and episode 999, so a
+            // coordinate beyond u32 saturates to a target no listing matches,
+            // as the oracle's unbounded one matches none: the search still
+            // runs and lands a completed, empty exact result.
+            let coordinate = |n: &Magnitude| u32::try_from(n.as_biguint()).unwrap_or(u32::MAX);
+            let (season, episode) = (coordinate(season), coordinate(number));
             self.current = Some(index);
             let request = SearchRequest {
                 query: format!("{} {label}", row.name),
@@ -715,7 +712,7 @@ impl UpNext {
             self.current = None;
             self.status = "Search cancelled · completed results kept".into();
         } else {
-            self.library.cursor = self.highlighted;
+            self.library.cursor = self.highlighted();
             return UpNextReply::Close;
         }
         UpNextReply::Stay
@@ -758,100 +755,34 @@ impl UpNext {
         }
     }
 
-    fn move_highlight(&mut self, code: KeyCode, screen: Rect) {
-        let last = self.library.rows.len().saturating_sub(1);
-        let page = self.layout(screen).list_rows.max(1);
-        self.highlighted = match code {
-            KeyCode::Up => self.highlighted.saturating_sub(1),
-            KeyCode::Down => (self.highlighted + 1).min(last),
-            KeyCode::Home => 0,
-            KeyCode::End => last,
-            KeyCode::PageUp => self.highlighted.saturating_sub(page),
-            KeyCode::PageDown => (self.highlighted + page).min(last),
-            _ => self.highlighted,
-        };
-    }
-
     pub(crate) fn draw(&mut self, buf: &mut Buffer, screen: Rect) {
         let layout = self.layout(screen);
         frame_box(buf, layout.rect);
         let area = layout.content;
+        let rows = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
         let mut y = area.y;
         let mut band = |lines: &[Line<'_>], y: &mut u16| {
-            let rows = Rect {
+            let band = Rect {
                 y: *y,
-                height: lines.len() as u16,
+                height: rows(lines.len()),
                 ..area
             }
             .intersection(area);
-            draw_lines(buf, rows, lines, 0);
-            *y += lines.len() as u16;
+            draw_lines(buf, band, lines, 0);
+            *y = y.saturating_add(rows(lines.len()));
         };
         band(&[Line::styled("Up Next", BOLD)], &mut y);
         band(&layout.status, &mut y);
         let list = Rect {
             y,
-            height: layout.list_rows as u16,
+            height: rows(layout.list_rows),
             ..area
         }
         .intersection(area);
-        let rows: Vec<(usize, &Line<'static>)> = layout
-            .options
-            .iter()
-            .enumerate()
-            .flat_map(|(i, lines)| lines.iter().map(move |line| (i, line)))
-            .collect();
-        let first = rows
-            .iter()
-            .position(|(i, _)| *i == self.highlighted)
-            .unwrap_or(0);
-        let last = rows
-            .iter()
-            .rposition(|(i, _)| *i == self.highlighted)
-            .unwrap_or(first);
-        if first < self.offset {
-            self.offset = first;
-        } else if last >= self.offset + layout.list_rows {
-            self.offset = last + 1 - layout.list_rows.max(1);
-        }
-        self.offset = self.offset.min(rows.len().saturating_sub(layout.list_rows));
-        let scrolls = rows.len() > layout.list_rows;
-        let text_width = list.width.saturating_sub(u16::from(scrolls));
-        for (row, (i, line)) in rows
-            .iter()
-            .skip(self.offset)
-            .take(layout.list_rows)
-            .enumerate()
-        {
-            let at = Rect {
-                x: list.x,
-                y: list.y + row as u16,
-                width: text_width,
-                height: 1,
-            };
-            if *i == self.highlighted {
-                buf.set_style(at, HIGHLIGHT);
-                let mut line = (*line).clone();
-                for span in &mut line.spans {
-                    span.style = span.style.patch(HIGHLIGHT);
-                }
-                buf.set_line(at.x, at.y, &line, at.width);
-            } else {
-                buf.set_line(at.x, at.y, line, at.width);
-            }
-        }
-        draw_scrollbar(
-            buf,
-            list.right().saturating_sub(1),
-            list.y,
-            layout.list_rows,
-            rows.len(),
-            self.offset,
-        );
-        let y = list.y + layout.list_rows as u16;
+        self.list.draw(buf, list, &layout.options, HIGHLIGHT);
         let hints = Rect {
-            y,
-            height: layout.hints.len() as u16,
+            y: y.saturating_add(rows(layout.list_rows)),
+            height: rows(layout.hints.len()),
             ..area
         }
         .intersection(area);

@@ -1,6 +1,6 @@
 //! Ctrl+R: filter a snapshot of query history and run the chosen query.
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
@@ -8,7 +8,8 @@ use ratatui::{
     text::Line,
 };
 
-use super::chrome::{centered, default_width, draw_lines, draw_scrollbar, frame_box, percent};
+use super::chrome::{centered, default_width, draw_lines, frame_box, percent};
+use super::options::OptionList;
 use crate::formatting::terminal_text;
 use crate::python::python_strip;
 use crate::titles::casefold;
@@ -42,9 +43,8 @@ pub struct HistorySearch {
     filter: Edit,
     /// Indices into `entries` that match the filter.
     matches: Vec<usize>,
-    highlighted: Option<usize>,
+    list: OptionList,
     focus: Focus,
-    offset: usize,
 }
 
 struct Layout {
@@ -62,10 +62,11 @@ impl HistorySearch {
             entries: entries.iter().rev().cloned().collect(),
             filter: Edit::new(initial_query),
             matches: Vec::new(),
-            highlighted: None,
+            list: OptionList::new(None),
             focus: Focus::Filter,
-            offset: 0,
         };
+        // Textual's Input selects its whole value when it takes focus.
+        search.filter.select_all();
         search.refilter();
         search
     }
@@ -75,8 +76,7 @@ impl HistorySearch {
         self.matches = (0..self.entries.len())
             .filter(|&i| casefold(&self.entries[i]).contains(&needle))
             .collect();
-        self.highlighted = (!self.matches.is_empty()).then_some(0);
-        self.offset = 0;
+        self.list.reset((!self.matches.is_empty()).then_some(0));
     }
 
     /// The options as shown, newest first.
@@ -89,24 +89,20 @@ impl HistorySearch {
 
     /// The highlighted option's position among the shown options.
     pub fn highlighted(&self) -> Option<usize> {
-        self.highlighted
+        self.list.highlighted()
     }
 
     pub fn filter(&self) -> &str {
         self.filter.value()
     }
 
-    fn move_by(&mut self, delta: isize) {
-        let last = self.matches.len().checked_sub(1);
-        self.highlighted = match (self.highlighted, last) {
-            (_, None) => None,
-            (None, Some(last)) => Some(if delta < 0 { last } else { 0 }),
-            (Some(at), Some(last)) => Some(at.saturating_add_signed(delta).min(last)),
-        };
+    /// The filter has focus (else the list does).
+    pub fn filter_focused(&self) -> bool {
+        self.focus == Focus::Filter
     }
 
     fn select(&self) -> HistoryReply {
-        match self.highlighted.and_then(|at| self.matches.get(at)) {
+        match self.list.highlighted().and_then(|at| self.matches.get(at)) {
             Some(&i) => HistoryReply::Run(self.entries[i].clone()),
             None => HistoryReply::Stay,
         }
@@ -118,42 +114,43 @@ impl HistorySearch {
         }
     }
 
+    /// The screen's bindings (Esc, Up/Down, Ctrl+P/Ctrl+N), focus moves,
+    /// then the focused widget: the filter's line editor or the list.
     pub(super) fn key(
         &mut self,
-        code: KeyCode,
-        mods: KeyModifiers,
+        key: KeyEvent,
         clipboard: &mut String,
         screen: Rect,
     ) -> HistoryReply {
-        let ctrl = mods == KeyModifiers::CONTROL;
-        match code {
-            KeyCode::Esc => return HistoryReply::Close,
-            KeyCode::Up if mods.is_empty() => self.move_by(-1),
-            KeyCode::Down if mods.is_empty() => self.move_by(1),
-            KeyCode::Char('p') if ctrl => self.move_by(-1),
-            KeyCode::Char('n') if ctrl => self.move_by(1),
-            KeyCode::Tab | KeyCode::BackTab => {
+        let count = self.matches.len();
+        let plain = super::plain(&key);
+        match plain {
+            Some(KeyCode::Esc) => return HistoryReply::Close,
+            Some(KeyCode::Enter) => return self.select(),
+            Some(KeyCode::Up) => self.list.step(false, count),
+            Some(KeyCode::Down) => self.list.step(true, count),
+            Some(KeyCode::Tab | KeyCode::BackTab) => {
                 self.focus = match self.focus {
                     Focus::Filter => Focus::List,
-                    Focus::List => Focus::Filter,
+                    Focus::List => {
+                        self.filter.select_all();
+                        Focus::Filter
+                    }
                 }
             }
-            KeyCode::Enter => return self.select(),
-            code if self.focus == Focus::List => {
-                let page = self.layout(screen).list_rows.max(1) as isize;
-                match code {
-                    KeyCode::Home => self.highlighted = (!self.matches.is_empty()).then_some(0),
-                    KeyCode::End => self.highlighted = self.matches.len().checked_sub(1),
-                    KeyCode::PageUp => self.move_by(-page),
-                    KeyCode::PageDown => self.move_by(page),
-                    _ => {}
-                }
+            _ if super::ctrl(&key, 'p') => self.list.step(false, count),
+            _ if super::ctrl(&key, 'n') => self.list.step(true, count),
+            Some(code) if self.focus == Focus::List => {
+                let layout = self.layout(screen);
+                let heights: Vec<usize> = layout.options.iter().map(Vec::len).collect();
+                self.list.key(code, count, &heights, layout.list_rows);
             }
-            code => {
-                if self.filter.key(code, mods, clipboard) {
-                    self.refilter();
-                }
+            _ if self.focus == Focus::Filter
+                && self.filter.key(key.code, key.modifiers, clipboard) =>
+            {
+                self.refilter();
             }
+            _ => {}
         }
         HistoryReply::Stay
     }
@@ -200,11 +197,13 @@ impl HistorySearch {
         }
     }
 
+    /// Draw the picker; the cursor position while the filter has focus and
+    /// shows.
     pub(super) fn draw(&mut self, buf: &mut Buffer, screen: Rect) -> Option<Position> {
         let layout = self.layout(screen);
         frame_box(buf, layout.rect);
         let area = layout.content;
-        let title_rows = layout.title.len() as u16;
+        let title_rows = u16::try_from(layout.title.len()).unwrap_or(u16::MAX);
         draw_lines(
             buf,
             Rect {
@@ -216,11 +215,17 @@ impl HistorySearch {
             0,
         );
         // The filter: a left rule, one cell of padding, then the text.
-        let y = area.y + title_rows;
+        let y = area.y.saturating_add(title_rows);
         let focused = self.focus == Focus::Filter;
-        let rule = if focused { ACCENT } else { MUTED };
-        if y < area.bottom() {
-            buf.set_string(area.x, y, "│", rule);
+        let rule = Rect {
+            y,
+            height: 1,
+            width: 1,
+            ..area
+        }
+        .intersection(area);
+        if !rule.is_empty() {
+            buf.set_string(rule.x, rule.y, "│", if focused { ACCENT } else { MUTED });
         }
         let field = Rect {
             x: area.x + 2,
@@ -229,72 +234,25 @@ impl HistorySearch {
             height: 1,
         }
         .intersection(area);
-        let (line, cursor) = input_line(
-            field,
-            self.filter.view(PLACEHOLDER, false),
-            focused,
-            Style::default(),
-        );
-        buf.set_line(field.x, field.y, &line, field.width);
-        // The options, highlighted one reversed.
-        let rows: Vec<(usize, Line<'static>)> = layout
-            .options
-            .iter()
-            .enumerate()
-            .flat_map(|(i, lines)| lines.iter().cloned().map(move |line| (i, line)))
-            .collect();
+        let mut cursor = None;
+        if !field.is_empty() {
+            let (line, at) = input_line(
+                field,
+                self.filter.view(PLACEHOLDER, false),
+                focused,
+                Style::default(),
+            );
+            buf.set_line(field.x, field.y, &line, field.width);
+            cursor = at;
+        }
+        // The options, the highlighted one reversed.
         let list = Rect {
-            y: y + 1,
-            height: layout.list_rows as u16,
+            y: y.saturating_add(1),
+            height: u16::try_from(layout.list_rows).unwrap_or(u16::MAX),
             ..area
         }
         .intersection(area);
-        if let Some(at) = self.highlighted {
-            let first = rows.iter().position(|(i, _)| *i == at).unwrap_or(0);
-            let last = rows.iter().rposition(|(i, _)| *i == at).unwrap_or(first);
-            if first < self.offset {
-                self.offset = first;
-            } else if last >= self.offset + layout.list_rows {
-                self.offset = last + 1 - layout.list_rows.max(1);
-            }
-        }
-        self.offset = self.offset.min(rows.len().saturating_sub(layout.list_rows));
-        let scrolls = rows.len() > layout.list_rows;
-        let text_width = list.width.saturating_sub(u16::from(scrolls));
-        for (row, (i, line)) in rows
-            .iter()
-            .skip(self.offset)
-            .take(layout.list_rows)
-            .enumerate()
-        {
-            let y = list.y + row as u16;
-            if Some(*i) == self.highlighted {
-                buf.set_style(
-                    Rect {
-                        x: list.x,
-                        y,
-                        width: text_width,
-                        height: 1,
-                    },
-                    HIGHLIGHT,
-                );
-                let mut line = line.clone();
-                for span in &mut line.spans {
-                    span.style = span.style.patch(HIGHLIGHT);
-                }
-                buf.set_line(list.x, y, &line, text_width);
-            } else {
-                buf.set_line(list.x, y, &Line::from(line.spans.clone()), text_width);
-            }
-        }
-        draw_scrollbar(
-            buf,
-            list.right().saturating_sub(1),
-            list.y,
-            layout.list_rows,
-            rows.len(),
-            self.offset,
-        );
+        self.list.draw(buf, list, &layout.options, HIGHLIGHT);
         cursor
     }
 }

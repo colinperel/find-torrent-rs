@@ -1,7 +1,7 @@
 use super::fake::{Fake, Harness, ch, ctrl, key, release, rows};
 use super::*;
 use crate::tui::presentation::plain;
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn keymap(width: usize) -> Vec<String> {
     help_keymap(width)
@@ -181,6 +181,317 @@ async fn the_history_filter_places_the_cursor_and_others_do_not() {
         "no cursor once the list has focus"
     );
 }
+fn with(code: KeyCode, mods: KeyModifiers) -> KeyEvent {
+    KeyEvent::new(code, mods)
+}
+
+fn alt(code: KeyCode) -> KeyEvent {
+    with(code, KeyModifiers::ALT)
+}
+
+fn top_name(h: &Harness) -> &'static str {
+    match h.workflows.modals().top() {
+        None => "main",
+        Some(Modal::ConfirmGrab(_)) => "confirm",
+        Some(Modal::GrabProgress(_)) => "progress",
+        Some(Modal::GrabLog(_)) => "log",
+        Some(Modal::QuitGuard(_)) => "guard",
+        Some(Modal::Help(_)) => "help",
+        Some(Modal::HistorySearch(_)) => "history",
+        Some(Modal::UpNext(_)) => "up-next",
+        Some(Modal::ScheduleDetails(_)) => "schedule",
+    }
+}
+
+/// The confirmation's button row, with the focused button marked `[…]`.
+fn buttons(h: &mut Harness) -> String {
+    let backend = ratatui::backend::TestBackend::new(h.cx.width, h.cx.height);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    let cx = h.cx;
+    terminal
+        .draw(|frame| h.workflows.render(frame, &cx))
+        .expect("draw");
+    let buffer = terminal.backend().buffer().clone();
+    for y in 0..buffer.area.height {
+        let row: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        if row.contains("n cancel") {
+            return (0..buffer.area.width)
+                .map(|x| {
+                    let cell = &buffer[(x, y)];
+                    let lit = cell.modifier.contains(ratatui::style::Modifier::REVERSED);
+                    if lit {
+                        cell.symbol().to_uppercase()
+                    } else {
+                        cell.symbol().to_owned()
+                    }
+                })
+                .collect::<String>()
+                .trim()
+                .to_owned();
+        }
+    }
+    panic!("no button row");
+}
+
+// R1 / oracle pilot: ConfirmGrabScreen's VerticalScroll is always a focus
+// stop (Textual 7 ScrollableContainer), before the buttons. From Cancel,
+// Shift+Tab focuses the body, where Enter answers nothing.
+#[tokio::test]
+async fn the_confirmation_body_is_a_focus_stop_even_when_it_fits() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &|_| None);
+    let Some(Modal::ConfirmGrab(confirm)) = h.workflows.modals().top() else {
+        panic!()
+    };
+    let sheet = confirm.sheet(Rect::new(0, 0, 80, 24));
+    assert!(sheet.body_len() <= sheet.body_rows(), "the body fits");
+    assert!(
+        buttons(&mut h).contains("N CANCEL"),
+        "Cancel starts focused"
+    );
+    // Real terminals send Shift+Tab as BackTab with Shift.
+    h.press(&[with(KeyCode::BackTab, KeyModifiers::SHIFT)]);
+    let focused = buttons(&mut h);
+    assert!(
+        !focused.contains("N CANCEL") && !focused.contains("Y GRAB"),
+        "{focused}"
+    );
+    h.press(&[key(KeyCode::Enter), key(KeyCode::Enter)]);
+    assert_eq!(top_name(&h), "confirm");
+    assert!(h.effects.is_empty() && fake.posts().is_empty());
+    // Tab cycles body → Cancel → Grab → body.
+    h.press(&[key(KeyCode::Tab)]);
+    assert!(buttons(&mut h).contains("N CANCEL"));
+    h.press(&[key(KeyCode::Tab)]);
+    assert!(buttons(&mut h).contains("Y GRAB 1"));
+    h.press(&[key(KeyCode::Tab), key(KeyCode::Enter)]);
+    assert_eq!(top_name(&h), "confirm");
+    h.press(&[ch('n')]);
+    assert_eq!(top_name(&h), "main");
+    assert!(fake.posts().is_empty() && h.workflows.grabs().reports().is_empty());
+}
+
+// R1: a binding takes only its own key. Textual names modified keys apart
+// (alt+q, ctrl+y, shift+enter), so none of these may act.
+#[tokio::test]
+async fn modified_keys_do_not_trigger_plain_bindings() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let modified = [
+        alt(KeyCode::Enter),
+        with(KeyCode::Enter, KeyModifiers::SHIFT),
+        with(KeyCode::Enter, KeyModifiers::CONTROL),
+        alt(KeyCode::Char('y')),
+        ctrl('y'),
+        ch('Y'),
+        alt(KeyCode::Char('n')),
+        alt(KeyCode::Esc),
+        with(KeyCode::Esc, KeyModifiers::SHIFT),
+        alt(KeyCode::Char('q')),
+        ctrl('q'),
+        alt(KeyCode::Char('D')),
+        with(KeyCode::Char('?'), KeyModifiers::ALT),
+    ];
+    // Confirmation with the grab button focused.
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &|_| None);
+    h.press(&[key(KeyCode::Tab)]);
+    assert!(buttons(&mut h).contains("Y GRAB 1"));
+    h.press(&modified);
+    assert_eq!(top_name(&h), "confirm");
+    assert!(h.effects.is_empty() && fake.posts().is_empty());
+    h.press(&[key(KeyCode::Esc)]);
+    h.effects.clear();
+    // Help.
+    h.workflows.open_help();
+    h.press(&modified);
+    assert_eq!(top_name(&h), "help");
+    h.press(&[ch('q')]);
+    assert_eq!(top_name(&h), "main");
+    // Progress, quit guard and log of a held batch.
+    fake.hold_grabs();
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &|_| None);
+    h.press(&[ch('y')]);
+    fake.wait_grabs(1).await;
+    h.effects.clear();
+    h.press(&modified);
+    assert_eq!(top_name(&h), "progress");
+    h.press(&[ch('q')]);
+    h.press(&modified);
+    assert_eq!(top_name(&h), "guard");
+    assert!(!h.workflows.grabs().quit_after());
+    h.press(&[key(KeyCode::Esc), key(KeyCode::Esc)]);
+    h.workflows.show_log();
+    h.press(&modified);
+    assert_eq!(top_name(&h), "log");
+    h.press(&[ch('D')]);
+    assert_eq!(top_name(&h), "main");
+    assert!(h.effects.is_empty(), "{:?}", h.effects);
+    fake.grab_permits.add_permits(1);
+    h.until(|h| !h.workflows.grabs().running()).await;
+    assert_eq!(fake.posts().len(), 1);
+    // History: modified Enter runs nothing; Ctrl+N / Ctrl+P still move.
+    h.effects.clear();
+    h.workflows
+        .open_history(&["one".to_owned(), "two".to_owned()], "");
+    h.press(&[
+        alt(KeyCode::Enter),
+        with(KeyCode::Enter, KeyModifiers::SHIFT),
+        alt(KeyCode::Esc),
+    ]);
+    assert_eq!(top_name(&h), "history");
+    h.press(&[ctrl('n')]);
+    assert_eq!(history(&h).highlighted(), Some(1));
+    h.press(&[ctrl('p')]);
+    assert_eq!(history(&h).highlighted(), Some(0));
+    assert!(h.effects.is_empty());
+}
+
+// R1 / oracle pilot: Textual's Input selects its whole value on focus, so
+// the first key typed replaces the draft, at open and after Tab returns.
+#[tokio::test]
+async fn the_history_filter_selects_its_text_when_focused() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let entries = ["beta", "etc", "et al"].map(str::to_owned);
+    h.workflows.open_history(&entries, "et");
+    h.press(&[ch('a')]);
+    assert_eq!(history(&h).filter(), "a");
+    h.press(&[key(KeyCode::Esc)]);
+    h.workflows.open_history(&entries, "et");
+    h.press(&[key(KeyCode::Right), ch('a')]);
+    assert_eq!(history(&h).filter(), "eta");
+    h.press(&[key(KeyCode::Esc)]);
+    h.workflows.open_history(&entries, "et");
+    h.press(&[key(KeyCode::Tab)]);
+    assert!(!history(&h).filter_focused());
+    h.press(&[ch('x')]);
+    assert_eq!(history(&h).filter(), "et", "the list takes no text");
+    h.press(&[with(KeyCode::BackTab, KeyModifiers::SHIFT), ch('x')]);
+    assert!(history(&h).filter_focused());
+    assert_eq!(history(&h).filter(), "x");
+    assert_eq!(history(&h).highlighted(), None);
+}
+
+// R1 / Textual OptionList: arrows wrap; pages move by rendered rows.
+#[tokio::test]
+async fn history_arrows_wrap_and_pages_follow_rendered_rows() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows
+        .open_history(&["old".to_owned(), "mid".to_owned(), "new".to_owned()], "");
+    h.press(&[key(KeyCode::Up)]);
+    assert_eq!(history(&h).highlighted(), Some(2));
+    h.press(&[key(KeyCode::Down)]);
+    assert_eq!(history(&h).highlighted(), Some(0));
+    h.press(&[key(KeyCode::Up), key(KeyCode::Enter)]);
+    assert!(matches!(&h.effects[..], [Effect::RunHistoryQuery(q)] if q == "old"));
+    // Long entries wrap to several rows; a page is the list's rows.
+    let long: Vec<String> = (0..8)
+        .map(|i| format!("{i} {}", "word ".repeat(30)))
+        .collect();
+    h.workflows.open_history(&long, "");
+    h.press(&[key(KeyCode::Tab)]);
+    let shown = h.screen();
+    let list_rows = shown.iter().filter(|l| l.contains("word")).count();
+    assert!(list_rows >= 6, "{shown:?}");
+    h.press(&[key(KeyCode::PageDown)]);
+    // Entry 7 (newest first: index 0) wraps to 3 rows at 80 columns, so a
+    // page of `list_rows` rows lands on the option covering that row.
+    let heights = 3;
+    assert_eq!(history(&h).highlighted(), Some(list_rows / heights));
+}
+
+#[tokio::test]
+async fn an_oversized_history_option_renders_stably() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let huge = format!("START {}END", "word ".repeat(200));
+    // Newest first: "short", then the huge entry.
+    h.workflows.open_history(&[huge, "short".to_owned()], "");
+    h.press(&[key(KeyCode::Down)]);
+    assert_eq!(history(&h).highlighted(), Some(1));
+    let frames: Vec<_> = (0..4).map(|_| h.screen()).collect();
+    assert!(
+        frames.windows(2).all(|pair| pair[0] == pair[1]),
+        "{frames:#?}"
+    );
+}
+
+/// Every dialog, opened on its own harness.
+async fn every_dialog(fake: &Fake) -> Vec<(&'static str, Harness)> {
+    let mut out = Vec::new();
+    let picks = rows(
+        (0..6)
+            .map(|i| {
+                release(
+                    &format!("Film {i} {}", "long ".repeat(12)),
+                    &format!("g{i}"),
+                    1,
+                )
+            })
+            .collect(),
+    );
+    let mut h = Harness::new(fake, false, 80, 24);
+    h.workflows
+        .confirm_grab(&picks, &|_| Some("Film (2020)".to_owned()));
+    out.push(("confirm", h));
+    let mut h = Harness::new(fake, false, 80, 24);
+    h.workflows.open_help();
+    out.push(("help", h));
+    let mut h = Harness::new(fake, false, 80, 24);
+    let entries: Vec<String> = (0..12)
+        .map(|i| format!("query {i} {}", "x".repeat(i * 9)))
+        .collect();
+    h.workflows.open_history(&entries, "query");
+    out.push(("history", h));
+    fake.hold_grabs();
+    let mut h = Harness::new(fake, false, 80, 24);
+    h.workflows.confirm_grab(&picks, &|_| None);
+    h.press(&[ch('y')]);
+    out.push(("progress", h));
+    let mut h = Harness::new(fake, false, 80, 24);
+    h.workflows.confirm_grab(&picks, &|_| None);
+    h.press(&[ch('y')]);
+    h.workflows.quit_guarded();
+    out.push(("guard", h));
+    let mut h = Harness::new(fake, false, 80, 24);
+    h.workflows.confirm_grab(&picks, &|_| None);
+    h.press(&[ch('y')]);
+    h.press(&[key(KeyCode::Esc)]);
+    h.workflows.show_log();
+    out.push(("log", h));
+    out
+}
+
+// R1: no dialog panics at any small size, and a frame repeats exactly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_dialog_draws_at_tiny_sizes_and_repeats_its_frame() {
+    let fake = Fake::start().await;
+    let mut sizes: Vec<(u16, u16)> = (1..=24)
+        .flat_map(|w| (1..=8).map(move |h| (w, h)))
+        .collect();
+    sizes.extend([(80, 2), (20, 3), (80, 1), (200, 3), (3, 60)]);
+    for (name, mut h) in every_dialog(&fake).await {
+        for &(width, height) in &sizes {
+            h.cx = ModalCx { width, height };
+            let first = h.screen();
+            let again = h.screen();
+            assert_eq!(first, again, "{name} at {width}x{height}");
+            // Scrolling keys at that size keep it drawable.
+            h.press(&[key(KeyCode::PageDown), key(KeyCode::End)]);
+            let _ = h.screen();
+        }
+        assert_eq!(top_name(&h), name);
+    }
+    fake.grab_permits.add_permits(64);
+}
+
 /// The oracle's `help_keymap()` rendered by Rich at 92 columns.
 const ORACLE_HELP_92: &[&str] = &[
     "Search & browse                                  Filter & sort",

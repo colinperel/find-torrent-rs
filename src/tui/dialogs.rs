@@ -14,6 +14,7 @@ pub(crate) mod chrome;
 mod grab;
 mod help;
 mod history;
+pub(crate) mod options;
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -21,7 +22,7 @@ pub(crate) mod fake;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
-use crossterm::event::{KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{Frame, layout::Rect};
 
 pub use chrome::Scroll;
@@ -43,6 +44,25 @@ use crate::tui::up_next::{ScheduleDetails, UpNext, UpNextHost, UpNextMsg, UpNext
 /// The default lifetime of a toast, in seconds.
 const TOAST_SECONDS: u64 = 5;
 const HISTORY_EMPTY_SECONDS: u64 = 3;
+
+/// The key as a plain binding sees it. Textual names a modified key apart
+/// (`alt+q`, `ctrl+r`, `shift+enter`), so a binding for `q` or Enter takes
+/// only the unmodified key; Shift is part of a character's case (`D`) and
+/// of Shift+Tab, so it is allowed there and nowhere else.
+pub(crate) fn plain(key: &KeyEvent) -> Option<KeyCode> {
+    let shifted = matches!(key.code, KeyCode::Char(_) | KeyCode::BackTab);
+    let allowed = if shifted {
+        KeyModifiers::SHIFT
+    } else {
+        KeyModifiers::NONE
+    };
+    allowed.contains(key.modifiers).then_some(key.code)
+}
+
+/// Exactly Ctrl+`c` (a lowercase letter).
+pub(crate) fn ctrl(key: &KeyEvent, c: char) -> bool {
+    key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char(c)
+}
 
 /// The screen the dialogs are laid out on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,16 +359,30 @@ impl Workflows {
             return Vec::new();
         }
         let screen = cx.screen();
-        let (code, mods) = (key.code, key.modifiers);
-        let plain = mods.difference(KeyModifiers::SHIFT).is_empty();
         let mut effects = Vec::new();
         let Some(top) = self.modals.top_mut() else {
+            return effects;
+        };
+        // The history filter edits with modified keys; every other dialog
+        // binds unmodified keys only.
+        if let Modal::HistorySearch(history) = top {
+            match history.key(key, clipboard, screen) {
+                HistoryReply::Stay => {}
+                HistoryReply::Close => self.close_top(),
+                HistoryReply::Run(query) => {
+                    self.close_top();
+                    effects.push(Effect::RunHistoryQuery(query));
+                }
+            }
+            return effects;
+        }
+        let Some(code) = plain(&key) else {
             return effects;
         };
         use crossterm::event::KeyCode::{Char, Enter, Esc};
         match top {
             Modal::ConfirmGrab(confirm) => {
-                if let ConfirmReply::Answer(yes) = confirm.key(code, mods, screen) {
+                if let ConfirmReply::Answer(yes) = confirm.key(code, screen) {
                     let Some(Modal::ConfirmGrab(confirm)) = self.modals.pop() else {
                         unreachable!()
                     };
@@ -358,7 +392,7 @@ impl Workflows {
             }
             Modal::GrabProgress(progress) => match code {
                 Esc | Enter => self.close_top(),
-                Char('q') if plain => effects.extend(self.grabs.quit_guarded(&mut self.modals)),
+                Char('q') => effects.extend(self.grabs.quit_guarded(&mut self.modals)),
                 code => {
                     let sheet = progress.sheet(screen);
                     progress
@@ -367,8 +401,7 @@ impl Workflows {
                 }
             },
             Modal::GrabLog(log) => match code {
-                Esc | Enter => self.close_top(),
-                Char('q' | 'D') if plain => self.close_top(),
+                Esc | Enter | Char('q' | 'D') => self.close_top(),
                 code => {
                     let sheet = log.sheet(screen);
                     log.scroll_mut()
@@ -378,7 +411,7 @@ impl Workflows {
             Modal::QuitGuard(_) => {
                 let choice = match code {
                     Enter => Some(QuitChoice::Wait),
-                    Char('q') if plain => Some(QuitChoice::Now),
+                    Char('q') => Some(QuitChoice::Now),
                     Esc => Some(QuitChoice::Stay),
                     _ => None,
                 };
@@ -392,14 +425,7 @@ impl Workflows {
                     self.close_top();
                 }
             }
-            Modal::HistorySearch(history) => match history.key(code, mods, clipboard, screen) {
-                HistoryReply::Stay => {}
-                HistoryReply::Close => self.close_top(),
-                HistoryReply::Run(query) => {
-                    self.close_top();
-                    effects.push(Effect::RunHistoryQuery(query));
-                }
-            },
+            Modal::HistorySearch(_) => unreachable!("handled above"),
             Modal::UpNext(up_next) => match self.up_next.key(up_next, code, screen) {
                 UpNextReply::Stay => {}
                 UpNextReply::Close => self.close_top(),
@@ -444,7 +470,8 @@ impl Workflows {
             self.closed(modal);
         }
         while let Some(Modal::GrabProgress(progress)) = self.modals.top() {
-            if !progress.batch().all_succeeded() {
+            // Only once its finish is applied: until then the batch runs.
+            if self.grabs.is_active(progress.batch()) || !progress.batch().all_succeeded() {
                 break;
             }
             self.modals.pop();

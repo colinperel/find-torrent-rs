@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crossterm::event::{KeyCode, KeyModifiers};
+use crossterm::event::KeyCode;
 use ratatui::{
     layout::Rect,
     style::{Color, Style},
@@ -238,40 +238,39 @@ impl ConfirmGrab {
         grab_spec(screen, title, vec![self.buttons(width)]).layout(screen, |w| self.body(w))
     }
 
-    pub(super) fn key(&mut self, code: KeyCode, mods: KeyModifiers, screen: Rect) -> ConfirmReply {
-        match code {
-            KeyCode::Char('y') if mods.is_empty() => return ConfirmReply::Answer(true),
-            KeyCode::Char('n') if mods.is_empty() => return ConfirmReply::Answer(false),
-            KeyCode::Esc => return ConfirmReply::Answer(false),
-            _ => {}
-        }
-        let sheet = self.sheet(screen);
-        let scrolls = sheet.body_len() > sheet.body_rows();
+    /// An unmodified key (see [`super::plain`]). The body is a focus stop
+    /// whether or not it scrolls, so Shift+Tab, Enter from Cancel answers
+    /// nothing; Enter acts only on a focused button.
+    pub(super) fn key(&mut self, code: KeyCode, screen: Rect) -> ConfirmReply {
+        use ConfirmFocus::{Body, Cancel, Confirm};
         match (code, self.focus) {
-            (KeyCode::Enter, ConfirmFocus::Cancel) => return ConfirmReply::Answer(false),
-            (KeyCode::Enter, ConfirmFocus::Confirm) => return ConfirmReply::Answer(true),
+            (KeyCode::Char('y'), _) | (KeyCode::Enter, Confirm) => ConfirmReply::Answer(true),
+            (KeyCode::Char('n') | KeyCode::Esc, _) | (KeyCode::Enter, Cancel) => {
+                ConfirmReply::Answer(false)
+            }
             (KeyCode::Tab, focus) => {
                 self.focus = match focus {
-                    ConfirmFocus::Body => ConfirmFocus::Cancel,
-                    ConfirmFocus::Cancel => ConfirmFocus::Confirm,
-                    ConfirmFocus::Confirm if scrolls => ConfirmFocus::Body,
-                    ConfirmFocus::Confirm => ConfirmFocus::Cancel,
-                }
+                    Body => Cancel,
+                    Cancel => Confirm,
+                    Confirm => Body,
+                };
+                ConfirmReply::Stay
             }
             (KeyCode::BackTab, focus) => {
                 self.focus = match focus {
-                    ConfirmFocus::Body => ConfirmFocus::Confirm,
-                    ConfirmFocus::Cancel if scrolls => ConfirmFocus::Body,
-                    ConfirmFocus::Cancel => ConfirmFocus::Confirm,
-                    ConfirmFocus::Confirm => ConfirmFocus::Cancel,
-                }
+                    Body => Confirm,
+                    Cancel => Body,
+                    Confirm => Cancel,
+                };
+                ConfirmReply::Stay
             }
-            (code, ConfirmFocus::Body) => {
+            (code, Body) => {
+                let sheet = self.sheet(screen);
                 self.scroll.key(code, sheet.body_rows(), sheet.body_len());
+                ConfirmReply::Stay
             }
-            _ => {}
+            _ => ConfirmReply::Stay,
         }
-        ConfirmReply::Stay
     }
 
     pub(super) fn scroll_mut(&mut self) -> &mut Scroll {

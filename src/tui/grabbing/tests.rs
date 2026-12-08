@@ -1,6 +1,6 @@
 use super::*;
 use crate::tui::dialogs::fake::{Fake, Harness, ch, key, release, rows};
-use crate::tui::dialogs::{Effect, Modal};
+use crate::tui::dialogs::{Effect, Modal, WorkflowMsg};
 use crossterm::event::KeyCode;
 use serde_json::json;
 
@@ -399,4 +399,112 @@ async fn grab_dialogs_span_the_screen_below_120_and_stay_96_above() {
         let end = edge.chars().position(|c| c == '╮').expect("right");
         assert_eq!((start, end), (left, right), "{width}");
     }
+}
+
+/// Wait until the worker has marked `batch` done, delivering nothing.
+async fn worker_done(batch: &GrabBatch) {
+    tokio::time::timeout(crate::tui::dialogs::fake::PROMPT, async {
+        while !batch.done() {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the worker finishes");
+}
+
+// R1: a finish still in the mailbox is not a finish. Until the foreground
+// applies A's `Finished`, A runs: no second batch starts, the quit guard
+// guards A, and a later batch's "wait, then quit" cannot be taken by A's
+// finish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    fake.state().grab_status.insert("b".into(), 502);
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
+    h.press(&[ch('y')]);
+    let a = h.workflows.grabs().batch().cloned().expect("batch A");
+    fake.wait_grabs(1).await;
+    fake.grab_permits.add_permits(1);
+    worker_done(&a).await;
+
+    assert!(
+        h.workflows.grabs().running(),
+        "A runs until its finish is applied"
+    );
+    assert!(h.workflows.quit_guarded().is_empty());
+    assert_eq!(top(&h), "guard", "quitting is guarded, not immediate");
+    h.press(&[key(KeyCode::Esc)]);
+    assert_eq!(top(&h), "progress", "A's progress stays until its finish");
+    // A misrouted confirmation starts nothing while A runs.
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film B", "b", 2)]), &no_match);
+    h.press(&[ch('y')]);
+    assert_eq!(h.workflows.grabs().reports().len(), 1);
+    assert_eq!(top(&h), "progress");
+
+    h.until(|h| !h.workflows.grabs().running()).await;
+    assert!(
+        h.effects
+            .iter()
+            .any(|e| matches!(e, Effect::GrabFinished(b) if Arc::ptr_eq(b, &a)))
+    );
+    assert_eq!(exits(&h), 0);
+    assert_eq!(top(&h), "main", "an all-success batch closes its progress");
+
+    // B: held, then an unknown outcome; waiting quits only after B.
+    h.effects.clear();
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film B", "b", 2)]), &no_match);
+    h.press(&[ch('y')]);
+    let b = h.workflows.grabs().batch().cloned().expect("batch B");
+    assert!(!Arc::ptr_eq(&a, &b));
+    fake.wait_grabs(2).await;
+    h.effects.extend(h.workflows.quit_guarded());
+    h.press(&[key(KeyCode::Enter)]);
+    assert!(h.workflows.grabs().quit_after());
+    // A late duplicate of A's finish or progress acts on nothing.
+    h.effects.clear();
+    h.effects.extend(
+        h.workflows
+            .apply(WorkflowMsg::Grab(GrabMsg::Progressed(a.clone()))),
+    );
+    h.effects.extend(
+        h.workflows
+            .apply(WorkflowMsg::Grab(GrabMsg::Finished(a.clone()))),
+    );
+    assert!(h.effects.is_empty(), "{:?}", h.effects);
+    assert!(h.workflows.grabs().running());
+    fake.grab_permits.add_permits(1);
+    h.until(|h| !h.workflows.grabs().running()).await;
+    assert_eq!(exits(&h), 1);
+    assert_eq!(
+        h.workflows.exit_code(),
+        1,
+        "an unknown outcome is not a success"
+    );
+    let outcome = b.outcomes()[0].clone().expect("B was sent");
+    assert!(outcome.contains("grab outcome is unknown"), "{outcome}");
+    assert_eq!(fake.posts().len(), 2, "A once, B once: nothing replayed");
+}
+
+// The guard answered after the batch finished under it quits at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quit_now_after_the_batch_finished_under_the_guard_exits() {
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
+    h.press(&[ch('y')]);
+    fake.wait_grabs(1).await;
+    h.effects.extend(h.workflows.quit_guarded());
+    fake.grab_permits.add_permits(1);
+    h.until(|h| !h.workflows.grabs().running()).await;
+    assert_eq!((top(&h), exits(&h)), ("guard", 0));
+    h.press(&[ch('q')]);
+    assert_eq!(exits(&h), 1);
+    assert_eq!(h.workflows.exit_code(), 0);
 }

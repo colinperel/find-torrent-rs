@@ -4,6 +4,12 @@
 //! task; everything else — which releases were grabbed this session, the
 //! modal stack, the reports — changes only on the foreground thread, through
 //! [`GrabController::apply`].
+//!
+//! A batch is *running* from its confirmation until the foreground applies
+//! its [`GrabMsg::Finished`], not merely until its worker marks it done: the
+//! next batch, the quit guard and a pending "wait, then quit" all follow the
+//! foreground's view, so a finish still in the mailbox can never be taken
+//! for a later batch's.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,14 +33,14 @@ const NO_GRABS_TOAST_SECONDS: u64 = 3;
 /// outcome means "grabbed", so a failure is never empty.
 const UNNAMED_FAILURE: &str = "grab failed";
 
-/// A worker → foreground message for the grab batch. No `Debug`: the
+/// A worker → foreground message, tagged with its batch. No `Debug`: the
 /// content key is redacted from logs.
 #[derive(Clone)]
 pub enum GrabMsg {
     /// A row was claimed or completed; repaint progress and the status line.
-    Progressed,
+    Progressed(Arc<GrabBatch>),
     /// A row's content was grabbed: it gets the session `✓`.
-    RowGrabbed(ContentKey),
+    RowGrabbed(Arc<GrabBatch>, ContentKey),
     /// The worker ended (normally, aborted, or by panic).
     Finished(Arc<GrabBatch>),
 }
@@ -43,8 +49,8 @@ impl GrabMsg {
     /// The variant name, for logs.
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Progressed => "Progressed",
-            Self::RowGrabbed(_) => "RowGrabbed",
+            Self::Progressed(_) => "Progressed",
+            Self::RowGrabbed(..) => "RowGrabbed",
             Self::Finished(_) => "Finished",
         }
     }
@@ -369,7 +375,10 @@ pub struct GrabController {
     client: ProwlarrClient,
     spawn: Spawn,
     post: GrabPost,
+    /// The newest confirmed batch, running or not.
     batch: Option<Arc<GrabBatch>>,
+    /// The batch whose `Finished` the foreground has not applied yet.
+    active: Option<Arc<GrabBatch>>,
     reports: Vec<Arc<GrabBatch>>,
     grabbed_keys: HashSet<ContentKey>,
     quit_after: bool,
@@ -384,6 +393,7 @@ impl GrabController {
             spawn,
             post,
             batch: None,
+            active: None,
             reports: Vec::new(),
             grabbed_keys: HashSet::new(),
             quit_after: false,
@@ -409,8 +419,9 @@ impl GrabController {
         self.quit_after
     }
 
+    /// A batch is confirmed and the foreground has not applied its finish.
     pub fn running(&self) -> bool {
-        self.batch.as_ref().is_some_and(|batch| !batch.done())
+        self.active.is_some()
     }
 
     /// 1 when a confirmed row failed or was never sent.
@@ -456,8 +467,16 @@ impl GrabController {
                 CANCELLED_TOAST_SECONDS,
             )];
         }
+        if self.active.is_some() {
+            // One batch at a time: the app reopens progress instead of
+            // confirming while one runs, so this is a misrouted answer.
+            self.show_progress(modals);
+            return Vec::new();
+        }
         let batch = Arc::new(GrabBatch::for_rows(send, shared));
         self.batch = Some(batch.clone());
+        self.active = Some(batch.clone());
+        self.quit_after = false;
         self.reports.push(batch.clone());
         self.show_progress(modals);
         (self.spawn)(Box::pin(grab_worker(
@@ -488,15 +507,29 @@ impl GrabController {
         Vec::new()
     }
 
-    /// Apply a worker message on the foreground thread.
+    /// `batch` runs until the foreground applies its finish.
+    pub(super) fn is_active(&self, batch: &Arc<GrabBatch>) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, batch))
+    }
+
+    /// Apply a worker message on the foreground thread. Only the running
+    /// batch's messages act; a `✓` is a fact about the content and is kept
+    /// whichever batch reports it.
     pub(super) fn apply(&mut self, modals: &mut ModalStack, msg: GrabMsg) -> Vec<Effect> {
         match msg {
-            GrabMsg::Progressed => vec![Effect::GrabProgressed],
-            GrabMsg::RowGrabbed(key) => {
+            GrabMsg::Progressed(batch) if self.is_active(&batch) => vec![Effect::GrabProgressed],
+            GrabMsg::RowGrabbed(batch, key) => {
                 self.grabbed_keys.insert(key);
-                vec![Effect::GrabProgressed]
+                if self.is_active(&batch) {
+                    vec![Effect::GrabProgressed]
+                } else {
+                    Vec::new()
+                }
             }
-            GrabMsg::Finished(batch) => {
+            GrabMsg::Finished(batch) if self.is_active(&batch) => {
+                self.active = None;
                 let mut effects = vec![Effect::GrabProgressed, Effect::GrabFinished(batch.clone())];
                 // All-success needs no reading: the status line already says
                 // "✓ N grabbed". Failures keep the dialog up with their reasons.
@@ -510,6 +543,7 @@ impl GrabController {
                 }
                 effects
             }
+            GrabMsg::Progressed(_) | GrabMsg::Finished(_) => Vec::new(),
         }
     }
 
@@ -519,28 +553,32 @@ impl GrabController {
             // A second guard would need two Escs to get back to the batch.
             return Vec::new();
         }
-        match &self.batch {
-            Some(batch) if !batch.done() => {
+        match &self.active {
+            Some(batch) => {
                 modals.push(Modal::QuitGuard(QuitGuard::new(batch.clone())));
                 Vec::new()
             }
-            _ => vec![Effect::Exit],
+            None => vec![Effect::Exit],
         }
     }
 
+    /// The quit guard's answer. Quitting waits for the running batch's
+    /// finish; with none left (it finished under the guard) it is now.
     pub(super) fn decided(&mut self, choice: QuitChoice) -> Vec<Effect> {
-        let batch = self.batch.clone();
-        match (choice, &batch) {
-            (QuitChoice::Now, Some(batch)) => {
-                batch.request_abort();
+        let active = self.active.clone();
+        match choice {
+            QuitChoice::Now => {
+                if let Some(batch) = &active {
+                    batch.request_abort();
+                }
                 self.quit_after = true;
             }
-            (QuitChoice::Wait, _) => self.quit_after = true,
+            QuitChoice::Wait => self.quit_after = true,
             // "Keep working" undoes an earlier "wait, then quit"; an abort
             // already sent cannot be undone, and the guard says so.
-            _ => self.quit_after = batch.as_ref().is_some_and(|b| b.abort()),
+            QuitChoice::Stay => self.quit_after = active.as_ref().is_some_and(|b| b.abort()),
         }
-        if self.quit_after && batch.as_ref().is_some_and(|b| b.done()) {
+        if self.quit_after && active.is_none() {
             return vec![Effect::Exit];
         }
         Vec::new()
@@ -571,13 +609,13 @@ async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPo
         if !batch.claim(index) {
             break;
         }
-        post(GrabMsg::Progressed);
+        post(GrabMsg::Progressed(batch.clone()));
         let release = &batch.rows[index].release;
         match client.grab(release).await {
             Ok(()) => {
                 batch.complete(index, "");
                 if let Some(key) = release.content_key() {
-                    post(GrabMsg::RowGrabbed(key));
+                    post(GrabMsg::RowGrabbed(batch.clone(), key));
                 }
             }
             Err(error) => {
@@ -592,7 +630,7 @@ async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPo
                 );
             }
         }
-        post(GrabMsg::Progressed);
+        post(GrabMsg::Progressed(batch.clone()));
     }
 }
 
