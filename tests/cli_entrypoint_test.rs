@@ -2,7 +2,7 @@
 #[path = "support/server.rs"]
 mod server;
 use axum::{Json, Router, routing::get};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
@@ -60,14 +60,18 @@ fn valid_tui_launch_loads_settings_before_checking_for_a_terminal() {
     assert!(!text.contains("interactive terminal"));
 }
 
-#[tokio::test]
-async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
-    let fake=server::Server::start(Router::new()
-        .route("/api/v1/indexer",get(||async{Json(json!([{"id":1,"name":"fixture","enable":true}]))}))
-        .route("/api/v1/search",get(||async{Json(json!([null,{"title":"Visible.Film.2011","indexer":"fixture","protocol":"torrent","seeders":11}]))}))).await;
-    let root = TempDir::new().unwrap();
-    let merged = root.path().join("output");
-    let stream = std::fs::File::create(&merged).unwrap();
+async fn server_with_releases(releases: Value) -> server::Server {
+    let indexers = get(|| async { Json(json!([{"id": 1, "name": "fixture", "enable": true}])) });
+    let search = get(move || async move { Json(releases) });
+    server::Server::start(
+        Router::new()
+            .route("/api/v1/indexer", indexers)
+            .route("/api/v1/search", search),
+    )
+    .await
+}
+
+fn search_command(root: &TempDir, fake: &server::Server) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_find-torrent"));
     cmd.env_clear()
         .env("HOME", root.path())
@@ -75,9 +79,19 @@ async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
         .env("PROWLARR_API_KEY", "fixture-key")
         .env("PROWLARR_URL", &fake.url)
         .env("FIND_TORRENT_TVMAZE_URL", &fake.url)
-        .env("FIND_TORRENT_MOVIES_DIR", root.path().join("missing"))
         .args(["example", "--list-only", "--no-color"])
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    cmd
+}
+
+#[tokio::test]
+async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
+    let fake = server_with_releases(json!([null, {"title":"Visible.Film.2011","indexer":"fixture","protocol":"torrent","seeders":11}])).await;
+    let root = TempDir::new().unwrap();
+    let merged = root.path().join("output");
+    let stream = std::fs::File::create(&merged).unwrap();
+    let mut cmd = search_command(&root, &fake);
+    cmd.env("FIND_TORRENT_MOVIES_DIR", root.path().join("missing"))
         .stdout(stream.try_clone().unwrap())
         .stderr(stream);
     let status = tokio::task::spawn_blocking(move || cmd.status())
@@ -90,4 +104,26 @@ async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
     let upstream = text.find("skipped 1 invalid release row").unwrap();
     let library = text.find("movie library check skipped").unwrap();
     assert!(upstream < library && library < row, "{text}");
+}
+
+#[tokio::test]
+async fn emoji_variation_selectors_keep_table_cells_aligned() {
+    let title = format!("Mixed.❤️.Film.2012.{}.END", "🛰️".repeat(10));
+    let fake=server_with_releases(json!([{"title":title,"indexer":"Tracker #️⃣","protocol":"torrent","seeders":8,"size":500,"indexerId":1,"guid":"one"}])).await;
+    let root = TempDir::new().unwrap();
+    let mut cmd = search_command(&root, &fake);
+    cmd.env("UNICODE_VERSION", "latest").env("COLUMNS", "80");
+    let run = tokio::task::spawn_blocking(move || cmd.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(run.status.success());
+    let out = String::from_utf8(run.stdout).unwrap();
+    let row = out.lines().find(|s| s.contains("Mixed.")).unwrap();
+    // The 80-column projection produced by the pinned Rich oracle. Indexer and
+    // title both contain VS16: counting scalars independently shifts the row.
+    assert_eq!(
+        row,
+        "  1   Mixed.❤️.Film.…🛰️🛰️🛰️🛰️🛰️🛰️…          8         500 B       ?   Tracker #️⃣"
+    );
 }
