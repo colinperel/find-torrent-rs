@@ -750,7 +750,7 @@ async fn fan_out_reaches_but_never_exceeds_the_cap_and_merges_in_target_order() 
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(fleet.peak.load(Ordering::SeqCst), MAX_PARALLEL_SEARCHES);
+    assert_eq!(fleet.peak.load(Ordering::SeqCst), 16);
     assert_eq!(fleet.started.load(Ordering::SeqCst), 37);
     assert!(merged.complete());
     let titles: Vec<_> = merged.releases().map(|r| r.title.clone()).collect();
@@ -759,10 +759,8 @@ async fn fan_out_reaches_but_never_exceeds_the_cap_and_merges_in_target_order() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cancelled_or_dropped_fan_outs_stop_queued_work() {
-    let targets: Vec<_> = (1..=37).map(|id| indexer(id, &format!("ix{id}"))).collect();
-
-    // Already cancelled: nothing is requested.
+async fn an_already_cancelled_fan_out_sends_nothing() {
+    let targets: Vec<_> = (1..=3).map(|id| indexer(id, &format!("ix{id}"))).collect();
     let fleet = Arc::new(Fleet::default());
     let url = fleet_server(fleet.clone(), usize::MAX, 0).await;
     let cancelled = CancellationToken::new();
@@ -771,7 +769,11 @@ async fn cancelled_or_dropped_fan_outs_stop_queued_work() {
     assert!(answers.next().await.is_none());
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(fleet.started.load(Ordering::SeqCst), 0);
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_or_dropped_fan_outs_stop_queued_work() {
+    let targets: Vec<_> = (1..=37).map(|id| indexer(id, &format!("ix{id}"))).collect();
     for drop_stream in [false, true] {
         let fleet = Arc::new(Fleet::default());
         // Every target but 2 parks forever.
@@ -793,7 +795,7 @@ async fn cancelled_or_dropped_fan_outs_stop_queued_work() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         // One slot freed when the fast answer landed; nothing after that.
         let started = fleet.started.load(Ordering::SeqCst);
-        assert!(started <= MAX_PARALLEL_SEARCHES + 1, "{started} started");
+        assert!(started <= 16 + 1, "{started} started");
     }
 }
 
