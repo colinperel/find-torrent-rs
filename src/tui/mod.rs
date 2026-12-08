@@ -1,5 +1,6 @@
 //! Keyboard frontend. Importing this module neither opens a terminal nor starts workers.
 
+pub mod controls;
 pub mod footer;
 pub mod history;
 pub mod layout;

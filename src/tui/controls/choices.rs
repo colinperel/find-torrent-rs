@@ -1,0 +1,368 @@
+//! Select options and application of local filter shortcuts and choices.
+use super::{Action, Controls, bindings::RegionMove, derive_automatic_filters};
+use crate::{
+    formatting::terminal_text,
+    models::{IndexerRef, ProtocolFilter, RESOLUTIONS, SortOrder},
+    titles::{KindFilter, casefold},
+    tui::{
+        layout::ControlId,
+        state::{ModeFilters, PROTOCOL_CYCLE, SORT_CYCLE, SearchRequest, TuiFilters, cycle_next},
+    },
+};
+use std::{
+    collections::{BTreeSet, HashSet},
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Local {
+    Protocol,
+    Sort,
+    HideLibrary,
+    HideSuspect,
+    English,
+    Kind,
+    Resolution,
+    Season,
+    Reset,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Choice {
+    Indexer(String),
+    Protocol(ProtocolFilter),
+    Sort(SortOrder),
+    HideLibrary(bool),
+    English(bool),
+    Kind(KindFilter),
+    Resolution(BTreeSet<String>),
+    HideSuspect(bool),
+}
+
+const KINDS: [KindFilter; 3] = [KindFilter::All, KindFilter::Packs, KindFilter::Episodes];
+
+fn resolution_label(set: &BTreeSet<String>) -> String {
+    if set.is_empty() {
+        return "res: all".into();
+    }
+    let ordered: Vec<_> = RESOLUTIONS
+        .into_iter()
+        .filter(|value| set.contains(*value))
+        .collect();
+    format!("res: {}", ordered.join(","))
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+impl Choice {
+    fn label(&self) -> String {
+        match self {
+            Self::Indexer(name) if name.is_empty() => "⚠ all indexers".into(),
+            Self::Indexer(name) => format!("⚠ {}", terminal_text(name)),
+            Self::Protocol(value) => format!("protocol: {value}"),
+            Self::Sort(value) => format!("sort: {value}"),
+            Self::HideLibrary(value) => format!("hide in-lib: {}", on_off(*value)),
+            Self::English(value) => format!("english-only: {}", on_off(*value)),
+            Self::Kind(value) => format!("kind: {value}"),
+            Self::Resolution(value) => resolution_label(value),
+            Self::HideSuspect(value) => format!("hide suspect: {}", on_off(*value)),
+        }
+    }
+}
+
+pub(super) struct DropdownState {
+    pub id: ControlId,
+    choices: Vec<Choice>,
+    pub labels: Vec<String>,
+    pub selected: usize,
+    pub offset: usize,
+    search: String,
+    typed_at: Option<Instant>,
+}
+
+impl DropdownState {
+    const TYPE_TIMEOUT: Duration = Duration::from_millis(700);
+
+    fn new(id: ControlId, choices: Vec<Choice>, active: &Choice) -> Self {
+        let selected = choices
+            .iter()
+            .position(|choice| choice == active)
+            .unwrap_or(0);
+        let labels = choices.iter().map(Choice::label).collect();
+        Self {
+            id,
+            choices,
+            labels,
+            selected,
+            offset: 0,
+            search: String::new(),
+            typed_at: None,
+        }
+    }
+
+    pub fn reveal(&mut self, rows: usize) {
+        if rows > 0 {
+            self.offset = self
+                .offset
+                .min(self.selected)
+                .min(self.choices.len().saturating_sub(rows))
+                .max((self.selected + 1).saturating_sub(rows));
+        }
+    }
+
+    pub fn type_search(&mut self, c: char, rows: usize) {
+        let now = Instant::now();
+        if self
+            .typed_at
+            .is_some_and(|typed| now.duration_since(typed) >= Self::TYPE_TIMEOUT)
+        {
+            self.search.clear();
+        }
+        self.typed_at = Some(now);
+        self.search.push(c);
+        let needle = self.search.to_lowercase();
+        self.selected = self
+            .labels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, label)| {
+                let lower = label.to_lowercase();
+                lower
+                    .find(&needle)
+                    .map(|at| (lower[..at].chars().count(), i))
+            })
+            .min()
+            .map_or(self.selected, |(_, i)| i);
+        self.reveal(rows);
+    }
+
+    pub fn highlight(&mut self, step: RegionMove, rows: usize) {
+        let count = self.choices.len();
+        if count == 0 {
+            return;
+        }
+        self.selected = match step {
+            // Textual wraps the adjacent enabled choice at the ends.
+            RegionMove::Line(-1) if self.selected == 0 => count - 1,
+            RegionMove::Line(1) if self.selected + 1 == count => 0,
+            _ => step.apply(self.selected, rows, count - 1),
+        };
+        self.reveal(rows);
+        // OptionList's navigation keys restart the typing timeout as well.
+        if self
+            .typed_at
+            .is_some_and(|t| t.elapsed() < Self::TYPE_TIMEOUT)
+        {
+            self.typed_at = Some(Instant::now());
+        }
+    }
+}
+
+impl Controls {
+    pub fn show_indexers(&mut self, indexers: &[IndexerRef], request: &SearchRequest) {
+        let mut seen = HashSet::new();
+        self.indexer_names = indexers
+            .iter()
+            .filter(|indexer| indexer.enabled)
+            .filter(|indexer| !indexer.name.is_empty() && seen.insert(casefold(&indexer.name)))
+            .map(|indexer| indexer.name.clone())
+            .collect();
+        self.indexer_value(request.indexer.as_deref().unwrap_or_default());
+        self.indexer = self.indexer_value(&self.indexer.clone());
+        if let Some(previous) = self
+            .dropdown
+            .as_ref()
+            .filter(|d| d.id == ControlId::Indexer)
+        {
+            let highlighted = match previous.choices.get(previous.selected) {
+                Some(Choice::Indexer(name)) => casefold(name),
+                _ => casefold(&self.indexer),
+            };
+            let mut updated = self.indexer_dropdown();
+            if let Some(index) = updated.choices.iter().position(|choice| match choice {
+                Choice::Indexer(name) => casefold(name) == highlighted,
+                _ => false,
+            }) {
+                updated.selected = index;
+                updated.offset = previous.offset;
+            }
+            updated.reveal(self.viewport.dropdown_rows);
+            self.dropdown = Some(updated);
+        }
+    }
+
+    pub(super) fn indexer_value(&mut self, value: &str) -> String {
+        if value.is_empty() {
+            return String::new();
+        }
+        let key = casefold(value);
+        if let Some(existing) = self.indexer_names.iter().find(|name| casefold(name) == key) {
+            return existing.clone();
+        }
+        self.indexer_names.push(value.to_owned());
+        value.to_owned()
+    }
+
+    fn indexer_dropdown(&self) -> DropdownState {
+        let choices = std::iter::once(String::new())
+            .chain(self.indexer_names.iter().cloned())
+            .map(Choice::Indexer)
+            .collect();
+        DropdownState::new(
+            ControlId::Indexer,
+            choices,
+            &Choice::Indexer(self.indexer.clone()),
+        )
+    }
+
+    fn selected_choice(&self, id: ControlId, filters: &TuiFilters) -> Option<Choice> {
+        Some(match id {
+            ControlId::Indexer => Choice::Indexer(self.indexer.clone()),
+            ControlId::Protocol => Choice::Protocol(filters.protocol_filter),
+            ControlId::Sort => Choice::Sort(filters.sort_order),
+            ControlId::HideLibrary => Choice::HideLibrary(filters.hide_in_library),
+            ControlId::EnglishOnly => Choice::English(filters.english_only),
+            ControlId::Kind => Choice::Kind(filters.kind),
+            ControlId::Resolution => Choice::Resolution(filters.resolution.clone()),
+            ControlId::HideSuspect => Choice::HideSuspect(filters.hide_suspect),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn select_label(&self, id: ControlId, filters: &TuiFilters) -> String {
+        self.selected_choice(id, filters)
+            .map_or_else(String::new, |choice| choice.label())
+    }
+
+    pub(super) fn open_dropdown(&mut self, id: ControlId, filters: &TuiFilters) {
+        if id == ControlId::Indexer {
+            self.dropdown = Some(self.indexer_dropdown());
+            return;
+        }
+        let Some(active) = self.selected_choice(id, filters) else {
+            return;
+        };
+        let options = match id {
+            ControlId::Protocol => ProtocolFilter::ALL
+                .iter()
+                .copied()
+                .map(Choice::Protocol)
+                .collect(),
+            ControlId::Sort => SortOrder::ALL.iter().copied().map(Choice::Sort).collect(),
+            ControlId::HideLibrary => [false, true].into_iter().map(Choice::HideLibrary).collect(),
+            ControlId::EnglishOnly => [false, true].into_iter().map(Choice::English).collect(),
+            ControlId::Kind => KINDS.into_iter().map(Choice::Kind).collect(),
+            ControlId::Resolution => {
+                let mut options: Vec<_> = std::iter::once(BTreeSet::new())
+                    .chain(RESOLUTIONS.map(|r| BTreeSet::from([r.to_owned()])))
+                    .map(Choice::Resolution)
+                    .collect();
+                if !options.contains(&active) {
+                    options.push(active.clone());
+                }
+                options
+            }
+            ControlId::HideSuspect => [false, true].into_iter().map(Choice::HideSuspect).collect(),
+            _ => return,
+        };
+        self.dropdown = Some(DropdownState::new(id, options, &active));
+    }
+
+    pub(super) fn pick_dropdown(
+        &mut self,
+        filters: &mut ModeFilters,
+        request: &SearchRequest,
+    ) -> Action {
+        let Some(menu) = self.dropdown.take() else {
+            return Action::Noop;
+        };
+        let Some(pick) = menu.choices.into_iter().nth(menu.selected) else {
+            return Action::Noop;
+        };
+        if self
+            .selected_choice(menu.id, filters.live())
+            .is_some_and(|current| current == pick)
+        {
+            return Action::Noop;
+        }
+        self.apply_choice(pick, filters.live_mut(), request)
+    }
+
+    pub(super) fn apply_local(
+        &mut self,
+        local: Local,
+        filters: &mut ModeFilters,
+        request: &SearchRequest,
+    ) -> Action {
+        let live = filters.live();
+        let choice = match local {
+            Local::Protocol => Choice::Protocol(cycle_next(live.protocol_filter, &PROTOCOL_CYCLE)),
+            Local::Sort => Choice::Sort(cycle_next(live.sort_order, &SORT_CYCLE)),
+            Local::HideLibrary => Choice::HideLibrary(!live.hide_in_library),
+            Local::HideSuspect => Choice::HideSuspect(!live.hide_suspect),
+            Local::English => Choice::English(!live.english_only),
+            Local::Kind => Choice::Kind(cycle_next(live.kind, &KINDS)),
+            Local::Resolution => {
+                let next = if live.resolution.len() == 1 {
+                    RESOLUTIONS
+                        .iter()
+                        .position(|r| live.resolution.contains(*r))
+                        .map_or(0, |i| i + 1)
+                } else {
+                    0
+                };
+                Choice::Resolution(
+                    RESOLUTIONS
+                        .get(next)
+                        .map(|r| (*r).to_owned())
+                        .into_iter()
+                        .collect(),
+                )
+            }
+            Local::Season => {
+                filters.live_mut().season_only = !live.season_only;
+                return Action::ToggleSeason;
+            }
+            Local::Reset => {
+                filters.reset();
+                derive_automatic_filters(filters.live_mut(), request);
+                self.sync_local_fields(filters.live());
+                return Action::ResetFilters;
+            }
+        };
+        self.apply_choice(choice, filters.live_mut(), request)
+    }
+
+    fn apply_choice(
+        &mut self,
+        choice: Choice,
+        filters: &mut TuiFilters,
+        request: &SearchRequest,
+    ) -> Action {
+        match choice {
+            Choice::Indexer(value) => {
+                self.indexer = value;
+                return Action::Noop;
+            }
+            Choice::Protocol(value) => {
+                filters.protocol_filter = value;
+                derive_automatic_filters(filters, request);
+            }
+            Choice::Sort(value) => {
+                filters.sort_order = value;
+                filters.sort_explicit = true;
+            }
+            Choice::HideLibrary(value) => filters.hide_in_library = value,
+            Choice::English(value) => filters.english_only = value,
+            Choice::Kind(value) => {
+                filters.kind = value;
+                filters.kind_explicit = true;
+            }
+            Choice::Resolution(value) => filters.resolution = value,
+            Choice::HideSuspect(value) => filters.hide_suspect = value,
+        }
+        Action::FiltersChanged
+    }
+}
