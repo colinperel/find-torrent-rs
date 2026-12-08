@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use find_torrent::airdates::{Episode, ShowSchedule, lookup_show};
+use find_torrent::formatting::cell_len;
 use find_torrent::library::{
     EpisodeIndex, LibraryIndex, LibraryScan, episode_progress, scan_libraries,
 };
 use find_torrent::models::{ConfigDefaults, Release, Settings};
 use serde_json::json;
 use tempfile::tempdir;
-use unicode_width::UnicodeWidthStr;
 
 fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).unwrap()
@@ -384,7 +384,7 @@ fn status_compresses_seasons_and_omits_episodes_not_groups() {
         &*fitted,
         "VisionQuest · missing 18: S01E02, S01E04, S01E06, +15 more (latest aired 2026-10-20)"
     );
-    assert!(fitted.width() <= 90);
+    assert!(cell_len(&fitted) <= 90);
     assert_eq!(
         &*show_status(&library, &visionquest, 24),
         "VisionQuest · missing 18"
@@ -422,6 +422,38 @@ fn status_compresses_seasons_and_omits_episodes_not_groups() {
 }
 
 #[test]
+fn status_measures_emoji_names_in_rich_cells() {
+    let root = tempdir().unwrap();
+    own(root.path(), "Fam", [(1, 1)]);
+    let library = tv(root.path());
+    // Skin-tone modifiers take no cells; sanitizing turns each joiner into a space.
+    let show = schedule(
+        "Fam 👍🏽🏽🏽 👨\u{200d}👩\u{200d}👧",
+        [1, 2, 3, 5].map(|n| ((1, n), aired())),
+        None,
+        [],
+    );
+    // Expected rows come from the Python version at each fitting boundary.
+    let name = "Fam 👍🏽🏽🏽 👨 👩 👧";
+    for (width, expected) in [
+        (7, "Fam 👍🏽🏽🏽…".to_owned()),
+        (40, format!("{name} · new 3")),
+        (41, format!("{name} · new: S01E02–E03, S01E05")),
+        (59, format!("{name} · new: S01E02–E03, S01E05")),
+        (
+            60,
+            format!("{name} · new: S01E02–E03, S01E05 (aired 2026-10-20)"),
+        ),
+    ] {
+        assert_eq!(
+            *show_status(&library, &show, width),
+            *expected,
+            "width {width}"
+        );
+    }
+}
+
+#[test]
 fn status_fits_terminal_cells_and_sanitizes_the_schedule_name() {
     let root = tempdir().unwrap();
     own(root.path(), "星空", [(1, 1)]);
@@ -436,7 +468,7 @@ fn status_fits_terminal_cells_and_sanitizes_the_schedule_name() {
     assert_eq!(&*show_status(&library, &show, 15), "星空 · new 1");
     for width in 0..=12 {
         let fitted = show_status(&library, &show, width);
-        assert!(fitted.width() <= width);
+        assert!(cell_len(&fitted) <= width);
         assert!(!fitted.contains('\u{1b}'));
     }
 }
@@ -511,7 +543,7 @@ fn large_show_reuses_coverage_and_fitted_text_on_repeated_reads() {
     );
     let fitted = show_status(&library, &schedule, 100);
     assert!(fitted.starts_with("Daily Show · missing 7500:") && fitted.contains('+'));
-    assert!(fitted.width() <= 100);
+    assert!(cell_len(&fitted) <= 100);
     for _ in 0..100 {
         assert!(Arc::ptr_eq(&fitted, &show_status(&library, &schedule, 100)));
         assert!(Arc::ptr_eq(&coverage, &schedule.episode_coverage(today())));

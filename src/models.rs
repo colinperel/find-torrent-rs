@@ -1,5 +1,6 @@
 //! Validated domain records and shared option parsers.
-use crate::titles::{casefold, decimal_digit};
+use crate::python::{python_int, python_repr, python_strip};
+use crate::titles::casefold;
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use data_encoding::{BASE32_NOPAD, HEXLOWER};
 use regex::Regex;
@@ -55,37 +56,6 @@ pub fn default_sort_order(protocol: ProtocolFilter, browse: bool) -> SortOrder {
         _ => SortOrder::Newest,
     }
 }
-/// Python's `str.isspace`, which `str.strip` uses.
-fn python_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-fn python_strip(s: &str) -> &str {
-    s.trim_matches(python_space)
-}
-/// Python's `repr` of a string, which escapes nonprintable characters.
-fn python_repr(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if c == quote => out.extend(['\\', c]),
-            c if crate::formatting::printable(c) => out.push(c),
-            c if u32::from(c) < 0x100 => out.push_str(&format!("\\x{:02x}", u32::from(c))),
-            c if u32::from(c) < 0x10000 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push_str(&format!("\\U{:08x}", u32::from(c))),
-        }
-    }
-    out.push(quote);
-    out
-}
 /// An option name as Python compares it: stripped, then fully casefolded.
 fn option_key(s: &str) -> String {
     casefold(python_strip(s))
@@ -104,29 +74,6 @@ pub fn parse_resolution(value: &str) -> Result<BTreeSet<String>, String> {
                 })
         })
         .collect()
-}
-/// Python's `int(value)`: optional sign, Unicode decimal digits with single
-/// `_` separators, and surrounding whitespace. Unlike `str.strip`, `int`
-/// keeps U+001C..U+001F, so Rust's `trim` matches it. Returns the sign and
-/// the magnitude, which is None beyond `u64`.
-fn python_int(value: &str) -> Option<(bool, Option<u64>)> {
-    let value = value.trim();
-    let (negative, digits) = match value.strip_prefix('-') {
-        Some(digits) => (true, digits),
-        None => (false, value.strip_prefix('+').unwrap_or(value)),
-    };
-    let mut magnitude = Some(0u64);
-    let mut after_digit = false;
-    for c in digits.chars() {
-        if c == '_' && after_digit {
-            after_digit = false;
-            continue;
-        }
-        let digit = decimal_digit(c)?;
-        magnitude = magnitude.and_then(|n| n.checked_mul(10)?.checked_add(digit.into()));
-        after_digit = true;
-    }
-    after_digit.then_some((negative, magnitude))
 }
 pub fn nonnegative_int(value: &str) -> Result<u64, String> {
     match python_int(value) {

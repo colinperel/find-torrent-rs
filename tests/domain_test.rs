@@ -33,6 +33,23 @@ fn option_values_and_search_defaults() {
             "{bad:?}"
         );
     }
+    // CPython's default 4300-digit limit counts leading zeros, not signs or underscores.
+    let zeros = "0".repeat(4300);
+    for text in [
+        zeros.clone(),
+        format!("-{zeros}"),
+        zeros.replace("00", "0_0"),
+    ] {
+        assert_eq!(nonnegative_int(&text), Ok(0));
+    }
+    for text in [format!("{zeros}0"), format!("+{zeros}0")] {
+        assert_eq!(nonnegative_int(&text), Err("must be an integer".into()));
+    }
+    assert!(
+        category_ids(&format!("{zeros}0"))
+            .unwrap_err()
+            .contains("is neither an integer")
+    );
     let huge = "-99999999999999999999999";
     assert_eq!(nonnegative_int(huge), Err("cannot be negative".into()));
     assert_eq!(positive_int(huge), Err("must be 1 or greater".into()));
@@ -227,6 +244,10 @@ fn publish_dates_follow_python_fromisoformat() {
         ("2024-06-06T120000.5", "2024-06-06T12:00:00.500000+00:00"),
         ("2024-06-06T12:00:00.+01", "2024-06-06T11:00:00+00:00"),
         ("2024-12-31T24:00", "2025-01-01T00:00:00+00:00"),
+        // CPython rolls 24:00 past a zero day or month before validating them.
+        ("2024-00-00T24:00", "2024-01-01T00:00:00+00:00"),
+        ("2024-02-00T24:00", "2024-02-01T00:00:00+00:00"),
+        ("20240000T24", "2024-01-01T00:00:00+00:00"),
         ("2024-06-06T12:00+00:00:00.5", "2024-06-06T12:00:00+00:00"),
         (
             "2024-06-06T12:00-23:59:59.999999",
@@ -239,6 +260,10 @@ fn publish_dates_follow_python_fromisoformat() {
     for date in [
         "2024-12-31T24:00:01",
         "2024-02-30T24:00",
+        "2024-00-01T24:00",
+        "2024-13-00T24:00",
+        "2024-00-00T23:00",
+        "0000-00-00T24:00",
         "2024-06-06T12:00+24:00",
         "2024-06-06T12:00:60",
         "2024-06-0612",

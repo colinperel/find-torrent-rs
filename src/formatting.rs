@@ -21,15 +21,56 @@ fn range_order(start: u32, end: u32, cp: u32) -> Ordering {
     }
 }
 
-/// Rich's `cell_len` of one character: controls and marks take no cells.
+fn table_width(table: &[cell_table::Widths], cp: u32) -> Option<u8> {
+    table
+        .binary_search_by(|&(start, end, _)| range_order(start, end, cp))
+        .map(|i| table[i].2)
+        .ok()
+}
+
+/// The index into `cell_table::VERSIONS` of the table Rich's `load("auto")`
+/// picks for a `UNICODE_VERSION` value: the latest when unset or not
+/// dotted integers, otherwise the newest version not above it.
+fn unicode_version_index(value: Option<&str>) -> usize {
+    let latest = cell_table::VERSIONS.len() - 1;
+    // Python's int(), saturated: only the order against small versions matters.
+    let part = |s: &str| {
+        crate::python::python_int(s).map(|(negative, n)| {
+            let n = n.map_or(i128::MAX, i128::from);
+            if negative { -n } else { n }
+        })
+    };
+    let Some(parts) = value.and_then(|v| v.split('.').map(part).collect::<Option<Vec<_>>>()) else {
+        return latest;
+    };
+    let mut version = [0; 3];
+    for (slot, n) in version.iter_mut().zip(parts) {
+        *slot = n;
+    }
+    let version = (version[0], version[1], version[2]);
+    match cell_table::VERSIONS.binary_search_by(|v| v.number.cmp(&version)) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    }
+}
+
+/// Rich reads `UNICODE_VERSION` once per process, on first measurement.
+static UNICODE_VERSION: LazyLock<usize> =
+    LazyLock::new(|| unicode_version_index(std::env::var("UNICODE_VERSION").ok().as_deref()));
+
+/// Rich's `cell_len` of one character under the selected `UNICODE_VERSION`
+/// table: controls and joiners take no cells.
 pub fn char_cells(c: char) -> usize {
     let cp = u32::from(c);
     if (1..32).contains(&cp) || (0x7f..0xa0).contains(&cp) || c == ZWJ || c == VS16 {
         return 0;
     }
-    cell_table::WIDTHS
-        .binary_search_by(|&(start, end, _)| range_order(start, end, cp))
-        .map_or(1, |i| cell_table::WIDTHS[i].2.into())
+    // Each older version lists only where it differs from the next newer one.
+    cell_table::VERSIONS[*UNICODE_VERSION..]
+        .iter()
+        .find_map(|v| table_width(v.changes, cp))
+        .or_else(|| table_width(cell_table::LATEST, cp))
+        .map_or(1, usize::from)
 }
 
 /// Rich's `cell_len`: a joiner hides the character after it, and VS16 widens

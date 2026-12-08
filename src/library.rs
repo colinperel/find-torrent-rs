@@ -7,10 +7,9 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use chrono::NaiveDate;
 use regex::Regex;
-use unicode_width::UnicodeWidthStr;
 
 use crate::airdates::{Episode, ShowSchedule, local_today};
-use crate::formatting::{ellipsize, grouped, terminal_text};
+use crate::formatting::{cell_len, ellipsize, grouped, terminal_text};
 use crate::models::Settings;
 use crate::titles::{
     Kind, has_episode_marker, indexed_episodes, kind_marker, pack_seasons, parsed_title,
@@ -485,14 +484,15 @@ fn render_status(
             .filter_map(|ep| schedule.airdates().get(ep))
             .max();
         let groups = episode_groups(&progress.missing, aired);
-        let budget = width.saturating_sub(lead.width() + tail.width());
+        // Python measures each joined line with Rich, not the sum of its parts.
         if let Some(latest) = latest {
             let dated = format!(" ({} {latest})", if new { "aired" } else { "latest aired" });
-            if let Some(labels) = fit_episode_groups(&groups, budget.saturating_sub(dated.width()))
-            {
+            let budget = width.saturating_sub(cell_len(&format!("{lead}{dated}{tail}")));
+            if let Some(labels) = fit_episode_groups(&groups, budget) {
                 return format!("{lead}{labels}{dated}{tail}");
             }
         }
+        let budget = width.saturating_sub(cell_len(&format!("{lead}{tail}")));
         if let Some(labels) = fit_episode_groups(&groups, budget) {
             return format!("{lead}{labels}{tail}");
         }
@@ -548,7 +548,7 @@ fn fit_episode_groups(groups: &[(String, usize)], budget: usize) -> Option<Strin
     let mut used = 0;
     let mut best = None;
     for (i, (label, count)) in groups.iter().enumerate() {
-        used += label.width() + if i == 0 { 0 } else { 2 };
+        used += cell_len(label) + if i == 0 { 0 } else { 2 };
         if used > budget {
             break;
         }

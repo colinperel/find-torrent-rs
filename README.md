@@ -30,3 +30,5 @@ ambiguous or unavailable schedule does not block an ordinary release search.
 ## Differences from the Python version
 
 Integer options and sizes are 64-bit. Python accepts arbitrarily large integers; here a count, limit, or category ID above 18446744073709551615 and a size above 18446744073709551615 bytes are rejected with a `must be … or less` error instead of being sent on.
+
+Integer text follows CPython's default 4300-digit limit; `PYTHONINTMAXSTRDIGITS` is not read. Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice, read once per process. Third-party notices for the adapted width tables and date parser are in `third_party/`.

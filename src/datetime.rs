@@ -1,11 +1,16 @@
 //! Python's `date.fromisoformat` and `datetime.fromisoformat` grammar.
 //!
-//! This follows CPython 3.14's C implementation byte for byte, including
-//! its quirks: compact and extended calendar or ISO week dates, any single
-//! date/time separator character, compact times, `.` or `,` fractions
-//! truncated to microseconds, `24:00` as next midnight, and `Z` or signed
-//! offsets of hours with optional minutes, seconds, and fraction. Reads past
-//! the end see a NUL byte, as they do in the C string.
+//! Adapted from CPython 3.14.6 `Modules/_datetimemodule.c` (PSF License;
+//! see `third_party/README.md`). The parsing steps mirror its
+//! `parse_isoformat_date`, `_find_isoformat_datetime_separator`,
+//! `parse_hh_mm_ss_ff`, `parse_isoformat_time`, and `datetime_fromisoformat`,
+//! including their quirks: compact and extended calendar or ISO week dates,
+//! any single date/time separator character, compact times, `.` or `,`
+//! fractions truncated to microseconds, `24:00` as next midnight (also after
+//! a zero day or month, which CPython rolls into the first of the month or
+//! year), and `Z` or signed offsets of hours with optional minutes, seconds,
+//! and fraction. Reads past the end see a NUL byte, as in the C string.
+//! Results are validated with chrono instead of CPython's constructors.
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeDelta, Utc, Weekday};
 
 /// A parsed `datetime`; `offset` is None for a naive value.
@@ -65,7 +70,7 @@ pub fn parse_datetime(s: &str) -> Option<IsoDateTime> {
         }
     };
     let mut hour = time.hour;
-    if hour == 24 && (1..=12).contains(&month) && day <= days_in_month(year, month) {
+    if hour == 24 && month <= 12 && day <= days_in_month(year, month) {
         if (time.minute, time.second, time.micro) != (0, 0, 0) {
             return None;
         }
@@ -94,11 +99,13 @@ fn calendar_date(year: u32, month: u32, day: u32) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year.try_into().ok()?, month, day)
 }
 
+/// CPython's `days_in_month`, whose table gives 0 for month 0.
 fn days_in_month(year: u32, month: u32) -> u32 {
     let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
     match month {
         2 if leap => 29,
         2 => 28,
+        0 => 0,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
