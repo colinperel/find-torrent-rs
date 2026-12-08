@@ -19,7 +19,8 @@ leave without grabbing. Without a terminal it only lists. Unattended grabs
 require both an explicit selection (`--grab` or `--grab-top`) and `--yes`.
 The row limit (`--show`) applies after filters and mirror selection;
 `--limit` instead sets the number requested from each indexer.
-Warnings go to stderr, including with `--json`. JSON includes suspect rows
+Warnings go to stderr, including with `--json`. JSON preserves the reference's
+field order, starting with `position` and `title`, and includes suspect rows
 with a reason even when the human listing hides them.
 
 Exit 0 means a successful listing or batch, 1 means no results, an
@@ -74,6 +75,11 @@ Prowlarr key. Set `airdates = false` in TOML to turn it off. A missing,
 ambiguous or unavailable schedule does not block an ordinary release search.
 
 ## Differences from the Python version
+
+Usage errors exit 2, but clap's wording and choice of which invalid argument
+to report can differ from argparse. Outside editable prompts, an unhandled
+SIGINT terminates the process by signal rather than printing Python's
+`Aborted.` message; the shell reports status 130 in either case.
 
 Counts, categories, request limits, sizes and Prowlarr IDs use exact
 nonnegative integers. Decimal integer options and incoming JSON integer tokens

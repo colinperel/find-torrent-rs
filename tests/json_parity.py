@@ -65,7 +65,7 @@ def projection(command, args, env, cwd):
     rows = json.loads(run.stdout)
     if not isinstance(rows, list) or run.returncode != int(not rows):
         raise AssertionError(f"unexpected JSON shape or exit code for {args}")
-    return rows
+    return run.stdout, rows
 
 
 def compare(rust, oracle, root):
@@ -126,17 +126,15 @@ def compare(rust, oracle, root):
             return sorted(result)
         for args in CASES:
             log.write_text("")
-            expected = projection(python, args, env, root)
+            expected, _ = projection(python, args, env, root)
             expected_requests = requests()
             log.write_text("")
-            actual = projection([rust], args, env, root)
+            actual, rows = projection([rust], args, env, root)
             if requests() != expected_requests:
                 raise AssertionError(f"request projections differ for {args}")
-            # Preserve list order and JSON scalar types (True == 1 in Python)
-            # but ignore object-key order and serializer indentation.
-            if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
-                raise AssertionError(f"JSON projection differs for {args}")
-            seen[args] = actual
+            if actual != expected:
+                raise AssertionError(f"raw JSON stdout differs for {args}")
+            seen[args] = rows
         # A broken fixture returning [] (or the same rows) to both clients is
         # not evidence of correct matching, filtering, or mirror selection.
         assert any(r["inLibrary"] for r in seen[("movie",)])
@@ -153,7 +151,7 @@ def compare(rust, oracle, root):
         assert all(row["seeders"] is None for row in seen[("movie", "--min-seeders", "999999")])
         assert seen[("movie", "--protocol", "usenet", "--max-size", "1B")] == []
         assert len(seen[("languagefixture", "--english-only")]) < len(seen[("languagefixture",)])
-        print(f"{len(CASES)} CLI JSON comparisons matched; library, suspect, dedupe and filter sentinels passed.")
+        print(f"{len(CASES)} CLI JSON outputs matched byte for byte; library, suspect, dedupe and filter sentinels passed.")
 
         def grab(command, args):
             log.write_text("")
