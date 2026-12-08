@@ -234,10 +234,61 @@ fn key_validation_and_config_parse_errors_never_echo_secrets() {
 }
 
 #[test]
-fn malformed_or_unreadable_toml_is_not_treated_as_missing() {
-    let f = Fixture::new();
-    f.write(vec![b' '; 1024 * 1024 + 1]);
-    f.error(false, "exceeds 1 MiB");
+fn xml_decodes_native_encodings_before_parsing_and_rejecting_dtd_entities() {
+    fn utf16_xml(text: &str, big_endian: bool) -> Vec<u8> {
+        let mut bytes = Vec::from(if big_endian {
+            [0xfe, 0xff]
+        } else {
+            [0xff, 0xfe]
+        });
+        bytes.extend(text.encode_utf16().flat_map(|code| {
+            if big_endian {
+                code.to_be_bytes()
+            } else {
+                code.to_le_bytes()
+            }
+        }));
+        bytes
+    }
+
+    let mut f = Fixture::new();
+    f.env.remove("PROWLARR_API_KEY");
+    let path = f.dir.path().join("encoded-config.xml");
+    f.env("PROWLARR_CONFIG_XML", path.to_str().unwrap());
+    for big_endian in [false, true] {
+        let good = format!(
+            "<?xml version='1.0' encoding='UTF-16'?><!DOCTYPE Config><Config><Note>Café</Note><ApiKey>{XML_KEY}</ApiKey></Config>"
+        );
+        fs::write(&path, utf16_xml(&good, big_endian)).unwrap();
+        assert_eq!(f.load(false).api_key, XML_KEY);
+        let bad = format!(
+            "<!DOCTYPE Config [<!ENTITY x '{SECRET}'>]><Config><ApiKey>&x;</ApiKey></Config>"
+        );
+        fs::write(&path, utf16_xml(&bad, big_endian)).unwrap();
+        f.error(false, "unsupported DTD");
+    }
+    let mut cp1252 =
+        b"<?xml version='1.0' encoding='windows-1252'?><Config><!--caf\xe9--><ApiKey>".to_vec();
+    cp1252.extend_from_slice(XML_KEY.as_bytes());
+    cp1252.extend_from_slice(b"</ApiKey></Config>");
+    fs::write(&path, cp1252).unwrap();
+    assert_eq!(f.load(false).api_key, XML_KEY);
+    fs::write(path, b"\xff\xfe\x00\xd8").unwrap();
+    f.error(false, "invalid or unsupported XML encoding");
+}
+
+#[test]
+fn large_valid_configs_are_read_and_unreadable_toml_is_not_treated_as_missing() {
+    let mut f = Fixture::new();
+    let large = " ".repeat(1024 * 1024 + 1);
+    f.write(format!("#{large}\n[defaults]\nmin_seeders = 7"));
+    assert_eq!(f.load(false).defaults.min_seeders, Some(7));
+    let xml = f.xml(&format!(
+        "<Config><!--{large}--><ApiKey>{XML_KEY}</ApiKey></Config>"
+    ));
+    f.env.remove("PROWLARR_API_KEY");
+    f.env("PROWLARR_CONFIG_XML", xml.to_str().unwrap());
+    assert_eq!(f.load(false).api_key, XML_KEY);
     fs::remove_file(&f.toml).unwrap();
     fs::create_dir(&f.toml).unwrap();
     f.error(false, "cannot read config.toml");
@@ -544,6 +595,8 @@ fn environment_url_requires_separate_non_loopback_and_plaintext_consents() {
         "http://LOCALHOST:9696",
         "http://[::1]:9696",
         "http://[0:0:0:0:0:0:0:1]:9696",
+        "http://[::ffff:127.0.0.1]:9696",
+        "http://[::ffff:7f09:807]:9696",
     ] {
         f.env("PROWLARR_URL", url);
         assert_eq!(f.load(false).base_url.port(), Some(9696));
@@ -551,7 +604,8 @@ fn environment_url_requires_separate_non_loopback_and_plaintext_consents() {
     for url in [
         "https://test.invalid",
         "http://0.0.0.0",
-        "http://[::ffff:127.0.0.1]",
+        "http://[::ffff:192.0.2.10]",
+        "http://[::127.0.0.1]",
         "http://localhost.",
     ] {
         f.env("PROWLARR_URL", url);
@@ -605,8 +659,9 @@ fn both_services_reject_unsafe_url_forms_without_echoing_input() {
         "https://localhost:65536/".into(),
         "https://localhost:abc/".into(),
         "https://localhost/a b".into(),
-        "\thttps://localhost".into(),
         "https://local\nhost".into(),
+        "https://localhost/a\tb".into(),
+        "https://localhost/a\r\nb".into(),
         "https://localhost/a\x01b".into(),
         "https://localhost/a\u{85}b".into(),
         "https://localhost/a\0b".into(),
@@ -637,6 +692,30 @@ fn both_services_reject_unsafe_url_forms_without_echoing_input() {
         assert!(err.to_string().contains(TVMAZE));
         assert!(!err.to_string().contains(SECRET));
     }
+}
+
+#[test]
+fn service_hosts_and_outer_whitespace_preserve_normal_consent() {
+    let mut f = Fixture::new();
+    f.write("remote_url = \"\\t\\r\\n \"");
+    f.error(true, "--remote needs remote_url");
+    f.write("remote_url = \"\\t https://prowlarr_app/v1 \\r\\n\"");
+    assert_eq!(f.load(true).base_url.as_str(), "https://prowlarr_app/v1/");
+    f.write("remote_url = \"https://prowlarr_app/v\\n1\"");
+    f.error(true, "remote_url is invalid");
+    f.env("PROWLARR_URL", "\t https://prowlarr_app/v1 \r\n");
+    f.error(false, "PROWLARR_ALLOW_REMOTE=1");
+    f.env("PROWLARR_ALLOW_REMOTE", "1");
+    assert_eq!(f.load(false).base_url.as_str(), "https://prowlarr_app/v1/");
+    f.env("PROWLARR_URL", "\t http://prowlarr_app/v1 \r\n");
+    f.error(false, "PROWLARR_ALLOW_INSECURE_HTTP=1");
+    f.env("PROWLARR_ALLOW_INSECURE_HTTP", "1");
+    assert_eq!(f.load(false).base_url.as_str(), "http://prowlarr_app/v1/");
+    f.env(TVMAZE, "\r\n http://tvmaze_fixture/v1\t");
+    assert_eq!(
+        f.load(false).tvmaze_url.unwrap().as_str(),
+        "http://tvmaze_fixture/v1/"
+    );
 }
 
 #[test]
@@ -710,4 +789,110 @@ fn process_environment_fixture() {
     assert_eq!(settings.api_key, ENV_KEY);
     assert_eq!(settings.defaults.min_seeders, Some(13));
     assert!(!settings.history);
+}
+
+#[cfg(unix)]
+#[test]
+fn process_loader_accepts_native_paths_and_skips_inactive_text_and_home() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let f = Fixture::new();
+    let root = f.dir.path().canonicalize().unwrap();
+    let (xdg, xml) = native_fixture_files(&root);
+    let config = xdg.join("find-torrent");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "airdates = false").unwrap();
+    fs::write(&xml, format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>")).unwrap();
+    for has_home in [false, true] {
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child
+            .env_clear()
+            .current_dir(&root)
+            .env("CONFIG_TEST_NATIVE_PATHS", "1")
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env(
+                "XDG_STATE_HOME",
+                root.join(OsStr::from_bytes(b"state-\xfe")),
+            )
+            .env("PROWLARR_CONFIG_XML", &xml)
+            .env(TVMAZE, OsStr::from_bytes(b"\xff"))
+            .args(["--exact", "native_path_process_fixture"]);
+        if has_home {
+            child
+                .env("HOME", root.join(OsStr::from_bytes(b"home-\xff")))
+                .env(MOVIES, OsStr::from_bytes(b" \t~/movies-\xfe\t "));
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "native-path subprocess failed: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_path_process_fixture() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    if std::env::var_os("CONFIG_TEST_NATIVE_PATHS").as_deref() != Some(OsStr::new("1")) {
+        return;
+    }
+    let root = std::env::current_dir().unwrap();
+    assert!(root.file_name().unwrap().as_bytes().starts_with(b".tmp"));
+    let (xdg, xml) = native_fixture_files(&root);
+    let state = root.join(OsStr::from_bytes(b"state-\xfe"));
+    let home = root.join(OsStr::from_bytes(b"home-\xff"));
+    assert_eq!(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        Some(xdg.as_os_str())
+    );
+    assert_eq!(
+        std::env::var_os("XDG_STATE_HOME").as_deref(),
+        Some(state.as_os_str())
+    );
+    assert_eq!(
+        std::env::var_os("PROWLARR_CONFIG_XML").map(PathBuf::from),
+        Some(xml)
+    );
+    assert_eq!(std::env::var_os("PROWLARR_API_KEY"), None);
+    let expected_movies = std::env::var_os("HOME").map(|raw_home| {
+        assert_eq!(raw_home, home.as_os_str());
+        assert_eq!(
+            std::env::var_os(MOVIES).as_deref(),
+            Some(OsStr::from_bytes(b" \t~/movies-\xfe\t "))
+        );
+        home.join(OsStr::from_bytes(b"movies-\xfe"))
+    });
+    assert_eq!(
+        find_torrent::config::default_config_path().unwrap(),
+        xdg.join("find-torrent/config.toml")
+    );
+    let settings = find_torrent::config::load_settings(false, &HostDefaults::default()).unwrap();
+    assert_eq!(settings.api_key, XML_KEY);
+    assert_eq!(settings.movies_dir, expected_movies);
+    assert_eq!(
+        settings.history_path,
+        Some(state.join("find-torrent/history"))
+    );
+    assert!(settings.tvmaze_url.is_none());
+}
+
+#[cfg(unix)]
+fn native_fixture_files(root: &std::path::Path) -> (PathBuf, PathBuf) {
+    // APFS may reject non-UTF-8 names on disk. HOME, library, and state paths
+    // need not exist, so the fixture still exercises those on macOS.
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    if cfg!(target_os = "linux") {
+        (
+            root.join(OsStr::from_bytes(b"xdg-\xfe")),
+            root.join(OsStr::from_bytes(b"test-\xff.xml")),
+        )
+    } else {
+        (root.join("xdg"), root.join("test.xml"))
+    }
 }

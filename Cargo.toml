@@ -11,6 +11,7 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 data-encoding = "2"
+encoding_rs = "0.8"
 fancy-regex = "0.16"
 icu_casemap = "2.4"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data", "utf8_iter"] }
@@ -27,6 +28,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net",
 toml = "0.9"
 unicode-width = "0.2"
 url = "2"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["user"] }
 
 [dev-dependencies]
 tempfile = "3"

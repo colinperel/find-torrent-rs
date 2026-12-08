@@ -1,13 +1,17 @@
 //! Resolve local configuration before handing settings to any network client.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 
+use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use icu_properties::{CodePointMapData, props::GeneralCategory};
+use regex::bytes::Regex;
 use toml::{Table, Value};
 use url::{Host, Url};
 
@@ -20,21 +24,6 @@ const APP_NAME: &str = env!("CARGO_PKG_NAME");
 const MOVIES_ENV: &str = "FIND_TORRENT_MOVIES_DIR";
 const TV_ENV: &str = "FIND_TORRENT_TV_DIR";
 const TVMAZE_ENV: &str = "FIND_TORRENT_TVMAZE_URL";
-const CONFIG_LIMIT: u64 = 1024 * 1024;
-const SETTINGS_ENV: &[&str] = &[
-    "HOME",
-    "XDG_CONFIG_HOME",
-    "XDG_STATE_HOME",
-    "PROWLARR_APP_URL",
-    "PROWLARR_URL",
-    "PROWLARR_ALLOW_REMOTE",
-    "PROWLARR_ALLOW_INSECURE_HTTP",
-    "PROWLARR_API_KEY",
-    "PROWLARR_CONFIG_XML",
-    MOVIES_ENV,
-    TV_ENV,
-    TVMAZE_ENV,
-];
 
 /// Optional deployment defaults; standalone callers leave both unset.
 #[derive(Clone, Default)]
@@ -62,26 +51,51 @@ fn error(message: impl Into<String>) -> ConfigurationError {
 }
 
 struct Environment<'a> {
-    values: &'a HashMap<String, String>,
-    use_system_home: bool,
+    get: &'a dyn Fn(&str) -> Option<OsString>,
+    system_home: fn() -> Option<PathBuf>,
+    named_home: fn(&str) -> Option<PathBuf>,
+}
+
+const PROCESS_ENV: Environment<'_> = Environment {
+    get: &|name| std::env::var_os(name),
+    system_home: std::env::home_dir,
+    named_home: system_named_home,
+};
+
+#[cfg(unix)]
+fn system_named_home(name: &str) -> Option<PathBuf> {
+    nix::unistd::User::from_name(name)
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
+}
+
+#[cfg(not(unix))]
+fn system_named_home(_: &str) -> Option<PathBuf> {
+    None
 }
 
 impl Environment<'_> {
-    fn get(&self, name: &str) -> Option<&str> {
-        self.values.get(name).map(String::as_str)
+    fn var(&self, name: &str) -> Option<OsString> {
+        (self.get)(name)
+    }
+
+    fn text(&self, name: &str) -> Result<Option<String>> {
+        self.var(name)
+            .map(|raw| {
+                raw.into_string()
+                    .map_err(|_| error(format!("{name} must be valid UTF-8")))
+            })
+            .transpose()
     }
 
     fn home(&self) -> Result<PathBuf> {
-        let home = match self.get("HOME") {
-            Some("") => return Err(error("HOME cannot be empty")),
+        let home = match self.var("HOME") {
+            Some(raw) if raw.is_empty() => return Err(error("HOME cannot be empty")),
             Some(raw) => PathBuf::from(raw),
-            None => self
-                .use_system_home
-                .then(std::env::home_dir)
-                .flatten()
-                .ok_or_else(|| {
-                    error("cannot determine home directory; set HOME or XDG_CONFIG_HOME")
-                })?,
+            None => (self.system_home)().ok_or_else(|| {
+                error("cannot determine home directory; set HOME or XDG_CONFIG_HOME")
+            })?,
         };
         reject_nul(&home, "HOME")?;
         if !home.is_absolute() {
@@ -91,8 +105,8 @@ impl Environment<'_> {
     }
 
     fn xdg_root(&self, name: &str, home_subdir: &str) -> Result<PathBuf> {
-        if let Some(raw) = self.get(name) {
-            let path = Path::new(raw);
+        if let Some(raw) = self.var(name) {
+            let path = Path::new(&raw);
             reject_nul(path, name)?;
             if path.is_absolute() {
                 return Ok(path.into());
@@ -119,7 +133,7 @@ impl Environment<'_> {
 
     fn flag(&self, name: &str) -> Result<bool> {
         match self
-            .get(name)
+            .text(name)?
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase()
@@ -133,7 +147,7 @@ impl Environment<'_> {
         }
     }
 
-    fn expand_path(&self, raw: &str, source: &str) -> Result<PathBuf> {
+    fn expand_path(&self, raw: &OsStr, source: &str) -> Result<PathBuf> {
         let path = Path::new(raw);
         reject_nul(path, source)?;
         let mut components = path.components();
@@ -143,7 +157,13 @@ impl Environment<'_> {
                 .map(|home| home.join(components.as_path()))
                 .map_err(|err| error(format!("{source}: {err}"))),
             Some(Component::Normal(prefix)) if prefix.as_encoded_bytes().starts_with(b"~") => {
-                Err(error(format!("{source}: cannot expand home directory")))
+                let home = prefix
+                    .to_str()
+                    .and_then(|s| (self.named_home)(&s[1..]))
+                    .filter(|dir| dir.is_absolute())
+                    .ok_or_else(|| error(format!("{source}: cannot expand home directory")))?;
+                reject_nul(&home, source)?;
+                Ok(home.join(components.as_path()))
             }
             _ => Ok(path.into()),
         }
@@ -157,38 +177,14 @@ fn reject_nul(path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn process_environment(names: &[&str]) -> Result<HashMap<String, String>> {
-    names
-        .iter()
-        .filter_map(|&name| std::env::var_os(name).map(|raw| (name, raw)))
-        .map(|(name, raw)| {
-            let value = raw
-                .into_string()
-                .map_err(|_| error(format!("{name} must be valid UTF-8")))?;
-            Ok((name.to_owned(), value))
-        })
-        .collect()
-}
-
 /// Resolve the TOML location for help text without opening it or reading credentials.
 pub fn default_config_path() -> Result<PathBuf> {
-    Environment {
-        values: &process_environment(&["HOME", "XDG_CONFIG_HOME"])?,
-        use_system_home: true,
-    }
-    .config_path()
+    PROCESS_ENV.config_path()
 }
 
 /// Load settings from the process's supported environment variables and local files.
 pub fn load_settings(remote: bool, host: &HostDefaults) -> Result<Settings> {
-    load(
-        remote,
-        host,
-        &Environment {
-            values: &process_environment(SETTINGS_ENV)?,
-            use_system_home: true,
-        },
-    )
+    load(remote, host, &PROCESS_ENV)
 }
 
 /// Load settings without consulting the process environment or system home directory.
@@ -201,15 +197,16 @@ pub fn load_settings_with_env(
         remote,
         host,
         &Environment {
-            values: env,
-            use_system_home: false,
+            get: &|name| env.get(name).map(OsString::from),
+            system_home: || None,
+            named_home: |_| None,
         },
     )
 }
 
 fn load(remote: bool, host: &HostDefaults, env: &Environment<'_>) -> Result<Settings> {
     let path = env.config_path()?;
-    if env.get("PROWLARR_APP_URL").is_some() {
+    if env.var("PROWLARR_APP_URL").is_some() {
         return Err(error(
             "unrecognised environment variable: PROWLARR_APP_URL should be PROWLARR_URL",
         ));
@@ -257,7 +254,13 @@ fn load(remote: bool, host: &HostDefaults, env: &Environment<'_>) -> Result<Sett
         history_path: user.history.then(|| env.history_path()).flatten(),
         tvmaze_url: user
             .airdates
-            .then(|| tvmaze_base_url(env.get(TVMAZE_ENV).unwrap_or(DEFAULT_TVMAZE_URL)))
+            .then(|| {
+                tvmaze_base_url(
+                    env.text(TVMAZE_ENV)?
+                        .as_deref()
+                        .unwrap_or(DEFAULT_TVMAZE_URL),
+                )
+            })
             .transpose()?,
         defaults: user.defaults,
     })
@@ -270,8 +273,8 @@ fn library_root(
     host: Option<&Path>,
     child: &str,
 ) -> Result<(Option<PathBuf>, bool)> {
-    if let Some(raw) = env.get(name) {
-        return Ok((library_path(env, raw, name)?, true));
+    if let Some(raw) = env.var(name) {
+        return Ok((library_path(env, &raw, name)?, true));
     }
     let explicit = configured.is_some();
     Ok((
@@ -280,11 +283,24 @@ fn library_root(
     ))
 }
 
-fn library_path(env: &Environment<'_>, raw: &str, source: &str) -> Result<Option<PathBuf>> {
-    let raw = raw.trim();
+fn library_path(env: &Environment<'_>, raw: &OsStr, source: &str) -> Result<Option<PathBuf>> {
+    let raw = trim_os(raw);
     (!raw.is_empty())
         .then(|| env.expand_path(raw, source))
         .transpose()
+}
+
+fn trim_os(raw: &OsStr) -> &OsStr {
+    if let Some(text) = raw.to_str() {
+        return OsStr::new(text.trim());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        OsStr::from_bytes(raw.as_bytes().trim_ascii())
+    }
+    #[cfg(not(unix))]
+    raw
 }
 
 fn open_config(path: &Path, source: &str) -> Result<Option<File>> {
@@ -295,15 +311,11 @@ fn open_config(path: &Path, source: &str) -> Result<Option<File>> {
     }
 }
 
-fn read_config(file: &File, source: &str) -> Result<String> {
+fn read_config(mut file: &File, source: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(CONFIG_LIMIT + 1)
-        .read_to_end(&mut bytes)
+    file.read_to_end(&mut bytes)
         .map_err(|_| error(format!("cannot read {source}")))?;
-    if bytes.len() as u64 > CONFIG_LIMIT {
-        return Err(error(format!("cannot read {source}: file exceeds 1 MiB")));
-    }
-    String::from_utf8(bytes).map_err(|_| error(format!("cannot parse {source}: expected UTF-8")))
+    Ok(bytes)
 }
 
 struct UserConfig {
@@ -319,8 +331,10 @@ struct UserConfig {
 fn load_toml(path: &Path, env: &Environment<'_>) -> Result<UserConfig> {
     let file = open_config(path, "config.toml")?;
     let mut config = if let Some(file) = &file {
-        let text = read_config(file, "config.toml")?;
-        toml::from_str::<Table>(&text).map_err(|err| {
+        let bytes = read_config(file, "config.toml")?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| error("cannot parse config.toml: expected UTF-8"))?;
+        toml::from_str::<Table>(text).map_err(|err| {
             // TOML errors can contain the entire source line, including api_key.
             let location = err
                 .span()
@@ -340,17 +354,14 @@ fn load_toml(path: &Path, env: &Environment<'_>) -> Result<UserConfig> {
     let history = take(&mut config, "", "history", "a boolean", |v| v.as_bool())?.unwrap_or(true);
     let airdates = take(&mut config, "", "airdates", "a boolean", |v| v.as_bool())?.unwrap_or(true);
     let api_key = take_text(&mut config, "", "api_key")?.filter(|s| !s.is_empty());
-    let remote_url = take(&mut config, "", "remote_url", "a string", |v| {
-        v.as_str().map(str::to_owned)
-    })?
-    .filter(|s| !s.trim().is_empty() || s.chars().any(char::is_control));
+    let remote_url = take_text(&mut config, "", "remote_url")?.filter(|s| !s.is_empty());
     let mut library = take_table(&mut config, "library")?;
     let movies_dir = take_text(&mut library, "library.", "movies_dir")?
-        .map(|s| library_path(env, &s, "library.movies_dir"))
+        .map(|s| library_path(env, OsStr::new(&s), "library.movies_dir"))
         .transpose()?
         .flatten();
     let tv_dir = take_text(&mut library, "library.", "tv_dir")?
-        .map(|s| library_path(env, &s, "library.tv_dir"))
+        .map(|s| library_path(env, OsStr::new(&s), "library.tv_dir"))
         .transpose()?
         .flatten();
     reject_unknown(&library, "library.")?;
@@ -555,12 +566,12 @@ fn load_api_key(
     host: &HostDefaults,
     toml_key: Option<String>,
 ) -> Result<String> {
-    if let Some(raw) = env.get("PROWLARR_API_KEY") {
-        return validate_key(raw, "PROWLARR_API_KEY");
+    if let Some(raw) = env.text("PROWLARR_API_KEY")? {
+        return validate_key(&raw, "PROWLARR_API_KEY");
     }
-    if let Some(raw) = env.get("PROWLARR_CONFIG_XML") {
+    if let Some(raw) = env.var("PROWLARR_CONFIG_XML") {
         let source = "PROWLARR_CONFIG_XML";
-        let raw = raw.trim();
+        let raw = trim_os(&raw);
         if raw.is_empty() {
             return Err(error("PROWLARR_CONFIG_XML cannot be empty"));
         }
@@ -586,13 +597,57 @@ fn load_api_key(
         })
 }
 
+fn decode_xml(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    static DECLARED_ENCODING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"[ \t\r\n]encoding[ \t\r\n]*=[ \t\r\n]*(?:"([a-zA-Z][a-zA-Z0-9._-]*)"|'([a-zA-Z][a-zA-Z0-9._-]*)')"#)
+            .expect("literal XML declaration pattern")
+    });
+    let (encoding, bom_len) = if let Some(bom) = Encoding::for_bom(bytes) {
+        bom
+    } else if bytes.starts_with(b"\0<\0?") {
+        (UTF_16BE, 0)
+    } else if bytes.starts_with(b"<\0?\0") {
+        (UTF_16LE, 0)
+    } else {
+        // Only an XML declaration at the start can name an encoding.
+        let label = bytes
+            .strip_prefix(b"<?xml")
+            .filter(|rest| rest.first().is_some_and(u8::is_ascii_whitespace))
+            .and_then(|rest| {
+                rest.windows(2)
+                    .position(|pair| pair == b"?>")
+                    .map(|end| &rest[..end])
+            })
+            .and_then(|decl| {
+                let matches = DECLARED_ENCODING.captures(decl)?;
+                matches
+                    .get(1)
+                    .or_else(|| matches.get(2))
+                    .map(|m| m.as_bytes())
+            });
+        (
+            match label {
+                Some(label) => Encoding::for_label_no_replacement(label)?,
+                None => UTF_8,
+            },
+            0,
+        )
+    };
+    encoding.decode_without_bom_handling_and_without_replacement(&bytes[bom_len..])
+}
+
 fn xml_key(file: &File, source: &str) -> Result<String> {
-    let xml = read_config(file, source)?;
+    let bytes = read_config(file, source)?;
     let parse_error = || {
         error(format!(
             "cannot parse {source}: malformed XML or unsupported DTD"
         ))
     };
+    let xml = decode_xml(&bytes).ok_or_else(|| {
+        error(format!(
+            "cannot parse {source}: invalid or unsupported XML encoding"
+        ))
+    })?;
     let doc = match roxmltree::Document::parse(&xml) {
         Ok(doc) => doc,
         Err(roxmltree::Error::DtdDetected) => {
@@ -635,8 +690,7 @@ fn prowlarr_url(
     allow_remote: bool,
     allow_http: bool,
 ) -> Result<Url> {
-    let override_url = env.get("PROWLARR_URL");
-    if remote && override_url.is_some() {
+    if remote && env.var("PROWLARR_URL").is_some() {
         return Err(error(
             "--remote and PROWLARR_URL are both set; unset one so the target is unambiguous",
         ));
@@ -649,11 +703,17 @@ fn prowlarr_url(
         }
         return Ok(url);
     }
-    let url = base_url(override_url.unwrap_or(DEFAULT_PROWLARR_URL), "PROWLARR_URL")?;
+    let override_url = env.text("PROWLARR_URL")?;
+    let url = base_url(
+        override_url.as_deref().unwrap_or(DEFAULT_PROWLARR_URL),
+        "PROWLARR_URL",
+    )?;
     let is_loopback = match url.host() {
         Some(Host::Domain(domain)) => domain == "localhost",
         Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
         None => false,
     };
     if !is_loopback && !allow_remote {
@@ -677,7 +737,7 @@ pub fn tvmaze_base_url(value: &str) -> Result<Url> {
 fn base_url(raw: &str, source: &str) -> Result<Url> {
     let invalid = || error(format!("{source} is invalid"));
     let text = raw.trim();
-    if raw.chars().any(char::is_control) || text.contains('\\') {
+    if text.chars().any(char::is_control) || text.contains('\\') {
         return Err(invalid());
     }
     if text.is_empty() {
@@ -768,9 +828,35 @@ fn valid_domain(raw: &str, ascii: &str) -> bool {
                 && !label.ends_with('-')
                 && label
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         })
         && allowed_chars(raw)
         && (!labels.split('.').any(|label| label.starts_with("xn--"))
             || allowed_chars(&url::quirks::domain_to_unicode(ascii)))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_tilde_uses_the_requested_user_not_home() {
+        let env = Environment {
+            get: &|name| (name == "HOME").then(|| OsString::from("/synthetic/current-home")),
+            system_home: || panic!("fixture must not consult implicit home"),
+            named_home: |name| {
+                (name == "fixture-owner").then(|| PathBuf::from("/synthetic/owner-home"))
+            },
+        };
+        let expanded = env
+            .expand_path(OsStr::new("./~fixture-owner/Movies"), MOVIES_ENV)
+            .unwrap();
+        assert_eq!(expanded, Path::new("/synthetic/owner-home/Movies"));
+        let expanded = env.expand_path(OsStr::new("~/Movies"), MOVIES_ENV).unwrap();
+        assert_eq!(expanded, Path::new("/synthetic/current-home/Movies"));
+        assert!(
+            env.expand_path(OsStr::new("~fixture-unknown/Movies"), MOVIES_ENV)
+                .is_err()
+        );
+    }
 }
