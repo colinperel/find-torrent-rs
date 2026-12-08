@@ -192,6 +192,19 @@ async fn unknown_schedules_and_bad_payloads_have_separate_outcomes() {
 }
 
 #[tokio::test]
+async fn a_silent_endpoint_does_not_hold_a_schedule_lookup_indefinitely() {
+    // Real socket and request timeout; no unroutable addresses or sleep.
+    let s = Server::start(Router::new().fallback(|| std::future::pending::<StatusCode>())).await;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        fetch_schedule(&s.url, "Fixture Show", false),
+    )
+    .await
+    .expect("optional TVmaze lookup exceeded its five-second deadline");
+    assert_eq!(result.unwrap_err(), AirdatesError::CannotReach("Timeout"));
+}
+
+#[tokio::test]
 async fn no_redirect_or_error_body_disclosure_and_429_is_distinguishable() {
     for unique in [true, false] {
         for (code, expected) in [
