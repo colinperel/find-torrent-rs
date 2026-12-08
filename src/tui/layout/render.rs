@@ -1,6 +1,8 @@
 //! Ratatui composition for the main screen and its filter controls.
 
-use super::{DEFAULT_FILTER_BAR_ROWS, LayoutInputs, STATUS_MIN_ROWS, ScreenLayout, compute_layout};
+use super::{
+    DEFAULT_FILTER_BAR_ROWS, LayoutInputs, ScreenLayout, compute_layout, status_rows_needed,
+};
 use crate::formatting::{cell_len, cell_spans, printable, terminal_text};
 use crate::tui::{
     footer::{Hint, fit},
@@ -153,13 +155,7 @@ impl View<'_> {
             show_selection: shown(&self.selection),
             details_requested: !self.details.is_empty(),
             details_rows: self.details.len() + 1,
-            status_rows_needed: if self.status.is_empty() {
-                0
-            } else if self.status_tall {
-                (self.status.len() + 1).max(6)
-            } else {
-                (self.status.len() + 1).max(STATUS_MIN_ROWS)
-            },
+            status_rows_needed: status_rows_needed(self.status.len(), self.status_tall),
             ..LayoutInputs::default()
         };
         let plan = compute_layout(inputs);

@@ -13,6 +13,15 @@ pub const TABLE_MIN_ROWS: usize = 2;
 pub const DEFAULT_FILTER_BAR_ROWS: usize = 5;
 pub const STATUS_MIN_ROWS: usize = 2;
 
+/// Requested height of a status pane, including its separator row.
+pub fn status_rows_needed(wrapped_lines: usize, tall: bool) -> usize {
+    if wrapped_lines == 0 {
+        return 0;
+    }
+    let floor = if tall { 6 } else { STATUS_MIN_ROWS };
+    wrapped_lines.saturating_add(1).max(floor)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LayoutInputs {
     pub height: usize,
