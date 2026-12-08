@@ -7,6 +7,7 @@ import selectors
 import subprocess
 import sys
 import tempfile
+from urllib.parse import parse_qs, urlsplit
 
 HERE = Path(__file__).resolve().parent
 
@@ -29,6 +30,7 @@ CASES = [
     ("movie", "--min-seeders", "999999"),  # unknown swarm sizes remain eligible
     ("movie", "--protocol", "usenet", "--max-size", "1B"),
     ("--browse", "-c", "movies"),
+    ("--browse", "-c", "movies,tv,apps"),
     ("--browse", "-c", "tv", "-p", "any", "--sort", "newest"),
     ("usable-duplicate", "--sort", "seeders"),
     ("shared-target", "--sort", "seeders"),
@@ -97,8 +99,19 @@ def compare(rust, oracle, root):
                 else:
                     assert kind in {"GETINDEXERS", "GETKEYS", "GETQS", "GET"}, "unexpected request"
                     assert credential == env["PROWLARR_API_KEY"], "missing Prowlarr credential"
-            # Parameter ordering and concurrent arrival order do not affect a GET.
-            return sorted((kind, detail) for kind, _, detail in messages if kind != "GET")
+            # The fixture's human-readable GETQS keeps the first value for each
+            # parameter. Compare the underlying path and *all* values as well:
+            # a browse with movies,tv,apps must send three category parameters.
+            # Key ordering and concurrent arrival order do not affect a GET.
+            result = []
+            for kind, _, detail in messages:
+                if kind == "GET":
+                    url = urlsplit(detail)
+                    values = parse_qs(url.query, keep_blank_values=True)
+                    result.append((kind, url.path, sorted(values.items())))
+                else:
+                    result.append((kind, detail))
+            return sorted(result)
         for args in CASES:
             log.write_text("")
             expected = projection(python, args, env, root)
