@@ -251,9 +251,10 @@ fn control_rect(area: Rect, slot: usize) -> Rect {
     let area = inset(area, 1, 1);
     let row = (slot / 3) as u16;
     let col = (slot % 3) as u16;
-    let x = |column| (u32::from(area.width) * u32::from(column) / 3) as u16;
+    let gutters = area.width.min(2);
+    let x = |column| (u32::from(area.width - gutters) * u32::from(column) / 3) as u16;
     Rect::new(
-        area.x + x(col),
+        area.x + x(col) + col.min(gutters),
         area.y + row.min(area.height),
         x(col + 1) - x(col),
         u16::from(row < area.height),
@@ -395,8 +396,10 @@ fn controls(
             }
             Control::Select(value) if !inner.is_empty() => {
                 let label = Line::styled(terminal_text(value), style);
-                let text = ellipsize_line(&label, usize::from(inner.width - 1));
-                draw_line(buf, inset(inner, 0, 1), &text, no_color);
+                // SelectCurrent reserves the arrow cell and its left padding.
+                let label_area = inset(inner, 0, 2);
+                let text = ellipsize_line(&label, usize::from(label_area.width));
+                draw_line(buf, label_area, &text, no_color);
                 one(
                     buf,
                     Rect {
@@ -550,13 +553,15 @@ pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
     let plan = view.measure(area);
     let no_color = view.no_color;
     let buf = frame.buffer_mut();
+    draw_line(buf, inset(plan.header, 1, 1), &view.header, no_color);
     for (rect, line) in [
-        (plan.header, &view.header),
         (plan.chips, &view.chips),
         (plan.show_status, &view.show_status),
         (plan.summary, &view.summary),
     ] {
-        draw_line(buf, inset(rect, 1, 1), line, no_color);
+        let content = inset(rect, 1, 1);
+        buf.set_style(content, color_style(MUTED, no_color));
+        draw_line(buf, content, line, no_color);
     }
     let query_focused = view.focus == Focus::Query;
     let prompt = if query_focused {

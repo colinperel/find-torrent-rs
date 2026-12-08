@@ -244,8 +244,10 @@ fn drop_unpaired(text: &str) -> String {
     };
     let mut shown = text[..first].to_owned();
     let mut end = first + 1;
+    let mut has_piece = false;
     for stop in indices.into_iter().skip(1).chain([text.len()]) {
-        if stop > end || stop == text.len() {
+        if stop > end {
+            has_piece = true;
             let mut piece = &text[end..stop];
             if shown.is_empty() || shown.ends_with(SEP) || shown.ends_with('…') {
                 piece = piece.trim_start_matches(SEP);
@@ -256,6 +258,9 @@ fn drop_unpaired(text: &str) -> String {
             shown.push_str(piece);
         }
         end = stop + 1;
+    }
+    if !has_piece {
+        shown.truncate(shown.trim_end_matches(SEP).len());
     }
     shown
 }
@@ -473,8 +478,20 @@ pub fn title_cell(
 
 #[cfg(test)]
 mod tests {
-    use super::{display_title, shared_title_prefix};
+    use super::{display_title, drop_unpaired, shared_title_prefix};
     use crate::formatting::cell_len;
+
+    #[test]
+    fn cut_brackets_only_trim_a_separator_at_a_gap_without_text() {
+        for (title, expected) in [
+            ("A)B.(", "AB."),
+            ("A.)B.[", "A.B."),
+            ("A.)(", "A"),
+            ("A.)..(", "A"),
+        ] {
+            assert_eq!(drop_unpaired(title), expected, "{title}");
+        }
+    }
 
     #[test]
     fn release_rows_drop_only_whole_metadata_and_keep_identity() {

@@ -218,7 +218,7 @@ impl Cell {
     }
     fn add_to(self, row: &mut Line<'static>) {
         let Self(line, width, align) = self;
-        let content = width - usize::from(!matches!(align, Alignment::Flush));
+        let content = width - usize::from(matches!(align, Alignment::Left));
         let cropped = if line_width(&line) > content {
             ellipsize_line(&line, content)
         } else {

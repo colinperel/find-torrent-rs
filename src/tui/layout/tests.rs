@@ -5,7 +5,7 @@ use crate::{
     tui::{
         footer::{Action, Hint},
         lines::{self, Summary},
-        presentation::{ERROR, wrap_text},
+        presentation::{ERROR, MUTED, wrap_text},
         rows::RowModel,
         state::{SearchOutcome, SearchRequest, TuiFilters},
         table_view::{GroupBadge, TableRow, TableView},
@@ -16,8 +16,8 @@ use ratatui::{
     Terminal,
     backend::TestBackend,
     buffer::Buffer,
-    style::{Color, Modifier},
-    text::Line,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
 };
 
 fn view<'a>(body: Body<'a>, hints: &'a [Hint<'a>]) -> View<'a> {
@@ -266,6 +266,95 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
 }
 
 #[test]
+fn full_width_numbers_fill_their_table_cells() {
+    let mut release = fixture_release();
+    release.seeders = Some(12_345.into());
+    release.leechers = Some(23_456.into());
+    let rows = [TableRow {
+        release: &release,
+        position: 1234,
+        picked: true,
+        grabbed: false,
+        suspect: false,
+        in_library: false,
+        group: GroupBadge::None,
+    }];
+    for width in [80, 110, 120, 140] {
+        let source = TableView {
+            rows: &rows,
+            sort_order: SortOrder::Seeders,
+            show_protocol: false,
+            show_library: false,
+            library_pending: false,
+            skeleton: false,
+            settled: true,
+            now: Utc.with_ymd_and_hms(2026, 10, 17, 12, 0, 0).unwrap(),
+        };
+        let table = source.prepare(usize::from(width));
+        let view = view(
+            Body::Table {
+                table: &table,
+                cursor: None,
+                offset: 0,
+            },
+            &[],
+        );
+        let mut term = Terminal::new(TestBackend::new(width, 12)).unwrap();
+        term.draw(|frame| {
+            render(frame, &view);
+        })
+        .unwrap();
+        let y = view.measure(term.get_frame().area()).body.y + 1;
+        let release = row(term.backend().buffer(), y);
+        assert!(release.starts_with("1234 ▪"), "{width}: {release}");
+        let counts = if width >= 110 {
+            "12,34523,456"
+        } else {
+            "12,345"
+        };
+        assert!(release.contains(counts), "{width}: {release}");
+    }
+}
+
+#[test]
+fn secondary_chrome_inherits_muted_color_without_overriding_spans() {
+    let mut view = view(Body::Pane(&[]), &[]);
+    view.header = Line::raw("header");
+    view.chips = Line::styled(" chip ", Style::new().add_modifier(Modifier::REVERSED));
+    view.show_status = Line::from(vec![Span::raw("show "), Span::styled("warning", ERROR)]);
+    view.summary = Line::styled("1 of 2", Style::new().add_modifier(Modifier::BOLD));
+    let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    for no_color in [false, true] {
+        view.no_color = no_color;
+        let layout = view.measure(term.get_frame().area());
+        term.draw(|frame| {
+            render(frame, &view);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let fg = |style: Style| {
+            if no_color {
+                Color::Reset
+            } else {
+                style.fg.unwrap()
+            }
+        };
+        let chip = &buf[(2, layout.chips.y)];
+        let show = &buf[(1, layout.show_status.y)];
+        let warning = &buf[(6, layout.show_status.y)];
+        let summary = &buf[(1, layout.summary.y)];
+        assert_eq!(buf[(1, layout.header.y)].fg, Color::Reset);
+        assert_eq!(
+            (chip.fg, show.fg, summary.fg),
+            (fg(MUTED), fg(MUTED), fg(MUTED))
+        );
+        assert_eq!(warning.fg, fg(ERROR));
+        assert!(chip.modifier.contains(Modifier::REVERSED));
+        assert!(summary.modifier.contains(Modifier::BOLD));
+    }
+}
+
+#[test]
 fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
     let pane = lines::error_text("Indexer unavailable", true);
     let hints = [Hint {
@@ -280,7 +369,7 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
                 ..Input::default()
             }),
             Control::Select("all indexers".into()),
-            Control::Select("protocol: torrent".into()),
+            Control::Select("protocol: torrent with an extended label".into()),
             Control::Select("sort: quality".into()),
             Control::Select("hide in-lib: on".into()),
             Control::Input(Input {
@@ -319,7 +408,18 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
         assert_eq!(buf[(1, y)].symbol(), if y == 4 { "s" } else { "│" });
     }
     assert!(row(buf, 2).contains("⚠ Enter applies"));
-    assert!(row(buf, 3).contains("protocol: torrent"));
+    let grid = row(buf, 3);
+    assert_eq!(
+        grid.chars()
+            .enumerate()
+            .filter_map(|(i, c)| (c == '│').then_some(i))
+            .collect::<Vec<_>>(),
+        [1, 25, 27, 51, 53, 78]
+    );
+    assert!(
+        grid.contains("protocol: torrent wi… ▼│ │sort: quality"),
+        "{grid}"
+    );
     assert!(row(buf, 4).contains("seed ≥ │5a界"));
     assert!(
         buf[(9, 4)]
@@ -368,6 +468,28 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
     assert!(
         row(term.backend().buffer(), layout.dropdown.bottom() - 2).contains("Fixture indexer 25")
     );
+
+    let status = [Line::styled("long warning", ERROR)];
+    view.status = &status;
+    view.status_tall = true;
+    view.details = &pane;
+    for width in (0..=12).chain([71, 72, 79, 80, 99, 100, 101, 120, 140]) {
+        for height in [0, 1, 2, 3, 5, 7, 12, 24] {
+            term.backend_mut().resize(width, height);
+            term.draw(|frame| {
+                render(frame, &view);
+            })
+            .unwrap();
+            assert!(
+                term.backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset),
+                "{width}×{height}"
+            );
+        }
+    }
 }
 
 #[test]
