@@ -182,8 +182,14 @@ impl TerminalEnv {
             })
     }
 
+    /// Whether a stream is a terminal that takes escape sequences: they are
+    /// on and the terminal is not dumb. Color preferences do not change it.
+    fn capable(&self, is_tty: bool) -> bool {
+        self.escapes(is_tty) && !self.dumb(is_tty)
+    }
+
     fn ansi(&self, is_tty: bool, no_color: bool) -> Ansi {
-        if !self.escapes(is_tty) || self.dumb(is_tty) {
+        if !self.capable(is_tty) {
             Ansi::Off
         } else if no_color || self.var("NO_COLOR").is_some_and(|v| !v.is_empty()) {
             Ansi::Attributes
@@ -261,8 +267,8 @@ pub struct TerminalUi {
     err_console: Console,
     out: Mutex<Box<dyn Write + Send>>,
     err: Mutex<Box<dyn Write + Send>>,
-    /// `TERM`, for line editing.
-    term: Option<String>,
+    /// How prompts edit on standard output's terminal.
+    editing: input::Terminal,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -299,7 +305,10 @@ impl TerminalUi {
             err_console: env.console(env.stderr_tty, no_color),
             out: Mutex::new(out),
             err: Mutex::new(err),
-            term: env.var("TERM").map(str::to_owned),
+            editing: input::Terminal {
+                name: env.var("TERM").map(str::to_owned),
+                escapes: env.capable(env.stdout_tty),
+            },
         }
     }
 
@@ -920,11 +929,9 @@ impl TerminalUi {
     /// One edited line; `None` at end of input. Ctrl-C surfaces as
     /// `io::ErrorKind::Interrupted`.
     fn read_line(&self, prompt: &Text) -> io::Result<Option<String>> {
-        let ansi = self.out_console.ansi;
-        // Without escapes, edit as on a terminal without capabilities.
-        let terminal = self.term.as_deref().filter(|_| ansi != Ansi::Off);
+        let prompt = self.out_console.ansi.render(prompt);
         let mut out = lock(&self.out);
-        input::read_line(&mut **out, &ansi.render(prompt), terminal)
+        input::read_line(&mut **out, &prompt, &self.editing)
     }
 
     pub fn cancelled(&self) -> io::Result<()> {

@@ -11,26 +11,37 @@ use std::io::{self, BufRead, IsTerminal, Write};
 /// They pin the answers the reference gives for these keys: the terminal's
 /// own erase characters are not bound over them, Ctrl-W stops at
 /// punctuation, Ctrl-U clears the whole line, Tab inserts itself, and
-/// Delete works even without terminal capabilities.
-const BINDINGS: [&str; 5] = [
+/// Delete works even without terminal capabilities. The paste-start marker
+/// always begins a paste, whatever the inputrc bound it to, so a pasted
+/// newline is never Enter.
+const BINDINGS: [&str; 6] = [
     "set bind-tty-special-chars off",
     "set disable-completion on",
     r#""\C-w": backward-kill-word"#,
     r#""\C-u": kill-whole-line"#,
     r#""\e[3~": delete-char"#,
+    r#""\e[200~": bracketed-paste-begin"#,
 ];
+
+/// The terminal a prompt edits on.
+pub(super) struct Terminal {
+    /// Its terminal type (`TERM`), for cursor movement.
+    pub name: Option<String>,
+    /// It takes escape sequences: they are not turned off and it is not
+    /// dumb. Without them, editing moves the cursor with backspaces and
+    /// reprinted characters, and the terminal cannot be asked to mark
+    /// pastes.
+    pub escapes: bool,
+}
 
 /// One edited line; `None` at end of input. Ctrl-C and other interrupting
 /// signals surface as `io::ErrorKind::Interrupted`.
 ///
-/// `prompt` is the rendered prompt. `terminal` names the terminal type to
-/// edit with, `None` when escape sequences are off: editing then moves the
-/// cursor with backspaces and reprinted characters only, and bracketed
-/// paste is off.
+/// `prompt` is the rendered prompt.
 pub(super) fn read_line(
     out: &mut dyn Write,
     prompt: &str,
-    terminal: Option<&str>,
+    terminal: &Terminal,
 ) -> io::Result<Option<String>> {
     out.flush()?;
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
@@ -42,18 +53,20 @@ pub(super) fn read_line(
 }
 
 #[cfg(unix)]
-fn edit(prompt: &str, terminal: Option<&str>) -> io::Result<Option<String>> {
+fn edit(prompt: &str, terminal: &Terminal) -> io::Result<Option<String>> {
     use readline_ffi::Outcome;
 
     let mut readline = readline_ffi::lock()?;
-    readline.set_terminal(terminal.unwrap_or("dumb"))?;
+    let name = terminal.name.as_deref().filter(|_| terminal.escapes);
+    readline.set_terminal(name.unwrap_or("dumb"))?;
     for line in BINDINGS {
         readline.bind(line)?;
     }
-    // Pasted newlines stay in the line until a real Enter, even when the
-    // user's inputrc turns paste protection off. Without escapes there is
-    // no way to ask the terminal for it.
-    let paste = if terminal.is_some() { "on" } else { "off" };
+    // The terminal marks pastes, so pasted newlines stay in the line until
+    // a real Enter, even when the user's inputrc turns this off or the
+    // terminal type is unknown to Readline. A terminal without escapes
+    // cannot be asked, and its pastes are indistinguishable from typing.
+    let paste = if terminal.escapes { "on" } else { "off" };
     readline.bind(&format!("set enable-bracketed-paste {paste}"))?;
     // Turning paste on also turns on region highlighting; keep it off.
     readline.bind("set enable-active-region off")?;
@@ -68,7 +81,7 @@ fn edit(prompt: &str, terminal: Option<&str>) -> io::Result<Option<String>> {
 }
 
 #[cfg(not(unix))]
-fn edit(prompt: &str, _terminal: Option<&str>) -> io::Result<Option<String>> {
+fn edit(prompt: &str, _terminal: &Terminal) -> io::Result<Option<String>> {
     let mut out = io::stdout().lock();
     out.write_all(prompt.as_bytes())?;
     out.flush()?;

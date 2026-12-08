@@ -20,7 +20,11 @@ From `readline/readline.h` 8.x, and nothing else:
   `rl_free_line_state`, `rl_free`, `add_history`.
 
 From libc: `poll`, `read`, `write`, `fileno`, `fflush`, `sigaction`,
-`sigemptyset`, `raise`, `setlocale`, and the thread's `errno` location.
+`sigemptyset`, `raise`, and the thread's `errno` location.
+
+Linking the crate runs nothing at load and leaves the process locale
+alone. Readline sets `LC_CTYPE` from `LC_ALL`, `LC_CTYPE`, or `LANG` itself
+when it first initializes, at the first prompt; see `src/lib.rs`.
 
 ## Building
 

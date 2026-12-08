@@ -42,6 +42,7 @@ tempfile = "3"
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "termios", "process", "pty", "event"] }
+vt100 = "0.18"
 
 [workspace]
 members = ["crates/readline-ffi"]

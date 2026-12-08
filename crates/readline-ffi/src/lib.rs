@@ -37,11 +37,17 @@
 //!   dispositions are restored before `read_line` returns.
 //! * **Environment and locale.** Readline is told not to export `LINES` and
 //!   `COLUMNS` (`rl_change_environment = 0`); this crate never sets
-//!   environment variables. Readline calls `setlocale(LC_CTYPE, …)` from
-//!   the environment on every initialization; [`set_locale_before_main`]
-//!   makes that same call once before `main`, while the process has one
-//!   thread, so Readline's later calls name the locale already in force and
-//!   change nothing.
+//!   environment variables. Linking this crate changes nothing at load:
+//!   there is no constructor. Readline itself calls `setlocale(LC_CTYPE, …)`
+//!   from `LC_ALL`, `LC_CTYPE`, or `LANG` (or the current locale when they
+//!   are unset) whenever it initializes for a line, which happens only
+//!   inside [`Readline::bind`] and [`Readline::read_line`], under the lock.
+//!   So the process's character locale can change once, at the first
+//!   prompt, and later calls name the locale already in force. A program
+//!   that has no other thread using locale-dependent C functions at that
+//!   moment, as find-torrent has none while it waits at a prompt, is not
+//!   affected by `setlocale` not being thread-safe; a program that prompts
+//!   in a known locale can set it before starting threads.
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::io::{self, Read};
@@ -132,8 +138,6 @@ pub struct Readline {
 /// Fails with `Unsupported` when the library loaded at run time is not GNU
 /// Readline 8 or later.
 pub fn lock() -> io::Result<Readline> {
-    // Keep the constructor's object file in every link that uses Readline.
-    std::hint::black_box(&SET_LOCALE);
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     if !state.checked {
         // SAFETY: plain integers Readline defines and never writes after
@@ -587,25 +591,6 @@ impl Drop for Signals {
     }
 }
 
-// ── Locale ────────────────────────────────────────────────────────────────
-
-/// Runs before `main`, while the process is single-threaded: Readline's
-/// `setlocale(LC_CTYPE, …)` from `LC_ALL`, `LC_CTYPE`, or `LANG`, made once
-/// so Readline's own calls during prompts find that locale already set.
-/// `setlocale(LC_CTYPE, "")` reads the same variables in the same order.
-extern "C" fn set_locale_before_main() {
-    // SAFETY: no other thread exists yet; the argument is a static string.
-    unsafe { libc::setlocale(libc::LC_CTYPE, c"".as_ptr()) };
-}
-
-#[used]
-#[cfg_attr(
-    target_vendor = "apple",
-    unsafe(link_section = "__DATA,__mod_init_func")
-)]
-#[cfg_attr(not(target_vendor = "apple"), unsafe(link_section = ".init_array"))]
-static SET_LOCALE: extern "C" fn() = set_locale_before_main;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,10 +608,15 @@ mod tests {
             .into_owned()
     }
 
-    /// The constructor ran before `main` in a fresh process.
+    /// Linking leaves the process in the C library's startup locale;
+    /// Readline takes the environment's when it first initializes.
     #[test]
-    fn locale_is_taken_from_the_environment_before_main() {
+    fn locale_changes_only_when_readline_initializes() {
         if let Some(expected) = std::env::var_os(CHILD) {
+            assert_eq!(current_ctype(), "C");
+            let mut readline = lock().unwrap();
+            assert_eq!(current_ctype(), "C");
+            readline.bind("set disable-completion on").unwrap();
             assert_eq!(current_ctype(), expected.to_string_lossy());
             return;
         }
@@ -637,12 +627,15 @@ mod tests {
         };
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
-                "tests::locale_is_taken_from_the_environment_before_main",
+                "tests::locale_changes_only_when_readline_initializes",
                 "--exact",
             ])
             .env_clear()
             .env("LC_ALL", locale)
+            .env("INPUTRC", "/dev/null")
+            .env("TERM", "dumb")
             .env(CHILD, locale)
+            .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
         let report = String::from_utf8_lossy(&output.stdout);

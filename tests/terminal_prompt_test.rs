@@ -8,6 +8,7 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -15,7 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use find_torrent::terminal::TerminalUi;
+use find_torrent::cli::args::parse_selection;
+use find_torrent::terminal::{ConfirmationAction, TerminalUi};
 use nix::pty::{Winsize, openpty};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{FdFlags, fcntl_setfd};
@@ -26,6 +28,7 @@ const CHILD: &str = "FIND_TORRENT_PROMPT_CHILD";
 const REPORT: &str = "FIND_TORRENT_PROMPT_REPORT";
 const CTTY: &str = "FIND_TORRENT_PROMPT_CTTY";
 const ASKS: &str = "FIND_TORRENT_PROMPT_ASKS";
+const NO_COLOR_FLAG: &str = "FIND_TORRENT_PROMPT_NO_COLOR_FLAG";
 
 const SELECT: &str = "Select releases to grab";
 const PROCEED: &str = "Proceed?";
@@ -41,7 +44,9 @@ const PASTE_END: &str = "\x1b[201~";
 /// Runs inside the child. `prompts`: two selections and a confirmation.
 /// `leave-raw`: exit with the terminal left raw, as a control.
 /// `width`: the listing width before and after one selection. `session`:
-/// `ASKS` selections, each with the terminal mode it left behind.
+/// `ASKS` selections, each with the terminal mode it left behind. `grab`:
+/// the CLI's selection and confirmation loop, reporting `POST` where the
+/// CLI would grab. `NO_COLOR_FLAG` set is `--no-color`.
 #[test]
 fn prompt_child() {
     let Ok(mode) = std::env::var(CHILD) else {
@@ -55,7 +60,7 @@ fn prompt_child() {
         .build()
         .unwrap();
     runtime.block_on(async move {
-        let ui = TerminalUi::new(false, false);
+        let ui = TerminalUi::new(std::env::var_os(NO_COLOR_FLAG).is_some(), false);
         assert!(ui.can_prompt());
         let mut line = |text: String| {
             writeln!(report, "{text}").unwrap();
@@ -77,6 +82,21 @@ fn prompt_child() {
                 let _ = ui.ask_selection(5);
                 line(format!("WIDTH {}", ui.width()));
             }
+            "grab" => loop {
+                let answer = match ui.ask_selection(5) {
+                    Ok(Some(answer)) if !matches!(answer.trim(), "" | "q") => answer,
+                    other => break line(format!("EXIT {other:?}")),
+                };
+                let Ok(picks) = parse_selection(&answer, 5) else {
+                    line(format!("INVALID {answer:?}"));
+                    continue;
+                };
+                match ui.confirm() {
+                    Ok(ConfirmationAction::Proceed) => break line(format!("POST {picks:?}")),
+                    Ok(ConfirmationAction::Edit) => continue,
+                    other => break line(format!("CANCELLED {other:?}")),
+                }
+            },
             "session" => {
                 let asks: usize = std::env::var(ASKS).unwrap().parse().unwrap();
                 for index in 0..asks {
@@ -166,6 +186,11 @@ impl Spec {
     fn var(mut self, name: &str, value: &str) -> Self {
         self.vars.retain(|(n, _)| n != name);
         self.vars.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    fn unset(mut self, name: &str) -> Self {
+        self.vars.retain(|(n, _)| n != name);
         self
     }
 
@@ -663,6 +688,89 @@ fn bracketed_paste_never_submits_before_enter() {
     }
 }
 
+/// Paste the selection and a `y` as one paste in the `grab` loop: nothing is
+/// submitted until a real Enter, which submits both lines as one invalid
+/// answer, so nothing is grabbed.
+fn paste_selection_and_yes(spec: Spec, what: &str) {
+    let mut session = spec.start();
+    session.wait_for(SELECT, 1);
+    assert!(
+        session.text().contains("\x1b[?2004h"),
+        "{what}: the terminal was not asked to mark pastes"
+    );
+    session.send(&format!("{PASTE_START}1\ry\r{PASTE_END}"));
+    session.wait_until("the pasted text", |text| {
+        text.rsplit_once("exits): ")
+            .is_some_and(|(_, typed)| typed.contains('1') && typed.contains('y'))
+    });
+    assert_eq!(session.text().matches(SELECT).count(), 1, "{what}");
+    assert!(!session.text().contains(PROCEED), "{what}");
+    session.send("\r");
+    session.answer(SELECT, 2, "q\r");
+    let finished = session.finish();
+    finished.expect(r#"INVALID "1\ny""#);
+    assert!(
+        !finished.report.contains("POST"),
+        "{what}: {:?}",
+        finished.report
+    );
+}
+
+/// Turning color off is not turning escapes off: with `--no-color`, with
+/// `NO_COLOR`, and with no `TERM` at all, a terminal that takes escapes is
+/// asked to mark pastes, and a pasted selection and `y` grab nothing.
+#[test]
+fn color_settings_keep_paste_protection() {
+    let cases = [
+        ("color", spec("grab")),
+        ("--no-color", spec("grab").var(NO_COLOR_FLAG, "1")),
+        ("NO_COLOR", spec("grab").var("NO_COLOR", "1")),
+        (
+            "both",
+            spec("grab").var(NO_COLOR_FLAG, "1").var("NO_COLOR", "1"),
+        ),
+        ("no TERM", spec("grab").unset("TERM")),
+    ];
+    for (what, spec) in cases {
+        paste_selection_and_yes(spec, what);
+    }
+}
+
+/// An inputrc that binds the paste-start marker, or a prefix of it, to
+/// Enter or to a macro typing an answer still cannot make a paste submit.
+#[test]
+fn inputrc_bindings_cannot_make_a_paste_submit() {
+    for inputrc in [
+        "\"\\e[200~\": accept-line\n",
+        "\"\\e[200~\": \"1\\ry\\r\"\n",
+        "\"\\e[2\": accept-line\n",
+        "\"\\e[\": \"1\\ry\\r\"\n",
+        "set enable-bracketed-paste off\n\"\\e[200~\": accept-line\n",
+    ] {
+        paste_selection_and_yes(spec("grab").inputrc(inputrc), inputrc);
+    }
+}
+
+/// A terminal without escapes (`TERM=dumb`, or escapes turned off) cannot
+/// be asked to mark pastes, and is sent no escape sequences at all. A paste
+/// then reaches the program as the same bytes as typing ahead, so a pasted
+/// selection and `y` answer both prompts, as typed answers do; the
+/// reference behaves the same there.
+#[test]
+fn pastes_on_terminals_without_escapes_are_typing() {
+    for spec in [
+        spec("grab").var("TERM", "dumb"),
+        spec("grab").var("TTY_COMPATIBLE", "0"),
+    ] {
+        let mut session = spec.start();
+        session.wait_for(SELECT, 1);
+        session.send("1\ry\r");
+        let finished = session.finish();
+        finished.expect("POST [0]");
+        assert!(!finished.output.contains('\x1b'), "{:?}", finished.output);
+    }
+}
+
 // ── End of input ──────────────────────────────────────────────────────────
 
 #[test]
@@ -840,6 +948,87 @@ fn listing_width_follows_the_standard_streams() {
         finished.expect("WIDTH 100");
         finished.expect("WIDTH 50");
     }
+}
+
+/// The screen a terminal without reflow (like xterm) shows for `output`,
+/// when it narrows to `columns` after the first `before` bytes.
+fn screen(output: &[u8], before: usize, columns: u16) -> vt100::Screen {
+    let size = |n: u16| NonZeroU16::new(n).unwrap();
+    let mut parser = vt100::Parser::new(size(24), size(100), 0);
+    parser.process(&output[..before]);
+    parser.set_size(size(24), size(columns));
+    parser.process(&output[before..]);
+    parser.screen().clone()
+}
+
+/// The prompt's rows on `screen`, from its first row to the last row in
+/// use, and the cursor relative to the first.
+fn prompt_rows(screen: &vt100::Screen, columns: u16) -> (Vec<String>, (u16, u16)) {
+    let rows: Vec<String> = screen.rows(0, columns).collect();
+    let first = rows.iter().position(|row| row.starts_with(SELECT));
+    let Some(first) = first else {
+        return (rows, (u16::MAX, u16::MAX));
+    };
+    let last = rows.iter().rposition(|row| !row.is_empty()).unwrap();
+    let (row, column) = screen.cursor_position();
+    let row = row.wrapping_sub(u16::try_from(first).unwrap());
+    (rows[first..=last].to_vec(), (row, column))
+}
+
+/// A terminal emulator shows the prompt and answer in place, with the
+/// cursor where typing goes, after the window narrows mid-answer and the
+/// answer is edited.
+#[test]
+fn resizing_during_input_keeps_the_screen_and_cursor_in_place() {
+    const PROMPT: &str = "Select releases to grab (1-5, ranges or 'all'; Enter or q exits): ";
+    let typed: String = "1234567890".repeat(8) + "abcde";
+    assert_eq!((PROMPT.len(), typed.len()), (66, 85));
+    let wrap = |text: &str, columns: usize| -> Vec<String> {
+        let chars: Vec<char> = text.chars().collect();
+        chars
+            .chunks(columns)
+            .map(|row| row.iter().collect())
+            .collect()
+    };
+    let output = |session: &Session| session.output.lock().unwrap().clone();
+    let settle =
+        |session: &Session, before: Option<usize>, columns: u16, rows: &[String], cursor| {
+            let deadline = Instant::now() + DEADLINE;
+            loop {
+                let bytes = output(session);
+                let shown = prompt_rows(
+                    &screen(&bytes, before.unwrap_or(bytes.len()), columns),
+                    columns,
+                );
+                if shown.0 == rows && shown.1 == cursor {
+                    return bytes.len();
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{shown:?}, not {rows:?} {cursor:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+    let mut session = spec("session").start();
+    session.wait_for(SELECT, 1);
+    session.send(&typed);
+    let line = format!("{PROMPT}{typed}");
+    let before = settle(&session, None, 100, &wrap(&line, 100), (1, 51));
+
+    session.resize(48);
+    settle(&session, Some(before), 48, &wrap(&line, 48), (3, 7));
+
+    session.send(&format!("{}x", LEFT.repeat(9)));
+    let edited = format!("{PROMPT}{}x{}", &typed[..76], &typed[76..]);
+    settle(&session, Some(before), 48, &wrap(&edited, 48), (2, 47));
+
+    session.send("\r");
+    let answer = format!("{}x{}", &typed[..76], &typed[76..]);
+    session
+        .finish()
+        .expect(&format!("ANSWER 0 Some({answer:?}) cooked"));
 }
 
 /// Resizing mid-line, including to zero columns or with `COLUMNS=0`, keeps
