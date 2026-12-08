@@ -33,13 +33,18 @@ url = "2"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["term", "user"] }
+readline-ffi = { path = "crates/readline-ffi" }
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 
 [dev-dependencies]
 axum = "0.8"
 tempfile = "3"
 
 [target.'cfg(unix)'.dev-dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "termios"] }
+rustix = { version = "1", default-features = false, features = ["std", "termios", "process", "pty", "event"] }
+
+[workspace]
+members = ["crates/readline-ffi"]
 
 [lints.rust]
 unsafe_code = "forbid"

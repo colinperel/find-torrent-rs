@@ -681,6 +681,7 @@ dependencies = [
  "open",
  "percent-encoding",
  "ratatui",
+ "readline-ffi",
  "regex",
  "reqwest",
  "roxmltree",
@@ -1937,6 +1938,13 @@ dependencies = [
  "time",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "readline-ffi"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

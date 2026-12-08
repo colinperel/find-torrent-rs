@@ -4,6 +4,8 @@ A standalone Rust terminal client for searching Prowlarr and selecting releases 
 
 With stable Rust and just installed, use `just test`, `just lint`, and `just build` to run the tests, check formatting and Clippy, and build the release binary respectively.
 
+Prompts are edited by the system's GNU Readline 8, linked dynamically: install `libreadline-dev` on Debian or Ubuntu, or Homebrew's `readline` on macOS (macOS's own `libreadline` is libedit and is rejected). `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
+
 ## Configuration and requests
 
 The standalone configuration starts with Prowlarr at `http://127.0.0.1:9696/`.
@@ -32,3 +34,5 @@ ambiguous or unavailable schedule does not block an ordinary release search.
 Integer options and sizes are 64-bit. Python accepts arbitrarily large integers; here a count, limit, or category ID above 18446744073709551615 and a size above 18446744073709551615 bytes are rejected with a `must be … or less` error instead of being sent on.
 
 Integer text follows CPython's default 4300-digit limit; `PYTHONINTMAXSTRDIGITS` is not read. Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice, read once per process. Third-party notices for the adapted width tables and date parser are in `third_party/`.
+
+Prompts are edited by GNU Readline rather than the libedit that macOS's Python uses. Answers match for the keys the reference handles, with these differences: Readline is given the prompt, so a resize or an edit redraws it in place instead of duplicating text; Delete works on terminals without capabilities; a paste stays one edit until Enter even when the inputrc turns bracketed paste off; and inputrc sections for this program use `$if find-torrent`. The bindings of Ctrl-W, Ctrl-U, Tab, and Delete are pinned to give the reference's answers, over the inputrc.

@@ -48,7 +48,7 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-mod editor;
+mod input;
 use unicode_width::UnicodeWidthChar;
 
 /// Width of piped output when `COLUMNS` is unset.
@@ -133,15 +133,8 @@ impl TerminalEnv {
             io::stdout().is_terminal(),
             io::stderr().is_terminal(),
         );
-        // Only ask when a standard stream is a terminal: the size probe
-        // otherwise falls back to spawning `tput`.
-        let terminal_columns = (stdin_tty || stdout_tty || stderr_tty).then(|| {
-            Arc::new(|| {
-                crossterm::terminal::size()
-                    .ok()
-                    .map(|(columns, _)| usize::from(columns))
-            }) as ColumnsProbe
-        });
+        let terminal_columns = (stdin_tty || stdout_tty || stderr_tty)
+            .then(|| Arc::new(standard_stream_columns) as ColumnsProbe);
         let vars = ENV_VARS
             .iter()
             .filter_map(|&name| {
@@ -234,6 +227,29 @@ impl TerminalEnv {
     }
 }
 
+/// The window width of the first standard stream that is a terminal, in
+/// Rich's order (stdin, stdout, stderr). The streams are asked rather than
+/// the controlling terminal, which may be a different one.
+#[cfg(unix)]
+fn standard_stream_columns() -> Option<usize> {
+    use std::os::fd::AsFd;
+    [
+        rustix::termios::tcgetwinsize(io::stdin().as_fd()),
+        rustix::termios::tcgetwinsize(io::stdout().as_fd()),
+        rustix::termios::tcgetwinsize(io::stderr().as_fd()),
+    ]
+    .into_iter()
+    .find_map(Result::ok)
+    .map(|size| usize::from(size.ws_col))
+}
+
+#[cfg(not(unix))]
+fn standard_stream_columns() -> Option<usize> {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(columns, _)| usize::from(columns))
+}
+
 /// All human-facing rendering and prompts.
 pub struct TerminalUi {
     json: bool,
@@ -245,7 +261,8 @@ pub struct TerminalUi {
     err_console: Console,
     out: Mutex<Box<dyn Write + Send>>,
     err: Mutex<Box<dyn Write + Send>>,
-    editor: Mutex<editor::LineEditor>,
+    /// `TERM`, for line editing.
+    term: Option<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -263,8 +280,8 @@ impl TerminalUi {
         )
     }
 
-    /// Render for `env` into the given streams. Prompts still read the
-    /// process's standard input.
+    /// Render for `env` into the given streams. Prompts on terminals still
+    /// edit on the process's standard input and output.
     pub fn with_env(
         no_color: bool,
         json: bool,
@@ -282,7 +299,7 @@ impl TerminalUi {
             err_console: env.console(env.stderr_tty, no_color),
             out: Mutex::new(out),
             err: Mutex::new(err),
-            editor: Mutex::default(),
+            term: env.var("TERM").map(str::to_owned),
         }
     }
 
@@ -900,19 +917,14 @@ impl TerminalUi {
         }
     }
 
-    /// One edited line from the session editor; `None` at end of input.
-    /// Ctrl-C surfaces as `io::ErrorKind::Interrupted`.
+    /// One edited line; `None` at end of input. Ctrl-C surfaces as
+    /// `io::ErrorKind::Interrupted`.
     fn read_line(&self, prompt: &Text) -> io::Result<Option<String>> {
-        let console = &self.out_console;
-        let width = console.width();
-        let layout = editor::Layout {
-            origin: prompt.cells() % width.max(1),
-            width,
-            addressable: console.ansi != Ansi::Off,
-        };
+        let ansi = self.out_console.ansi;
+        // Without escapes, edit as on a terminal without capabilities.
+        let terminal = self.term.as_deref().filter(|_| ansi != Ansi::Off);
         let mut out = lock(&self.out);
-        out.write_all(console.ansi.render(prompt).as_bytes())?;
-        lock(&self.editor).read_line(&mut **out, layout)
+        input::read_line(&mut **out, &ansi.render(prompt), terminal)
     }
 
     pub fn cancelled(&self) -> io::Result<()> {

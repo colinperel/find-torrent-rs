@@ -1,0 +1,19 @@
+[package]
+name = "readline-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Private safe wrapper around the installed GNU Readline 8 for find-torrent's prompts"
+links = "readline"
+build = "build.rs"
+
+[dependencies]
+libc = "0.2"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
