@@ -1,0 +1,201 @@
+//! Only explicitly chosen, vetted tracker links may reach the clipboard or browser.
+use crate::{formatting::printable, models::Release, titles::casefold};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use percent_encoding::percent_decode_str;
+use std::io::{self, Write};
+use url::Url;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Allowed {
+    Magnet,
+    Web,
+    Either,
+}
+
+fn hidden(text: &str, matches: impl Fn(&str) -> bool) -> bool {
+    if matches(text) {
+        return true;
+    }
+    let mut current = text.to_owned();
+    for _ in 0..4 {
+        let decoded = percent_decode_str(&current).decode_utf8_lossy();
+        // Form decoding replaces *literal* pluses before percent decoding.
+        let plus = current.replace('+', " ");
+        let form = percent_decode_str(&plus).decode_utf8_lossy();
+        if matches(&decoded) || matches(&form) {
+            return true;
+        }
+        if decoded != current {
+            current = decoded.into_owned();
+        } else if form != current {
+            current = form.into_owned();
+        } else {
+            return false;
+        }
+    }
+    current.contains('+') || percent_decode_str(&current).decode_utf8_lossy() != current
+}
+
+fn vetted<'a>(value: &'a str, allow: Allowed, key: &str) -> Option<&'a str> {
+    if value.chars().any(|c| c.is_whitespace() || !printable(c)) {
+        return None;
+    }
+    let parsed = Url::parse(value).ok()?;
+    match parsed.scheme() {
+        "magnet" if allow != Allowed::Web => {}
+        "http" | "https" if allow != Allowed::Magnet && parsed.host().is_some() => {
+            // WHATWG also accepts "https:example.com" as an absolute URL.
+            // A web page here needs an actual authority in the input.
+            let authority = value.split_once(':')?.1.strip_prefix("//")?;
+            if authority.is_empty() || authority.starts_with(['/', '?', '#', '\\']) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    for (name, val) in parsed.query_pairs() {
+        if hidden(&name, |name| casefold(name) == "apikey")
+            || (!key.is_empty()
+                && [name.as_ref(), val.as_ref()]
+                    .into_iter()
+                    .any(|v| hidden(v, |v| v.contains(key))))
+        {
+            return None;
+        }
+    }
+    if !key.is_empty() && hidden(value, |v| v.contains(key)) {
+        return None;
+    }
+    Some(value)
+}
+
+pub fn copy_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
+    [
+        (release.guid.as_deref(), Allowed::Magnet),
+        (release.magnet_url.as_deref(), Allowed::Magnet),
+        (release.download_url.as_deref(), Allowed::Either),
+        (release.magnet_url.as_deref(), Allowed::Either),
+    ]
+    .into_iter()
+    .find_map(|(value, allow)| vetted(value?, allow, key))
+}
+
+pub fn info_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
+    vetted(release.info_url.as_deref()?, Allowed::Web, key)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct LinkSession {
+    pub ssh: bool,
+    pub tmux: bool,
+}
+impl LinkSession {
+    pub fn from_env() -> Self {
+        let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        Self {
+            ssh: set("SSH_CONNECTION") || set("SSH_CLIENT"),
+            tmux: set("TMUX"),
+        }
+    }
+
+    /// Use the local platform's opener for a vetted page. Its error may
+    /// contain the link; only success/failure goes back to the UI.
+    pub fn dispatch(
+        self,
+        page: bool,
+        release: &Release,
+        key: &str,
+        out: &mut dyn Write,
+    ) -> io::Result<Option<&'static str>> {
+        self.activate(page, release, key, out, |page| {
+            open::that_detached(page).is_ok()
+        })
+    }
+
+    fn copy(self, out: &mut dyn Write, link: &str) -> io::Result<()> {
+        let bare = format!("\x1b]52;c;{}\x07", STANDARD.encode(link));
+        out.write_all(bare.as_bytes())?;
+        if self.tmux || self.ssh {
+            write!(out, "\x1bPtmux;\x1b{bare}\x1b\\")?;
+        }
+        out.flush()
+    }
+    /// Returns only the user-facing notification, never the URL. A missing
+    /// eligible link has no effect. Opening a page over SSH is always a copy.
+    pub fn activate(
+        self,
+        page: bool,
+        release: &Release,
+        key: &str,
+        out: &mut dyn Write,
+        open_page: impl FnOnce(&str) -> bool,
+    ) -> io::Result<Option<&'static str>> {
+        let link = if page {
+            info_link(release, key)
+        } else {
+            copy_link(release, key)
+        };
+        let Some(link) = link else {
+            return Ok(None);
+        };
+        if page && !self.ssh && open_page(link) {
+            return Ok(Some("opening the release page"));
+        }
+        self.copy(out, link)?;
+        Ok(Some(if page {
+            "page link sent to the terminal clipboard — paste it into a browser"
+        } else {
+            "link sent to the terminal clipboard — it may contain a tracker passkey; keep it private"
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_original_spelling_but_checks_decoded_query_and_url() {
+        let key = "fixture+one/two";
+        for link in [
+            "https://site.invalid/d?ApiKey=other",
+            "https://site.invalid/d?%252561pikey=other",
+            "https://site.invalid/file/fixture%252B one",
+            "https://site.invalid/d?tag=fixture%252Bone%252Ftwo",
+            "file:///some/path",
+            "https:///",
+            "https:missing-authority",
+            "https://site.invalid/a\x1b",
+        ] {
+            assert!(vetted(link, Allowed::Either, key).is_none());
+        }
+        for link in [
+            "https://tracker.invalid/d?passkey=synthetic",
+            "magnet:?xt=urn:btih:fixture&dn=Show+2024",
+        ] {
+            assert_eq!(vetted(link, Allowed::Either, key), Some(link));
+        }
+    }
+    #[test]
+    fn ssh_page_skips_opener_and_writes_both_forms() {
+        let page = "https://tracker.invalid/page";
+        let release =
+            Release::from_payload(&serde_json::json!({"title":"Film","infoUrl":page})).unwrap();
+        let mut out = Vec::new();
+        let notice = LinkSession {
+            ssh: true,
+            tmux: false,
+        }
+        .activate(true, &release, "fixture", &mut out, |_| {
+            panic!("remote open")
+        })
+        .unwrap()
+        .unwrap();
+        let plain = format!("\x1b]52;c;{}\x07", STANDARD.encode(page));
+        assert_eq!(
+            out,
+            format!("{plain}\x1bPtmux;\x1b{plain}\x1b\\").as_bytes()
+        );
+        assert!(notice.contains("paste it into a browser"));
+        assert!(!notice.contains(page));
+    }
+}

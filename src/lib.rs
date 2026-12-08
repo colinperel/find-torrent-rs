@@ -13,4 +13,5 @@ mod python;
 pub mod results;
 pub mod terminal;
 pub mod titles;
+pub mod tui;
 pub mod wire_json;
