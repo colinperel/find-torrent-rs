@@ -1,10 +1,17 @@
-fn main() {
+use find_torrent::{cli::entrypoint, config::HostDefaults};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
     // A prompt child serves its prompt and exits here, before anything
     // else of the program runs.
     #[cfg(unix)]
     readline_ffi::run_child_if_requested();
+    let program = || entrypoint(std::env::args_os(), &HostDefaults::default());
     #[cfg(unix)]
-    with_readline(|| ());
+    let code = with_readline(program);
+    #[cfg(not(unix))]
+    let code = program();
+    code.into()
 }
 
 /// Run `program` as the find-torrent program, which owns its signal

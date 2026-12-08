@@ -1,0 +1,515 @@
+use std::ffi::OsString;
+use std::io::{self, Write};
+
+use crate::airdates::{ShowSchedule, fetch_schedule, local_today, lookup_show};
+use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
+use crate::config::{HostDefaults, load_settings};
+use crate::formatting::{shared_target_note, terminal_lines, terminal_text};
+use crate::library::{LibraryScan, scan_libraries};
+use crate::models::{
+    GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
+};
+use crate::results::{LaunchFilters, Overlays, filter_results, suspicion};
+use crate::terminal::{ConfirmationAction, DisplayRow, Listing, TerminalUi};
+use crate::titles::{Kind, release_kind, release_languages};
+
+use super::args::{Arguments, parse_args, parse_selection};
+
+#[derive(Debug)]
+enum Failure {
+    Usage(String),
+    Operational(String),
+    Io(io::Error),
+}
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+impl From<TargetError> for Failure {
+    fn from(e: TargetError) -> Self {
+        match e {
+            TargetError::Usage(msg) => Self::Usage(msg),
+            TargetError::Prowlarr(msg) => Self::Operational(msg),
+        }
+    }
+}
+type Result<T> = std::result::Result<T, Failure>;
+
+/// Run the CLI with explicit host defaults. argv includes the program name.
+/// Help and version need neither settings, a terminal, nor an async runtime.
+pub fn entrypoint<I, T>(argv: I, host: &HostDefaults) -> u8
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let args = match parse_args(argv) {
+        Ok(args) => args,
+        Err(error) => {
+            let msg = terminal_lines(&error.to_string()).join("\n");
+            if error.use_stderr() {
+                let _ = writeln!(io::stderr().lock(), "{msg}");
+                return 2;
+            }
+            let _ = writeln!(io::stdout().lock(), "{msg}");
+            return 0;
+        }
+    };
+    let ui = TerminalUi::new(args.no_color, args.json_output);
+    let settings = match load_settings(args.remote, host) {
+        Ok(settings) => settings,
+        Err(error) => {
+            let _ = ui.error(&error.to_string());
+            return 2;
+        }
+    };
+    let launch = args.resolve_filters(&settings.defaults);
+    if args.tui && !ui.is_interactive() {
+        let _=ui.error("--tui needs an interactive terminal on stdin and stdout; use --list-only or --json for piped output");
+        return 2;
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            let _ = ui.error("cannot start the async runtime");
+            return 1;
+        }
+    };
+    let outcome = runtime.block_on(async {
+        if args.tui {
+            // Replaced by the interactive frontend in the TUI milestone.
+            return Err(Failure::Operational("interactive UI not installed".into()));
+        }
+        run(&args, &launch, settings, &ui).await
+    });
+    match outcome {
+        Ok(code) => code,
+        Err(Failure::Usage(msg)) => {
+            let _ = ui.error(&msg);
+            2
+        }
+        Err(Failure::Operational(msg)) => {
+            let _ = ui.error(&msg);
+            1
+        }
+        Err(Failure::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe => {
+            if args.wants_grab() {
+                141
+            } else {
+                0
+            }
+        }
+        Err(Failure::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
+            let _ = ui.message("Aborted.");
+            130
+        }
+        Err(Failure::Io(_)) => {
+            let _ = ui.error("terminal input or output failed");
+            1
+        }
+    }
+}
+
+struct Found {
+    releases: Vec<Release>,
+    matched_indexers: Option<Vec<IndexerRef>>,
+}
+
+async fn search(
+    args: &Arguments,
+    launch: &LaunchFilters,
+    client: &ProwlarrClient,
+    ui: &TerminalUi,
+) -> Result<Found> {
+    let targets = search_targets(client, args.indexer.as_deref(), None).await?;
+    if targets.skipped != 0 {
+        ui.warning(&invalid_rows_note("indexer", targets.skipped))?;
+    }
+    let request = SearchRequest {
+        query: args.query.clone(),
+        limit: args.limit,
+        categories: launch.categories.clone().unwrap_or_default(),
+        timeout: None,
+    };
+    let answers = search_all(client, &targets.rows, &request)
+        .await
+        .map_err(Failure::Operational)?;
+    for answer in answers.failures() {
+        if let Some(cause) = &answer.error {
+            ui.warning(&format!(
+                "indexer {} failed: {cause}",
+                terminal_text(&answer.indexer.name)
+            ))?;
+        }
+    }
+    let skipped = answers.skipped_releases();
+    if skipped != 0 {
+        ui.warning(&invalid_rows_note("release", skipped))?;
+    }
+    Ok(Found {
+        releases: answers
+            .answers
+            .into_iter()
+            .flat_map(|a| a.releases)
+            .collect(),
+        matched_indexers: args.indexer.is_some().then_some(targets.rows),
+    })
+}
+
+async fn optional_schedule(base: Option<&url::Url>, name: Option<&str>) -> Option<ShowSchedule> {
+    fetch_schedule(base?.as_str(), name?, false)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Join both even on error: a filesystem worker must not outlive the search
+/// that scheduled it. Only the foreground task reports the scan warnings.
+async fn with_library<T, U, F>(
+    scan: impl FnOnce() -> (LibraryScan, Vec<String>) + Send + 'static,
+    search: impl Future<Output = Result<T>>,
+    warn: impl Fn(&str) -> io::Result<()>,
+    ready: impl FnOnce(T, LibraryScan) -> F,
+) -> Result<U>
+where
+    F: Future<Output = Result<U>>,
+{
+    let (found, library) = tokio::join!(search, tokio::task::spawn_blocking(scan));
+    let found = found?;
+    let (library, warnings) =
+        library.map_err(|_| Failure::Operational("library scan failed".into()))?;
+    for warning in warnings {
+        warn(&warning)?;
+    }
+    ready(found, library).await
+}
+
+async fn run(
+    args: &Arguments,
+    launch: &LaunchFilters,
+    settings: Settings,
+    ui: &TerminalUi,
+) -> Result<u8> {
+    let prowlarr =
+        ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
+    let scan_settings = settings.clone();
+    let settings = &settings;
+    let searching = async {
+        let early = lookup_show(&args.query, &[]);
+        let (found, schedule) = tokio::join!(
+            search(args, launch, &prowlarr, ui),
+            optional_schedule(settings.tvmaze_url.as_ref(), early.as_deref())
+        );
+        let found = found?;
+        // Only an exact episode-title match can turn a bare query into a TVmaze lookup.
+        let schedule = if early.is_none() && settings.tvmaze_url.is_some() {
+            let late = lookup_show(&args.query, &found.releases);
+            optional_schedule(settings.tvmaze_url.as_ref(), late.as_deref()).await
+        } else {
+            schedule
+        };
+        Ok((found, schedule))
+    };
+    with_library(
+        move || scan_libraries(&scan_settings),
+        searching,
+        |msg| ui.warning(msg),
+        |(found, schedule), library| async move {
+            let today = local_today();
+            let flags = |r: &Release| suspicion(r, schedule.as_ref(), today);
+            let mut filters = launch.filters.clone();
+            // JSON reveals suspect rows regardless of the human view setting.
+            if args.json_output {
+                filters.hide_suspect = false;
+            }
+            let prepared = filter_results(
+                &found.releases,
+                &filters,
+                Overlays {
+                    suspect: Some(&flags),
+                    ..Default::default()
+                },
+            );
+            let rows: Vec<_> = prepared
+                .displayed(args.show.unwrap_or(20))
+                .iter()
+                .map(|&i| {
+                    let release = &found.releases[i];
+                    DisplayRow {
+                        release,
+                        library_match: library.match_title(
+                            &release.title,
+                            schedule.as_ref(),
+                            today,
+                        ),
+                        suspect: prepared.flags[i].as_ref(),
+                    }
+                })
+                .collect();
+            if args.json_output {
+                json_output(&rows)?;
+                return Ok(u8::from(rows.is_empty()));
+            }
+            ui.render_results(&Listing {
+                query: &args.query,
+                browse: args.browse,
+                launch,
+                prepared: &prepared,
+                matched_indexers: found.matched_indexers.as_deref(),
+                library: &library,
+                rows: &rows,
+            })?;
+            if let Some(status) = library.show_status(schedule.as_ref(), today, ui.width()) {
+                ui.message(&status)?;
+            }
+            if rows.is_empty() {
+                return Ok(1);
+            }
+            grab_releases(args, settings, &rows, ui).await
+        },
+    )
+    .await
+}
+
+fn json_output(rows: &[DisplayRow<'_>]) -> io::Result<()> {
+    let payload: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let r = row.release;
+            let kind = release_kind(&r.title);
+            let languages = release_languages(&r.title)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            r.as_json(
+                index + 1,
+                row.library_match.as_deref(),
+                row.suspect.map(|s| s.reason()),
+                &languages,
+                (kind != Kind::Unknown).then(|| kind.to_string()).as_deref(),
+            )
+        })
+        .collect();
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &payload).map_err(io::Error::from)?;
+    writeln!(out)?;
+    out.flush()
+}
+
+fn warn_omitted(plan: &GrabPlan, ui: &TerminalUi) -> io::Result<()> {
+    if !plan.ungrabbable.is_empty() {
+        let positions = plan
+            .ungrabbable
+            .iter()
+            .map(|i| (i + 1).to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let s = if plan.ungrabbable.len() == 1 { "" } else { "s" };
+        ui.warning(&format!(
+            "skipping result{s} {positions}: no guid/indexerId, so Prowlarr cannot grab them"
+        ))?;
+    }
+    for &(omitted, kept) in &plan.shared {
+        ui.warning(&shared_target_note(omitted + 1, kept + 1))?;
+    }
+    Ok(())
+}
+
+async fn grab_releases(
+    args: &Arguments,
+    settings: &Settings,
+    rows: &[DisplayRow<'_>],
+    ui: &TerminalUi,
+) -> Result<u8> {
+    let mut pending = if args.grab_top {
+        Some(vec![
+            rows.iter()
+                .position(|row| row.release.can_grab())
+                .ok_or_else(|| {
+                    Failure::Operational(
+                        "no displayed release can be grabbed (missing guid/indexerId)".into(),
+                    )
+                })?,
+        ])
+    } else {
+        args.grab_spec
+            .as_deref()
+            .map(|s| parse_selection(s, rows.len()))
+            .transpose()
+            .map_err(Failure::Usage)?
+    };
+    let explicit = pending.is_some();
+    if !explicit && (args.list_only || !ui.can_prompt()) {
+        return Ok(0);
+    }
+    if explicit && !args.assume_yes && !ui.can_prompt() {
+        return Err(Failure::Usage("refusing to grab without an interactive terminal; pass --yes with --grab or --grab-top if you mean it".into()));
+    }
+    let mut explicit_round = explicit;
+    let mut relist = false;
+    let (count, plan) = loop {
+        let selected = if let Some(picks) = pending.take() {
+            picks
+        } else {
+            if relist {
+                ui.relist(rows)?;
+            }
+            relist = true;
+            let Some(spec) = ui.ask_selection(rows.len())? else {
+                if explicit {
+                    ui.message("Cancelled.")?;
+                    return Ok(1);
+                }
+                return Ok(0);
+            };
+            match parse_selection(&spec, rows.len()) {
+                Ok(picks) => picks,
+                Err(e) => {
+                    ui.invalid_selection(&e)?;
+                    continue;
+                }
+            }
+        };
+        let plan = plan_grabs(selected.iter().map(|&i| (i, rows[i].release)));
+        warn_omitted(&plan, ui)?;
+        if plan.send.is_empty() {
+            let msg = "none of the selected releases can be grabbed";
+            if explicit_round {
+                return Err(Failure::Operational(msg.into()));
+            }
+            ui.invalid_selection(msg)?;
+            continue;
+        }
+        ui.render_confirmation(rows, &plan.send)?;
+        if args.assume_yes {
+            break (selected.len(), plan);
+        }
+        match ui.confirm()? {
+            ConfirmationAction::Edit => {
+                explicit_round = false;
+                relist = true;
+            }
+            ConfirmationAction::Cancel => {
+                ui.message("Cancelled.")?;
+                return Ok(1);
+            }
+            ConfirmationAction::Proceed => break (selected.len(), plan),
+        }
+    };
+    // A separate client/pool means a prior search cannot consume grab slots.
+    let client =
+        ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
+    let mut summary = GrabSummary {
+        requested: count,
+        attempted: plan.send.len(),
+        succeeded: 0,
+        skipped: plan.ungrabbable.len(),
+        shared: plan.shared.len(),
+    };
+    for i in plan.send {
+        let release = rows[i].release;
+        match client.grab(release).await {
+            Ok(()) => {
+                summary.succeeded += 1;
+                ui.grab_succeeded(i + 1, release)?;
+            }
+            Err(e) => ui.grab_failed(i + 1, release, &e.message)?,
+        }
+    }
+    ui.final_summary(&summary)?;
+    Ok(u8::from(!summary.complete()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        cell::RefCell,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        time::Duration,
+    };
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn scan_overlaps_search_and_warns_before_render() {
+        let (walk, walked) = oneshot::channel();
+        let (search, searching) = mpsc::channel();
+        let events = RefCell::new(Vec::new());
+        let outcome = with_library(
+            move || {
+                walk.send(()).unwrap();
+                searching
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("scan ran without search");
+                (LibraryScan::default(), vec!["library check skipped".into()])
+            },
+            async {
+                search.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(5), walked)
+                    .await
+                    .expect("search ran without scan")
+                    .unwrap();
+                Ok(())
+            },
+            |warning| {
+                events.borrow_mut().push(warning.to_owned());
+                Ok(())
+            },
+            |(), _| async {
+                events.borrow_mut().push("render".into());
+                Ok(())
+            },
+        )
+        .await;
+        outcome.unwrap();
+        assert_eq!(events.into_inner(), ["library check skipped", "render"]);
+    }
+
+    #[tokio::test]
+    async fn scan_is_joined_on_search_failure() {
+        let (walk, walked) = oneshot::channel();
+        let (failure, failing) = oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        let work = with_library(
+            move || {
+                walk.send(()).unwrap();
+                wait.recv_timeout(Duration::from_secs(5))
+                    .expect("scan was left unjoined");
+                flag.store(true, Ordering::SeqCst);
+                (LibraryScan::default(), vec![])
+            },
+            async {
+                walked.await.unwrap();
+                failure.send(()).unwrap();
+                Err::<(), _>(Failure::Operational("search failed".into()))
+            },
+            |_| panic!("unexpected warning"),
+            |(), _| {
+                std::future::ready(Err::<(), _>(Failure::Operational(
+                    "unexpected render".into(),
+                )))
+            },
+        );
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            _ = &mut work => panic!("error returned before the scan was joined"),
+            v = failing => v.unwrap(),
+        }
+        assert!(!finished.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        assert!(matches!(work.await,Err(Failure::Operational(msg)) if msg=="search failed"));
+        assert!(finished.load(Ordering::SeqCst));
+    }
+}
