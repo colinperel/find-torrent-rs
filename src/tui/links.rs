@@ -155,12 +155,12 @@ mod tests {
     use super::*;
     #[test]
     fn keeps_original_spelling_but_checks_decoded_query_and_url() {
-        let key = "fixture+one/two";
+        let key = "x+y/z";
         for link in [
             "https://site.invalid/d?ApiKey=other",
             "https://site.invalid/d?%252561pikey=other",
-            "https://site.invalid/file/fixture%252B one",
-            "https://site.invalid/d?tag=fixture%252Bone%252Ftwo",
+            "https://site.invalid/file/contains a space",
+            "https://site.invalid/d?tag=x%252By%252Fz",
             "file:///some/path",
             "https:///",
             "https:missing-authority",
