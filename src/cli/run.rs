@@ -46,12 +46,14 @@ where
     let args = match parse_args(argv) {
         Ok(args) => args,
         Err(error) => {
-            let msg = terminal_lines(&error.to_string()).join("\n");
             if error.use_stderr() {
+                let msg = terminal_lines(&error.to_string()).join("\n");
                 let _ = writeln!(io::stderr().lock(), "{msg}");
                 return 2;
             }
-            let _ = writeln!(io::stdout().lock(), "{msg}");
+            // Help and version contain only static text and a sanitized config path.
+            // Leave clap’s indentation and column alignment intact.
+            let _ = write!(io::stdout().lock(), "{error}");
             return 0;
         }
     };
@@ -65,7 +67,10 @@ where
     };
     let launch = args.resolve_filters(&settings.defaults);
     if args.tui && !ui.is_interactive() {
-        let _=ui.error("--tui needs an interactive terminal on stdin and stdout; use --list-only or --json for piped output");
+        let _ = ui.error(concat!(
+            "--tui needs an interactive terminal on stdin and stdout; ",
+            "use --list-only or --json for piped output",
+        ));
         return 2;
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
