@@ -30,12 +30,13 @@ csi = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
 
 pid, fd = pty.fork()
 if pid == 0:
+    # Set the slave size before exec: the renderer must never observe 0x0.
+    fcntl.ioctl(1, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 200, 0, 0))
     os.execve(rest[0], rest, env)
 
 out = bytearray()
 deadline = time.monotonic() + 25
 try:
-    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 200, 0, 0))
     if not editing:
         os.write(fd, send.encode())
     while True:

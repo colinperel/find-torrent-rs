@@ -15,7 +15,7 @@ set -uo pipefail
 # app settings, Python startup hooks and shell startup files cannot leak in.
 # Preserve the installed toolchain/cache paths only for offline Cargo probes.
 if [[ $# -eq 0 ]]; then
-  exec env -i PATH="${PATH}" LC_ALL=en_US.UTF-8 \
+  exec env -i PATH="${PATH}" LC_ALL=C.UTF-8 \
     bash --noprofile --norc "${BASH_SOURCE[0]}" --isolated \
     "${FIND_TORRENT_BIN:-}" "${CARGO_HOME:-${HOME:-/nonexistent}/.cargo}" \
     "${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}"
