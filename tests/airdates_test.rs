@@ -38,7 +38,8 @@ async fn single_show_sends_only_the_query_and_preserves_incomplete_coverage() {
             {"season":1, "number":3, "airdate":"2000W014"},
             {"season":1, "number":4, "airdate":"2000-W01-5"},
             {"season":1, "number":5, "airdate":"2000W01-"},
-            {"season":1, "number":6},
+            {"season":1, "number":6, "airdate":"2000-01-1x"},
+            {"season":1, "number":8, "airdate":"20000110xx"},
             {"season":"1","number":9}, {"season":true,"number":9}, {"season":-1,"number":9},
             {"season":1, "number":7, "type":"special"}, {"season":1, "number":0}, {"season":1, "number":"4"},
             {"season":0, "number":1, "type":123, "airdate":"2000-01-03"}
@@ -51,7 +52,16 @@ async fn single_show_sends_only_the_query_and_preserves_incomplete_coverage() {
     assert_eq!(s.status(), Some("Running"));
     assert_eq!(
         s.known_episodes(),
-        &BTreeSet::from([(0, 1), (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6)])
+        &BTreeSet::from([
+            (0, 1),
+            (1, 1),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (1, 6),
+            (1, 8)
+        ])
     );
     for (ep, d) in [
         ((0, 1), 3),
@@ -59,13 +69,15 @@ async fn single_show_sends_only_the_query_and_preserves_incomplete_coverage() {
         ((1, 2), 3),
         ((1, 3), 6),
         ((1, 4), 7),
+        // Python's date.fromisoformat ignores bytes after a complete date.
+        ((1, 8), 10),
     ] {
         assert_eq!(
             s.airdates().get(&ep),
             NaiveDate::from_ymd_opt(2000, 1, d).as_ref()
         );
     }
-    assert_eq!(s.airdates().len(), 5);
+    assert_eq!(s.airdates().len(), 6);
     assert!(
         s.episode_coverage(NaiveDate::from_ymd_opt(2001, 1, 1).unwrap())
             .complete_seasons

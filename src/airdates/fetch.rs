@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::{NaiveDate, Weekday};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::Value;
@@ -14,6 +13,7 @@ use super::ShowSchedule;
 use crate::{
     client::transport::{BodyError, bounded_json, safe_http_client, transport_kind},
     config::tvmaze_base_url,
+    datetime::parse_date,
     models::wire_text,
     titles::title_tokens,
 };
@@ -173,7 +173,7 @@ fn parse_show(body: Value, wanted: &[String]) -> Result<Option<ShowSchedule>, Ai
         if let Some(day) = episode
             .get("airdate")
             .and_then(wire_text)
-            .and_then(iso_date)
+            .and_then(parse_date)
         {
             airdates.entry((season, number)).or_insert(day);
         }
@@ -184,43 +184,4 @@ fn parse_show(body: Value, wanted: &[String]) -> Result<Option<ShowSchedule>, Ai
         wire_text(&show.status).map(str::to_owned),
         known,
     )))
-}
-
-// Python date.fromisoformat accepts both compact and extended calendar/week dates.
-fn iso_date(s: &str) -> Option<NaiveDate> {
-    if !s.is_ascii() {
-        return None;
-    }
-    let decimal = |digits: &str| {
-        if digits.bytes().all(|b| b.is_ascii_digit()) {
-            digits.parse::<u32>().ok()
-        } else {
-            None
-        }
-    };
-    let year = i32::try_from(decimal(s.get(..4)?)?).ok()?;
-    if year == 0 {
-        return None;
-    }
-    let rest = &s[4..];
-    let day = match rest.as_bytes() {
-        [b'0'..=b'9', _, _, _] => {
-            NaiveDate::from_ymd_opt(year, decimal(&rest[..2])?, decimal(&rest[2..])?)
-        }
-        [b'-', _, _, b'-', _, _] => {
-            NaiveDate::from_ymd_opt(year, decimal(&rest[1..3])?, decimal(&rest[4..])?)
-        }
-        [b'W', _, _] | [b'W', _, _, _] | [b'-', b'W', _, _] | [b'-', b'W', _, _, b'-', _] => {
-            let week = rest.trim_start_matches('-').strip_prefix('W')?;
-            let weekday = match &week.as_bytes()[2..] {
-                [] => Weekday::Mon,
-                [d @ b'1'..=b'7'] | [b'-', d @ b'1'..=b'7'] => Weekday::try_from(d - b'1').ok()?,
-                _ => return None,
-            };
-            NaiveDate::from_isoywd_opt(year, decimal(&week[..2])?, weekday)
-        }
-        _ => None,
-    }?;
-    (day >= NaiveDate::from_ymd_opt(1, 1, 1)? && day <= NaiveDate::from_ymd_opt(9999, 12, 31)?)
-        .then_some(day)
 }
