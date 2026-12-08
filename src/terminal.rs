@@ -40,7 +40,7 @@ use crate::library::LibraryScan;
 use crate::models::{
     GrabSummary, IndexerRef, Magnitude, ProtocolFilter, RESOLUTIONS, Release, ReleaseProtocol,
 };
-use crate::results::{ExclusionReason, FilteredResults, LaunchFilters, Suspicion};
+use crate::results::{ExclusionReason, FilteredResults, Filters, LaunchFilters, Suspicion};
 use crate::titles::{KindFilter, casefold};
 use chrono::Utc;
 use std::collections::BTreeMap;
@@ -51,6 +51,14 @@ use std::time::Duration;
 
 mod input;
 pub use input::{LineEditor, Terminal, install_line_editor};
+
+pub(crate) fn displayed_seed_floor(filters: &Filters) -> Option<&Magnitude> {
+    matches!(
+        filters.protocol_filter,
+        ProtocolFilter::Torrent | ProtocolFilter::Any
+    )
+    .then_some(&filters.min_seeders)
+}
 
 /// Width of piped output when `COLUMNS` is unset.
 const PIPE_WIDTH: usize = 200;
@@ -695,11 +703,8 @@ impl TerminalUi {
             PLAIN,
             false,
         );
-        if matches!(
-            filters.protocol_filter,
-            ProtocolFilter::Torrent | ProtocolFilter::Any
-        ) {
-            let floor = format!("torrent seeders ≥ {}", grouped(&filters.min_seeders));
+        if let Some(floor) = displayed_seed_floor(filters) {
+            let floor = format!("torrent seeders ≥ {}", grouped(floor));
             segment(&mut line, &floor, PLAIN, false);
         }
         if let Some(max) = &filters.max_size_bytes {

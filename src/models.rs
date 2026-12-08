@@ -196,10 +196,10 @@ pub fn category_ids(s: &str) -> Result<Vec<Magnitude>, String> {
         let id=match casefold(part).as_str(){
             "console"|"games"=>1000.into(),"movie"|"movies"=>2000.into(),"audio"|"music"=>3000.into(),
             "apps"|"pc"|"software"=>4000.into(),"tv"=>5000.into(),"xxx"=>6000.into(),"book"|"books"=>7000.into(),"other"=>8000.into(),
-            _=> nonnegative_int(part).map_err(|err| match err.as_str() {
-                "cannot be negative" => "category ids cannot be negative".to_owned(),
-                "must be an integer" => format!("{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx", python_repr(part)),
-                _ => format!("category id {err}"),
+            _=> nonnegative_int(part).map_err(|err| if err == "cannot be negative" {
+                "category ids cannot be negative".to_owned()
+            } else {
+                format!("{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx", python_repr(part))
             })?,
         };
         if !result.contains(&id) {

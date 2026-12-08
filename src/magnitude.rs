@@ -1,6 +1,8 @@
 //! Nonnegative domain integers, independent of local collection sizes.
 
-use std::{fmt, str::FromStr};
+use std::{fmt, str::FromStr, sync::LazyLock};
+
+use crate::python::MAX_INT_DIGITS;
 
 use num_bigint::BigUint;
 use serde::{Serialize, Serializer};
@@ -22,9 +24,7 @@ impl Magnitude {
         let text = value.as_number()?.as_str();
         // JSON's negative zero is an integer zero, unlike -0.0 or -0e0.
         let digits = if text == "-0" { "0" } else { text };
-        if digits.len() > crate::python::MAX_INT_DIGITS
-            || !digits.bytes().all(|b| b.is_ascii_digit())
-        {
+        if digits.len() > MAX_INT_DIGITS || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         Self::from_ascii(digits)
@@ -32,6 +32,14 @@ impl Magnitude {
 
     pub fn is_zero(&self) -> bool {
         self.0 == BigUint::ZERO
+    }
+
+    /// Can the reference convert this integer to decimal text? A radix input
+    /// need not meet that bound until a Python projection actually prints it.
+    pub(crate) fn fits_python_decimal(&self) -> bool {
+        static LIMIT: LazyLock<BigUint> =
+            LazyLock::new(|| BigUint::from(10u8).pow(MAX_INT_DIGITS as u32));
+        self.0 < *LIMIT
     }
 
     /// A display cap can only select rows that actually exist.

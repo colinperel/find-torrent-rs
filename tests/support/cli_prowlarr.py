@@ -446,12 +446,14 @@ class H(BaseHTTPRequestHandler):
                      seeders="unknown"),
                 dict(RELEASES[0], title="Beyond displayed cap", infoHash="BEYOND"),
             ]).encode())
-        if wanted in {"wide-grab", "huge-total"}:
+        if wanted in {"wide-grab", "huge-total", "radix-seed-floor"}:
             if ids != ["1"]:
                 return self._send(200, b"[]")
             # A large indexer ID alone must not prevent an unattended grab.
             rows = [dict(title="Wide ID", seeders=8, size=1 << 30, indexerId=2**128 + 1,
                          protocol="torrent", guid="wide-id")]
+            if wanted == "radix-seed-floor":
+                rows = [dict(rows[0], title="Usenet fixture", protocol="usenet")]
             if wanted == "huge-total":
                 # Each row fits the oracle's formatter; the total does not.
                 rows = [dict(rows[0], title=f"Part {i}", guid=f"part-{i}", size=10**29)

@@ -737,6 +737,13 @@ fn all_27_oracle_invalid_toml_cases_fail_closed_with_field_names() {
 }
 
 #[test]
+fn negative_category_integer_reports_a_value_error() {
+    let f = Fixture::new();
+    f.write("[defaults]\ncategories = [-1]");
+    f.error(false, "defaults.categories: category ID cannot be negative");
+}
+
+#[test]
 fn both_toml_default_list_forms_expose_typed_values() {
     let f = Fixture::new();
     for (res, cats) in [

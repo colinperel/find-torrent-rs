@@ -459,40 +459,56 @@ fn reject_unknown(table: &DeTable<'_>, prefix: &str) -> Result<()> {
     Ok(())
 }
 
-fn toml_magnitude(integer: &DeInteger<'_>) -> Option<Magnitude> {
+fn toml_magnitude(integer: &DeInteger<'_>) -> std::result::Result<Magnitude, String> {
     if integer.radix() == 10 {
-        nonnegative_int(integer.as_str()).ok()
+        nonnegative_int(integer.as_str())
     } else {
         Magnitude::from_radix(integer.as_str(), integer.radix())
+            .ok_or_else(|| "must be an integer".into())
     }
 }
 
 fn take_list(table: &mut DeTable<'_>, key: &str, integers: bool) -> Result<Option<String>> {
-    take(
-        table,
-        "defaults.",
-        key,
-        if integers {
-            "a string or array of strings or integers"
+    let expected = || {
+        let kinds = if integers {
+            "strings or integers"
         } else {
-            "a string or array of strings"
-        },
-        |v| match v {
-            DeValue::String(text) => Some(text.into_owned()),
-            DeValue::Array(parts) => parts
+            "strings"
+        };
+        error(format!(
+            "defaults.{key}: expected a string or array of {kinds}"
+        ))
+    };
+    let Some(value) = table.remove(key) else {
+        return Ok(None);
+    };
+    match value.into_inner() {
+        DeValue::String(text) => Ok(Some(text.into_owned())),
+        DeValue::Array(parts) => {
+            let parts = parts
                 .into_iter()
                 .map(|part| match part.into_inner() {
-                    DeValue::String(text) => Some(text.into_owned()),
+                    DeValue::String(text) => Ok(text.into_owned()),
                     DeValue::Integer(id) if integers => {
-                        toml_magnitude(&id).map(|id| id.to_string())
+                        let id = toml_magnitude(&id).map_err(|reason| {
+                            error(format!("defaults.{key}: category ID {reason}"))
+                        })?;
+                        // The reference converts array elements to decimal text
+                        // during config parsing, before resolving any CLI override.
+                        if !id.fits_python_decimal() {
+                            return Err(error(format!(
+                                "defaults.{key}: category ID exceeds the decimal digit limit"
+                            )));
+                        }
+                        Ok(id.to_string())
                     }
-                    _ => None,
+                    _ => Err(expected()),
                 })
-                .collect::<Option<Vec<_>>>()
-                .map(|parts| parts.join(",")),
-            _ => None,
-        },
-    )
+                .collect::<Result<Vec<_>>>()?;
+            Ok(Some(parts.join(",")))
+        }
+        _ => Err(expected()),
+    }
 }
 
 fn parse_option<T>(
@@ -515,7 +531,7 @@ fn parse_defaults(mut table: DeTable<'_>) -> Result<ConfigDefaults> {
             "min_seeders",
             "a nonnegative integer",
             |v| match v {
-                DeValue::Integer(integer) => toml_magnitude(&integer),
+                DeValue::Integer(integer) => toml_magnitude(&integer).ok(),
                 _ => None,
             },
         )?,

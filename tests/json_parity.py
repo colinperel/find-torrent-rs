@@ -184,6 +184,46 @@ def compare(rust, oracle, root):
             assert actual_requests == expected_requests
             assert not any(kind.startswith("POST") for kind, *_ in actual_requests)
         print("Wide-ID POST matched; three unrenderable unattended grabs sent no POST in either CLI.")
+
+        path = root / "config/find-torrent/config.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        oversized = "0x" + "f" * 3600
+        largest_decimal = 10**4300 - 1
+        for floor, protocol, expected_status in [
+            (oversized, "any", 1),
+            (oversized, "usenet", 0),
+            (hex(largest_decimal), "any", 0),
+            (hex(largest_decimal + 1), "any", 1),
+        ]:
+            path.write_text(f"[defaults]\nmin_seeders = {floor}\n")
+            args = ("radix-seed-floor", "--protocol", protocol, "--grab-top")
+            reference, expected_requests = grab(python, args)
+            actual, actual_requests = grab([rust], args)
+            assert reference.returncode == expected_status
+            assert actual.returncode == expected_status, "radix seeder floor grab exit differs"
+            assert actual_requests == expected_requests
+            posts = [item[1] for item in actual_requests if item[0] == "POST"]
+            if expected_status == 1:
+                assert b"Exceeds the limit" in reference.stderr
+                assert b"grab not sent: the displayed seeder floor" in actual.stderr
+                assert not posts
+            else:
+                assert posts == [json.dumps({"guid": "wide-id", "indexerId": 2**128 + 1}, sort_keys=True)]
+        path.write_text(f"[defaults]\ncategories = [{hex(largest_decimal)}]\n")
+        args = ("wide-grab", "--grab-top")
+        reference, expected_requests = grab(python, args)
+        actual, actual_requests = grab([rust], args)
+        assert reference.returncode == actual.returncode == 0
+        assert actual_requests == expected_requests
+        get_queries = [dict(item[2]) for item in actual_requests if item[0] == "GET"]
+        assert get_queries and all(q["categories"] == [str(largest_decimal)] for q in get_queries)
+        path.write_text(f"[defaults]\ncategories = [{oversized}]\n")
+        reference, expected_requests = grab(python, args)
+        actual, actual_requests = grab([rust], args)
+        assert reference.returncode == 1 and b"Exceeds the limit" in reference.stderr
+        assert actual.returncode == 2 and b"category ID exceeds the decimal digit limit" in actual.stderr
+        assert not expected_requests and not actual_requests
+        print("Radix defaults matched: seed-floor POST respects display and the 4300-digit boundary; categories convert before any request.")
     finally:
         fake.terminate()
         try:

@@ -13,7 +13,9 @@ use crate::models::{
     GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
 };
 use crate::results::{LaunchFilters, Overlays, filter_results, suspicion};
-use crate::terminal::{Activity, ConfirmationAction, DisplayRow, Listing, TerminalUi};
+use crate::terminal::{
+    Activity, ConfirmationAction, DisplayRow, Listing, TerminalUi, displayed_seed_floor,
+};
 use crate::titles::{Kind, release_kind, release_languages};
 
 use super::args::{Arguments, parse_args, parse_selection};
@@ -274,9 +276,16 @@ async fn run(
         json_output(&rows)?;
         return Ok(u8::from(rows.is_empty()));
     }
-    // The oracle cannot show these sizes before it would send any POST.
-    // Keep the approximate view for humans, but do not turn a failed
-    // unattended run into a grab just because that fallback can render.
+    // Do not turn a reference display failure into an unattended POST.
+    // A radix TOML seed floor can be too wide for decimal output even when
+    // it is a valid filter and some rows survive it.
+    if args.assume_yes
+        && displayed_seed_floor(&filters).is_some_and(|floor| !floor.fits_python_decimal())
+    {
+        return Err(Failure::Operational(
+            "grab not sent: the displayed seeder floor exceeds the decimal digit limit".into(),
+        ));
+    }
     if args.assume_yes
         && (!human_size_fits(filters.max_size_bytes.as_ref())
             || rows

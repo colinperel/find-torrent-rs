@@ -79,7 +79,10 @@ uses 28 significant digits for unit conversion, then rounds up to whole bytes.
 When a size is too large for Python's human formatting, listings and interactive
 confirmation show approximate scientific notation in bytes; JSON still reports
 the exact size. An unattended grab (`--yes`) stops before sending anything if
-its listing or confirmation would need that approximation.
+its listing or confirmation would need that approximation. It also stops if
+its displayed seeder floor (from a radix TOML integer) exceeds the decimal
+digit limit. Integer entries in a TOML category list must fit that limit when
+converted to decimal, as in Python.
 
 Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice,
 read once per process. Third-party notices for the adapted width tables and date
