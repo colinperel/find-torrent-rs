@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use num_bigint::BigUint;
 use regex::Regex;
 use std::cmp::Ordering;
+use std::fmt;
 use std::sync::LazyLock;
 
 mod cell_table;
@@ -374,7 +375,8 @@ pub fn seed_tier(seeders: &Magnitude) -> SeedTier {
         SeedTier::Weak
     }
 }
-pub fn shared_target_note(omitted: usize, kept: usize) -> String {
+/// Labels are result numbers, or `head.alternate` for a folded alternate.
+pub fn shared_target_note(omitted: impl fmt::Display, kept: impl fmt::Display) -> String {
     format!(
         "Result {omitted} shares a Prowlarr target with result {kept}; omitted from this batch."
     )

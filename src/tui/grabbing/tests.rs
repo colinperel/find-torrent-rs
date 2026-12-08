@@ -1,0 +1,402 @@
+use super::*;
+use crate::tui::dialogs::fake::{Fake, Harness, ch, key, release, rows};
+use crate::tui::dialogs::{Effect, Modal};
+use crossterm::event::KeyCode;
+use serde_json::json;
+
+fn folded(position: usize, alternate: usize, title: &str, guid: &str) -> ResultRow {
+    let mut row = ResultRow::new(position, release(title, guid, 1));
+    row.alternate_number = alternate;
+    row
+}
+
+fn top(h: &Harness) -> &'static str {
+    match h.workflows.modals().top() {
+        None => "main",
+        Some(Modal::ConfirmGrab(_)) => "confirm",
+        Some(Modal::GrabProgress(_)) => "progress",
+        Some(Modal::GrabLog(_)) => "log",
+        Some(Modal::QuitGuard(_)) => "guard",
+        Some(Modal::Help(_)) => "help",
+        Some(Modal::HistorySearch(_)) => "history",
+        Some(Modal::UpNext(_)) => "up-next",
+        Some(Modal::ScheduleDetails(_)) => "schedule",
+    }
+}
+
+fn finished(h: &Harness) -> bool {
+    h.workflows.grabs().batch().is_some_and(|b| b.done())
+        && h.effects
+            .iter()
+            .any(|e| matches!(e, Effect::GrabFinished(_)))
+}
+
+fn exits(h: &Harness) -> usize {
+    h.effects
+        .iter()
+        .filter(|e| matches!(e, Effect::Exit))
+        .count()
+}
+
+fn no_match(_: &crate::models::Release) -> Option<String> {
+    None
+}
+
+// Oracle: test_folded_labels_in_grab_log_and_exit_report.
+#[test]
+fn reports_keep_folded_labels_reasons_and_omissions() {
+    let head = folded(1, 0, "Fixture Film 2024 1080p", "a");
+    let failed = folded(1, 1, "Fixture Film 2024 720p", "b");
+    let dropped = folded(1, 2, "Fixture Film 2024 480p", "c");
+    let omitted = folded(2, 1, "Fixture Film 2024 720p mirror", "d");
+    let batch = GrabBatch::for_rows(vec![head, failed.clone(), dropped], vec![(omitted, failed)]);
+    assert!(batch.claim(0));
+    batch.complete(0, "");
+    assert!(batch.claim(1));
+    batch.complete(1, "timed out");
+    batch.request_abort();
+    assert!(!batch.claim(2), "an abort stops the next claim");
+    assert_eq!(batch.dropped(), 0, "dropped is meaningful only once done");
+    batch.finish();
+    assert_eq!(
+        grab_report_lines(&batch),
+        [
+            "1 grabbed, 1 failed, 1 not sent, 1 shared-target pick omitted",
+            "  1.1. Fixture Film 2024 720p: timed out",
+            "  not sent (quit before their turn): 1.2",
+            "  Result 2.1 shares a Prowlarr target with result 1.1; omitted from this batch.",
+        ]
+    );
+    assert_eq!(batch.title(), "Grab cancelled");
+    assert_eq!(batch.picks().len(), 4, "omitted picks are cleared too");
+}
+
+// Oracle: test_a_failed_grab_does_not_abort_the_batch (status line).
+#[test]
+fn result_line_names_the_first_failure_and_counts_the_rest() {
+    let rows = rows(vec![
+        release("Good.Film", "a", 1),
+        release("Flagged.Film.2012.1080p.BluRay", "b", 1),
+        release("Other.Film", "c", 1),
+    ]);
+    let batch = GrabBatch::for_rows(rows, Vec::new());
+    batch.complete(0, "");
+    batch.complete(1, "refused");
+    let line = grab_result_line(&batch);
+    assert_eq!(
+        crate::tui::presentation::plain(&line),
+        "✓ 1 grabbed · ✗ 1 failed (Flagged.Film.2012.1080p…)"
+    );
+    batch.complete(2, "refused");
+    batch.finish();
+    let line = crate::tui::presentation::plain(&grab_result_line(&batch));
+    assert!(
+        line.ends_with("2 failed (Flagged.Film.2012.1080p…, +1 more)"),
+        "{line}"
+    );
+    assert_eq!(batch.title(), "Grab complete with failures");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmation_keys_live_on_the_buttons_and_enter_cancels() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    let shown = h.text();
+    assert_eq!(top(&h), "confirm");
+    assert!(shown.contains("Grab 2 releases?"));
+    assert_eq!(shown.matches("y grab 2").count(), 1);
+    assert_eq!(shown.matches("n cancel").count(), 1);
+    assert!(!shown.contains("y confirm") && !shown.contains("n / Esc cancel"));
+    // A mashed Enter lands on Cancel.
+    h.press(&[key(KeyCode::Enter)]);
+    assert_eq!(top(&h), "main");
+    assert!(
+        h.toasts()
+            .iter()
+            .any(|t| t == "cancelled — nothing grabbed")
+    );
+    assert!(h.workflows.grabs().reports().is_empty());
+    // Tab to the grab button, then Enter confirms.
+    h.workflows.confirm_grab(&picks, &no_match);
+    h.press(&[key(KeyCode::Tab), key(KeyCode::Enter)]);
+    h.until(finished).await;
+    assert_eq!(fake.posts().len(), 2);
+}
+
+// Oracle: test_progress_closes_itself_only_when_every_grab_succeeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_closes_itself_only_when_every_grab_succeeds() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    h.press(&[ch('y')]);
+    assert!(matches!(h.effects.last(), Some(Effect::GrabStarted)));
+    h.until(finished).await;
+    assert_eq!(top(&h), "main");
+    assert_eq!(
+        fake.posts(),
+        [
+            json!({"guid": "a", "indexerId": 1}),
+            json!({"guid": "b", "indexerId": 2})
+        ]
+    );
+    assert_eq!(h.workflows.exit_code(), 0);
+    assert_eq!(
+        h.workflows.grabs().grabbed_keys().len(),
+        2,
+        "both rows are marked grabbed"
+    );
+
+    fake.state().grab_status.insert("d".into(), 409);
+    let failing = rows(vec![release("Film C", "c", 1), release("Film D", "d", 1)]);
+    h.effects.clear();
+    h.workflows.confirm_grab(&failing, &no_match);
+    h.press(&[ch('y')]);
+    h.until(finished).await;
+    assert_eq!(top(&h), "progress");
+    let shown = h.text();
+    assert!(shown.contains("Grab complete with failures"), "{shown}");
+    assert!(
+        shown.contains("Prowlarr rejected the grab (HTTP 409)"),
+        "{shown}"
+    );
+    assert_eq!(fake.posts().len(), 4, "a failure does not abort the batch");
+    assert_eq!(h.workflows.exit_code(), 1);
+    h.press(&[key(KeyCode::Enter)]);
+    assert_eq!(top(&h), "main");
+}
+
+// Oracle: test_lost_grab_acknowledgment_is_reported_without_replaying_target
+// and test_safe_failure_reasons_wrap_at_80_columns_with_scrollbars.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_outcome_keeps_its_whole_reason_and_is_never_replayed() {
+    let fake = Fake::start().await;
+    fake.state()
+        .grab_status
+        .insert("fixture-private-guid".into(), 502);
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![
+        release("Film A", "fixture-private-guid", 1),
+        release("Film B", "b", 2),
+    ]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    h.press(&[ch('y')]);
+    h.until(finished).await;
+    assert_eq!(fake.posts().len(), 2, "the unknown POST is not replayed");
+    let shown = h.screen();
+    assert!(
+        shown
+            .iter()
+            .all(|line| crate::formatting::cell_len(line) <= 80)
+    );
+    let squashed: String = shown
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        squashed.contains("check Prowlarr history before retrying"),
+        "{squashed}"
+    );
+    let batch = h.workflows.grabs().batch().cloned().expect("batch");
+    let report = grab_report_lines(&batch).join("\n");
+    assert!(report.contains("outcome is unknown") && !report.contains("fixture-private-guid"));
+    // The reason hangs under the title, past the glyph and label columns.
+    let Some(Modal::GrabProgress(progress)) = h.workflows.modals().top() else {
+        panic!("progress")
+    };
+    let body = progress.body(
+        crate::tui::presentation::dialog_width(80)
+            - crate::tui::presentation::TuiWidth::DIALOG_CHROME,
+        80,
+    );
+    let reason: Vec<_> = body
+        .iter()
+        .map(crate::tui::presentation::plain)
+        .skip_while(|line| !line.contains("Prowlarr returned HTTP 502"))
+        .take_while(|line| line.starts_with(' '))
+        .collect();
+    assert!(
+        !reason.is_empty() && reason.iter().all(|line| line.starts_with("      ")),
+        "{reason:?}"
+    );
+}
+
+// Oracle: test_q_mid_batch_raises_the_guard_and_quit_now_drops_the_queue and
+// test_ctrl_q_does_not_stack_a_second_quit_guard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quit_now_lets_the_request_in_flight_finish_and_drops_the_queue() {
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    h.press(&[ch('y')]);
+    fake.wait_grabs(1).await;
+    assert_eq!(top(&h), "progress");
+    h.press(&[ch('q')]);
+    assert_eq!(top(&h), "guard");
+    let effects = h.workflows.quit_guarded();
+    assert!(effects.is_empty());
+    let guards = h
+        .workflows
+        .modals()
+        .iter()
+        .filter(|m| matches!(m, Modal::QuitGuard(_)))
+        .count();
+    assert_eq!(guards, 1, "Ctrl+Q never stacks a second guard");
+    assert!(
+        h.text()
+            .contains("0 of 2 grabs sent · 1 request in flight · 1 queued")
+    );
+    h.press(&[key(KeyCode::Esc)]);
+    assert_eq!(top(&h), "progress");
+    let batch = h.workflows.grabs().batch().cloned().expect("batch");
+    assert!(!batch.abort());
+    h.press(&[ch('q'), ch('q')]);
+    assert!(batch.abort() && h.workflows.grabs().quit_after());
+    assert_eq!(exits(&h), 0, "the request in flight finishes first");
+    fake.grab_permits.add_permits(1);
+    h.until(finished).await;
+    assert_eq!(batch.outcomes(), [Some(String::new()), None]);
+    assert_eq!(exits(&h), 1);
+    assert_eq!(h.workflows.exit_code(), 1, "a dropped row is not a success");
+    assert_eq!(fake.posts().len(), 1);
+}
+
+// Oracle: test_keep_working_undoes_wait_then_quit and
+// test_all_success_under_the_quit_guard_closes_on_keep_working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_working_undoes_wait_then_quit() {
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![release("Film A", "a", 1)]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    h.press(&[ch('y')]);
+    fake.wait_grabs(1).await;
+    h.effects.extend(h.workflows.quit_guarded());
+    h.press(&[key(KeyCode::Enter)]);
+    assert!(h.workflows.grabs().quit_after());
+    h.effects.extend(h.workflows.quit_guarded());
+    h.press(&[key(KeyCode::Esc)]);
+    assert!(!h.workflows.grabs().quit_after());
+    // Finish all-success under a fresh guard: progress is covered, so it
+    // stays until the guard closes.
+    h.effects.extend(h.workflows.quit_guarded());
+    fake.grab_permits.add_permits(1);
+    h.until(finished).await;
+    assert_eq!(top(&h), "guard");
+    h.press(&[key(KeyCode::Esc)]);
+    assert_eq!(top(&h), "main");
+    assert_eq!(exits(&h), 0);
+}
+
+// Oracle: test_d_while_a_batch_runs_reopens_its_progress and
+// test_session_grab_log_keeps_failures_and_updates_running_rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_reopens_and_the_log_shows_every_batch() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 120, 40);
+    assert!(h.workflows.show_log().iter().any(
+        |e| matches!(e, Effect::Notify { message, .. } if message == "no grabs yet this session")
+    ));
+    fake.state().grab_status.insert("bad".into(), 409);
+    h.workflows
+        .confirm_grab(&rows(vec![release("Failing Film", "bad", 1)]), &no_match);
+    h.press(&[ch('y')]);
+    h.until(finished).await;
+    h.press(&[key(KeyCode::Esc)]);
+    fake.hold_grabs();
+    h.effects.clear();
+    h.workflows.confirm_grab(
+        &rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]),
+        &no_match,
+    );
+    h.press(&[ch('y')]);
+    fake.wait_grabs(2).await;
+    h.until(|h| {
+        h.workflows
+            .grabs()
+            .batch()
+            .is_some_and(|b| b.snapshot().in_flight.is_some())
+    })
+    .await;
+    h.press(&[key(KeyCode::Esc)]);
+    assert_eq!(top(&h), "main");
+    assert!(h.workflows.grabs().running());
+    h.workflows.show_progress();
+    h.workflows.show_progress();
+    assert_eq!(h.workflows.modals().len(), 1, "one progress dialog");
+    assert!(h.workflows.animating());
+    assert!(h.workflows.tick());
+    h.press(&[key(KeyCode::Esc)]);
+    assert!(!h.workflows.animating(), "a hidden dialog needs no ticks");
+    h.workflows.show_log();
+    let body = h.text();
+    assert!(body.contains("Batch 1") && body.contains("Batch 2"));
+    assert!(body.contains("✗ failed") && body.contains("Prowlarr rejected the grab (HTTP 409)"));
+    assert!(body.contains("· sending") && body.contains("· pending"));
+    assert!(body.contains("Total: 0 grabbed · 1 failed · 0 dropped · 1 sending · 1 pending"));
+    h.press(&[ch('D')]);
+    assert_eq!(top(&h), "main");
+    fake.grab_permits.add_permits(2);
+    h.until(finished).await;
+    assert_eq!(h.workflows.grabs().reports().len(), 2);
+}
+
+// Oracle: test_shared_grab_target_is_sent_once_per_confirmed_batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_target_is_sent_once() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![
+        release("Film A", "same", 1),
+        release("Film B", "same", 1),
+    ]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    let shown = h.text();
+    assert!(shown.contains("Grab 1 release?"));
+    let squashed: String = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        squashed.contains("Result 2 shares a Prowlarr target with result 1;"),
+        "{squashed}"
+    );
+    assert!(fake.posts().is_empty());
+    h.press(&[ch('y')]);
+    h.until(finished).await;
+    assert_eq!(fake.posts(), [json!({"guid": "same", "indexerId": 1})]);
+    let batch = h.workflows.grabs().batch().cloned().expect("batch");
+    assert_eq!(
+        (
+            batch.sent(),
+            batch.grabbed(),
+            batch.failed().len(),
+            batch.dropped()
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(batch.picks().len(), 2);
+}
+
+// Oracle: test_r5_grab_dialogs_span_the_screen_below_120.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grab_dialogs_span_the_screen_below_120_and_stay_96_above() {
+    let fake = Fake::start().await;
+    for (width, left, right) in [(80u16, 1usize, 78usize), (140, 22, 117)] {
+        let mut h = Harness::new(&fake, false, width, 30);
+        h.workflows
+            .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
+        let shown = h.screen();
+        let edge = shown
+            .iter()
+            .find(|line| line.contains('╭'))
+            .expect("top border");
+        let start = edge.chars().position(|c| c == '╭').expect("left");
+        let end = edge.chars().position(|c| c == '╮').expect("right");
+        assert_eq!((start, end), (left, right), "{width}");
+    }
+}

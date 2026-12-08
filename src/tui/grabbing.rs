@@ -1,0 +1,601 @@
+//! Grab batches: confirmation, the worker, progress, and the quit guard.
+//!
+//! The batch record ([`GrabBatch`]) is the one object shared with the worker
+//! task; everything else — which releases were grabbed this session, the
+//! modal stack, the reports — changes only on the foreground thread, through
+//! [`GrabController::apply`].
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use ratatui::text::{Line, Span};
+
+use super::dialogs::{
+    ConfirmGrab, Effect, GrabLog, GrabProgress, Modal, ModalStack, QuitGuard, toast,
+};
+use super::presentation::{ERROR, SUCCESS, WARNING};
+use super::search::Spawn;
+use super::state::ResultRow;
+use crate::client::ProwlarrClient;
+use crate::formatting::{ellipsize, shared_target_note, shared_target_omissions, terminal_text};
+use crate::models::{ContentKey, Release, plan_grabs};
+
+/// Seconds a "cancelled" toast stays up.
+const CANCELLED_TOAST_SECONDS: u64 = 2;
+const NO_GRABS_TOAST_SECONDS: u64 = 3;
+/// What a failure records when Prowlarr's error carries no text: an empty
+/// outcome means "grabbed", so a failure is never empty.
+const UNNAMED_FAILURE: &str = "grab failed";
+
+/// A worker → foreground message for the grab batch. No `Debug`: the
+/// content key is redacted from logs.
+#[derive(Clone)]
+pub enum GrabMsg {
+    /// A row was claimed or completed; repaint progress and the status line.
+    Progressed,
+    /// A row's content was grabbed: it gets the session `✓`.
+    RowGrabbed(ContentKey),
+    /// The worker ended (normally, aborted, or by panic).
+    Finished(Arc<GrabBatch>),
+}
+
+impl GrabMsg {
+    /// The variant name, for logs.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Progressed => "Progressed",
+            Self::RowGrabbed(_) => "RowGrabbed",
+            Self::Finished(_) => "Finished",
+        }
+    }
+}
+
+/// A label for a confirmed row: a folded alternate is `head.alternate`.
+pub fn grab_row_label(row: &ResultRow) -> String {
+    if row.alternate_number != 0 && !row.expanded {
+        format!("{}.{}", row.position, row.alternate_number)
+    } else {
+        row.position.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct BatchState {
+    /// `None` = not attempted yet; `""` = grabbed; anything else = failure text.
+    outcomes: Vec<Option<String>>,
+    in_flight: Option<usize>,
+    abort: bool,
+    done: bool,
+}
+
+/// One confirmed grab run, shared between the worker task and the UI.
+///
+/// Claiming the next row, recording outcomes, finishing, requesting an
+/// abort and reading a consistent view share one lock.
+pub struct GrabBatch {
+    rows: Vec<ResultRow>,
+    /// Confirmed omissions (omitted pick, the pick that carries its target),
+    /// not pending requests or failures.
+    shared: Vec<(ResultRow, ResultRow)>,
+    state: Mutex<BatchState>,
+}
+
+impl std::fmt::Debug for GrabBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Rows carry release links; show the state only.
+        f.debug_struct("GrabBatch")
+            .field("rows", &self.rows.len())
+            .field("shared", &self.shared.len())
+            .field("state", &self.snapshot())
+            .finish()
+    }
+}
+
+/// A point-in-time consistent view of a [`GrabBatch`] for rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrabSnapshot {
+    pub outcomes: Vec<Option<String>>,
+    pub in_flight: Option<usize>,
+    pub abort: bool,
+    pub done: bool,
+}
+
+impl GrabSnapshot {
+    pub fn grabbed(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|o| o.as_deref() == Some(""))
+            .count()
+    }
+    pub fn failed_count(&self) -> usize {
+        self.outcomes
+            .iter()
+            .filter(|o| o.as_deref().is_some_and(|o| !o.is_empty()))
+            .count()
+    }
+    pub fn sent(&self) -> usize {
+        self.outcomes.iter().filter(|o| o.is_some()).count()
+    }
+    pub fn queued(&self) -> usize {
+        self.outcomes.len() - self.sent() - usize::from(self.in_flight.is_some())
+    }
+    /// Confirmed rows a quit-now left unsent; meaningful once done.
+    pub fn dropped(&self) -> usize {
+        if self.done {
+            self.outcomes.len() - self.sent()
+        } else {
+            0
+        }
+    }
+    pub fn title(&self) -> &'static str {
+        if !self.done {
+            "Grabbing…"
+        } else if self.dropped() > 0 {
+            "Grab cancelled"
+        } else if self.failed_count() > 0 {
+            "Grab complete with failures"
+        } else {
+            "Grab complete"
+        }
+    }
+}
+
+impl GrabBatch {
+    pub fn for_rows(rows: Vec<ResultRow>, shared: Vec<(ResultRow, ResultRow)>) -> Self {
+        let outcomes = vec![None; rows.len()];
+        Self {
+            rows,
+            shared,
+            state: Mutex::new(BatchState {
+                outcomes,
+                ..BatchState::default()
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BatchState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn rows(&self) -> &[ResultRow] {
+        &self.rows
+    }
+
+    pub fn shared(&self) -> &[(ResultRow, ResultRow)] {
+        &self.shared
+    }
+
+    /// Every confirmed pick: the rows sent plus the shared-target omissions.
+    /// The app clears exactly these marks when the batch finishes.
+    pub fn picks(&self) -> Vec<ResultRow> {
+        self.rows
+            .iter()
+            .chain(self.shared.iter().map(|(omitted, _)| omitted))
+            .cloned()
+            .collect()
+    }
+
+    /// Mark `index` in flight unless an abort was requested first.
+    pub fn claim(&self, index: usize) -> bool {
+        let mut state = self.lock();
+        if state.abort {
+            return false;
+        }
+        state.in_flight = Some(index);
+        true
+    }
+
+    /// Record `index`'s outcome (`""` = grabbed) and clear `in_flight`.
+    pub fn complete(&self, index: usize, outcome: &str) {
+        let mut state = self.lock();
+        if let Some(slot) = state.outcomes.get_mut(index) {
+            *slot = Some(outcome.to_owned());
+        }
+        if state.in_flight == Some(index) {
+            state.in_flight = None;
+        }
+    }
+
+    /// Mark the batch done and clear any lingering `in_flight`.
+    pub fn finish(&self) {
+        let mut state = self.lock();
+        state.in_flight = None;
+        state.done = true;
+    }
+
+    pub fn request_abort(&self) {
+        self.lock().abort = true;
+    }
+
+    pub fn snapshot(&self) -> GrabSnapshot {
+        let state = self.lock();
+        GrabSnapshot {
+            outcomes: state.outcomes.clone(),
+            in_flight: state.in_flight,
+            abort: state.abort,
+            done: state.done,
+        }
+    }
+
+    pub fn abort(&self) -> bool {
+        self.lock().abort
+    }
+
+    pub fn done(&self) -> bool {
+        self.lock().done
+    }
+
+    pub fn outcomes(&self) -> Vec<Option<String>> {
+        self.lock().outcomes.clone()
+    }
+
+    pub fn grabbed(&self) -> usize {
+        self.snapshot().grabbed()
+    }
+
+    /// Failed rows with their reasons, in batch order.
+    pub fn failed(&self) -> Vec<(ResultRow, String)> {
+        let state = self.lock();
+        self.rows
+            .iter()
+            .zip(&state.outcomes)
+            .filter_map(|(row, outcome)| match outcome.as_deref() {
+                Some(reason) if !reason.is_empty() => Some((row.clone(), reason.to_owned())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn sent(&self) -> usize {
+        self.snapshot().sent()
+    }
+
+    pub fn queued(&self) -> usize {
+        self.snapshot().queued()
+    }
+
+    pub fn dropped(&self) -> usize {
+        self.snapshot().dropped()
+    }
+
+    pub fn title(&self) -> &'static str {
+        self.snapshot().title()
+    }
+
+    /// Done with every row grabbed: its progress dialog closes itself.
+    pub(super) fn all_succeeded(&self) -> bool {
+        let snap = self.snapshot();
+        snap.done && snap.failed_count() == 0 && snap.dropped() == 0
+    }
+}
+
+/// The plain-text batch outcome printed to stdout after the app exits.
+pub fn grab_report_lines(batch: &GrabBatch) -> Vec<String> {
+    let snap = batch.snapshot();
+    let failed = batch.failed();
+    let mut summary = format!("{} grabbed, {} failed", snap.grabbed(), failed.len());
+    if snap.dropped() > 0 {
+        summary += &format!(", {} not sent", snap.dropped());
+    }
+    if !batch.shared.is_empty() {
+        summary += &format!(", {}", shared_target_omissions(batch.shared.len()));
+    }
+    let mut lines = vec![summary];
+    for (row, reason) in &failed {
+        lines.push(format!(
+            "  {}. {}: {}",
+            grab_row_label(row),
+            terminal_text(&row.release.title),
+            terminal_text(reason)
+        ));
+    }
+    let dropped: Vec<String> = batch
+        .rows
+        .iter()
+        .zip(&snap.outcomes)
+        .filter(|(_, outcome)| outcome.is_none())
+        .map(|(row, _)| grab_row_label(row))
+        .collect();
+    if !dropped.is_empty() {
+        lines.push(format!(
+            "  not sent (quit before their turn): {}",
+            dropped.join(", ")
+        ));
+    }
+    for (omitted, kept) in &batch.shared {
+        lines.push(format!(
+            "  {}",
+            shared_target_note(grab_row_label(omitted), grab_row_label(kept))
+        ));
+    }
+    lines
+}
+
+/// The compact one-row outcome for the status region: the first failed
+/// title by name and the rest by count. Full reasons live in the log.
+pub fn grab_result_line(batch: &GrabBatch) -> Line<'static> {
+    let snap = batch.snapshot();
+    let mut text = Line::from(vec![
+        Span::styled("✓ ", SUCCESS),
+        Span::raw(format!("{} grabbed", snap.grabbed())),
+    ]);
+    if !batch.shared.is_empty() {
+        text.push_span(Span::styled(
+            format!(" · {}", shared_target_omissions(batch.shared.len())),
+            WARNING,
+        ));
+    }
+    let failed = batch.failed();
+    if let Some((row, _)) = failed.first() {
+        let more = match failed.len() - 1 {
+            0 => String::new(),
+            more => format!(", +{more} more"),
+        };
+        text.push_span(" · ");
+        text.push_span(Span::styled("✗ ", ERROR));
+        text.push_span(Span::styled(
+            format!(
+                "{} failed ({}{more})",
+                failed.len(),
+                ellipsize(&terminal_text(&row.release.title), 24)
+            ),
+            ERROR,
+        ));
+    }
+    if snap.dropped() > 0 {
+        text.push_span(Span::styled(
+            format!(" · {} not sent", snap.dropped()),
+            WARNING,
+        ));
+    }
+    text
+}
+
+/// What the quit guard answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitChoice {
+    /// Enter: wait for the batch, then quit.
+    Wait,
+    /// `q`: let the in-flight request finish, drop the queue, then quit.
+    Now,
+    /// Esc: keep working (undoes an earlier wait).
+    Stay,
+}
+
+pub type GrabPost = Arc<dyn Fn(GrabMsg) + Send + Sync>;
+
+/// Owns the session's batches and the `✓` set; foreground only.
+pub struct GrabController {
+    client: ProwlarrClient,
+    spawn: Spawn,
+    post: GrabPost,
+    batch: Option<Arc<GrabBatch>>,
+    reports: Vec<Arc<GrabBatch>>,
+    grabbed_keys: HashSet<ContentKey>,
+    quit_after: bool,
+}
+
+impl GrabController {
+    /// `client` should be dedicated to grabs, so abandoned searches cannot
+    /// starve them.
+    pub fn new(client: ProwlarrClient, spawn: Spawn, post: GrabPost) -> Self {
+        Self {
+            client,
+            spawn,
+            post,
+            batch: None,
+            reports: Vec::new(),
+            grabbed_keys: HashSet::new(),
+            quit_after: false,
+        }
+    }
+
+    /// The newest confirmed batch.
+    pub fn batch(&self) -> Option<&Arc<GrabBatch>> {
+        self.batch.as_ref()
+    }
+
+    /// Every confirmed batch this session, oldest first.
+    pub fn reports(&self) -> &[Arc<GrabBatch>] {
+        &self.reports
+    }
+
+    /// Content grabbed this session (the `✓` mark).
+    pub fn grabbed_keys(&self) -> &HashSet<ContentKey> {
+        &self.grabbed_keys
+    }
+
+    pub fn quit_after(&self) -> bool {
+        self.quit_after
+    }
+
+    pub fn running(&self) -> bool {
+        self.batch.as_ref().is_some_and(|batch| !batch.done())
+    }
+
+    /// 1 when a confirmed row failed or was never sent.
+    pub fn exit_code(&self) -> u8 {
+        u8::from(
+            self.reports
+                .iter()
+                .any(|b| !b.failed().is_empty() || b.dropped() > 0),
+        )
+    }
+
+    /// Open the confirmation dialog. Nothing is sent unless it answers yes.
+    /// `picks` are copied: a group can be reopened or renumbered while a
+    /// confirmed batch runs, and labels stay as confirmed.
+    pub(super) fn confirm(
+        &self,
+        modals: &mut ModalStack,
+        picks: &[ResultRow],
+        library_match: &dyn Fn(&Release) -> Option<String>,
+    ) {
+        let plan = plan_grabs(picks.iter().enumerate().map(|(i, row)| (i, &*row.release)));
+        let send: Vec<ResultRow> = plan.send.iter().map(|&i| picks[i].clone()).collect();
+        let shared = plan
+            .shared
+            .iter()
+            .map(|&(omitted, kept)| (picks[omitted].clone(), picks[kept].clone()))
+            .collect();
+        let matches = send.iter().map(|row| library_match(&row.release)).collect();
+        modals.push(Modal::ConfirmGrab(ConfirmGrab::new(send, shared, matches)));
+    }
+
+    /// The confirmation's answer.
+    pub(super) fn confirmed(
+        &mut self,
+        modals: &mut ModalStack,
+        send: Vec<ResultRow>,
+        shared: Vec<(ResultRow, ResultRow)>,
+        yes: bool,
+    ) -> Vec<Effect> {
+        if !yes {
+            return vec![toast(
+                "cancelled — nothing grabbed",
+                CANCELLED_TOAST_SECONDS,
+            )];
+        }
+        let batch = Arc::new(GrabBatch::for_rows(send, shared));
+        self.batch = Some(batch.clone());
+        self.reports.push(batch.clone());
+        self.show_progress(modals);
+        (self.spawn)(Box::pin(grab_worker(
+            self.client.clone(),
+            batch,
+            self.post.clone(),
+        )));
+        vec![Effect::GrabStarted]
+    }
+
+    /// Show the running (or last) batch's progress, unless it already shows.
+    pub(super) fn show_progress(&self, modals: &mut ModalStack) {
+        let Some(batch) = &self.batch else { return };
+        if modals
+            .iter()
+            .any(|modal| matches!(modal, Modal::GrabProgress(_)))
+        {
+            return;
+        }
+        modals.push(Modal::GrabProgress(GrabProgress::new(batch.clone())));
+    }
+
+    pub(super) fn show_log(&self, modals: &mut ModalStack) -> Vec<Effect> {
+        if self.reports.is_empty() {
+            return vec![toast("no grabs yet this session", NO_GRABS_TOAST_SECONDS)];
+        }
+        modals.push(Modal::GrabLog(GrabLog::new(self.reports.clone())));
+        Vec::new()
+    }
+
+    /// Apply a worker message on the foreground thread.
+    pub(super) fn apply(&mut self, modals: &mut ModalStack, msg: GrabMsg) -> Vec<Effect> {
+        match msg {
+            GrabMsg::Progressed => vec![Effect::GrabProgressed],
+            GrabMsg::RowGrabbed(key) => {
+                self.grabbed_keys.insert(key);
+                vec![Effect::GrabProgressed]
+            }
+            GrabMsg::Finished(batch) => {
+                let mut effects = vec![Effect::GrabProgressed, Effect::GrabFinished(batch.clone())];
+                // All-success needs no reading: the status line already says
+                // "✓ N grabbed". Failures keep the dialog up with their reasons.
+                if batch.all_succeeded()
+                    && matches!(modals.top(), Some(Modal::GrabProgress(p)) if Arc::ptr_eq(p.batch(), &batch))
+                {
+                    modals.pop();
+                }
+                if self.quit_after {
+                    effects.push(Effect::Exit);
+                }
+                effects
+            }
+        }
+    }
+
+    /// `q` in progress, Ctrl+Q, Ctrl+C, and main-screen `q`.
+    pub(super) fn quit_guarded(&self, modals: &mut ModalStack) -> Vec<Effect> {
+        if matches!(modals.top(), Some(Modal::QuitGuard(_))) {
+            // A second guard would need two Escs to get back to the batch.
+            return Vec::new();
+        }
+        match &self.batch {
+            Some(batch) if !batch.done() => {
+                modals.push(Modal::QuitGuard(QuitGuard::new(batch.clone())));
+                Vec::new()
+            }
+            _ => vec![Effect::Exit],
+        }
+    }
+
+    pub(super) fn decided(&mut self, choice: QuitChoice) -> Vec<Effect> {
+        let batch = self.batch.clone();
+        match (choice, &batch) {
+            (QuitChoice::Now, Some(batch)) => {
+                batch.request_abort();
+                self.quit_after = true;
+            }
+            (QuitChoice::Wait, _) => self.quit_after = true,
+            // "Keep working" undoes an earlier "wait, then quit"; an abort
+            // already sent cannot be undone, and the guard says so.
+            _ => self.quit_after = batch.as_ref().is_some_and(|b| b.abort()),
+        }
+        if self.quit_after && batch.as_ref().is_some_and(|b| b.done()) {
+            return vec![Effect::Exit];
+        }
+        Vec::new()
+    }
+}
+
+/// Finishes the batch and reports it even if the worker unwinds.
+struct FinishGuard {
+    batch: Arc<GrabBatch>,
+    post: GrabPost,
+}
+
+impl Drop for FinishGuard {
+    fn drop(&mut self) {
+        self.batch.finish();
+        (self.post)(GrabMsg::Finished(self.batch.clone()));
+    }
+}
+
+/// Send each row once, in order, until the batch ends or an abort.
+/// An in-flight request always completes; uncertain POSTs are never replayed.
+async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPost) {
+    let _finish = FinishGuard {
+        batch: batch.clone(),
+        post: post.clone(),
+    };
+    for index in 0..batch.rows.len() {
+        if !batch.claim(index) {
+            break;
+        }
+        post(GrabMsg::Progressed);
+        let release = &batch.rows[index].release;
+        match client.grab(release).await {
+            Ok(()) => {
+                batch.complete(index, "");
+                if let Some(key) = release.content_key() {
+                    post(GrabMsg::RowGrabbed(key));
+                }
+            }
+            Err(error) => {
+                let reason = error.to_string();
+                batch.complete(
+                    index,
+                    if reason.is_empty() {
+                        UNNAMED_FAILURE
+                    } else {
+                        &reason
+                    },
+                );
+            }
+        }
+        post(GrabMsg::Progressed);
+    }
+}
+
+#[cfg(test)]
+#[path = "grabbing/tests.rs"]
+mod tests;
