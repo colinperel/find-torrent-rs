@@ -270,7 +270,62 @@ fn cli_words(command: &Command, args: impl IntoIterator<Item = OsString>) -> Vec
             words.push(arg);
         }
     }
+    // clap runs help as soon as it sees it; argparse checks the arity of the
+    // entire short bundle first. Feed clap just the offending option when a
+    // bundle fails that check, keeping earlier argv (including early exits).
+    if let Some((index, replacement)) = words
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take_while(|(_, word)| *word != "--")
+        .find_map(|(i, word)| {
+            malformed_help_bundle(command, word, words.get(i + 1))
+                .map(|replacement| (i, replacement))
+        })
+    {
+        words.truncate(index);
+        words.push(replacement.into());
+    }
     words
+}
+
+fn malformed_help_bundle(
+    command: &Command,
+    word: &OsString,
+    next: Option<&OsString>,
+) -> Option<String> {
+    let word = word.to_string_lossy();
+    let mut tail = word.strip_prefix('-')?;
+    if tail.starts_with('-') {
+        return None;
+    }
+    let mut has_help = false;
+    while let Some(short) = tail.chars().next() {
+        // An unknown short ends argparse's scan, so -hZ still prints help.
+        let arg = command
+            .get_arguments()
+            .find(|a| a.get_short() == Some(short))?;
+        tail = &tail[short.len_utf8()..];
+        has_help |= matches!(arg.get_action(), ArgAction::Help);
+        if arg.get_action().takes_values() {
+            // The rest of the bundle is a value, not more short options. A
+            // separate value must be a word (numeric-prefix words are already
+            // protected above), not another option or the -- separator.
+            let has_next_value =
+                next.is_some_and(|word| word == "-" || !word.as_encoded_bytes().starts_with(b"-"));
+            return (has_help && tail.is_empty() && !has_next_value).then(|| format!("-{short}"));
+        }
+        if tail.starts_with(['=', '-']) {
+            // Use the long spelling: clap rejects attached values on long
+            // switches before acting on them, even for --help itself.
+            let value = tail.strip_prefix('=').unwrap_or(tail);
+            return arg
+                .get_long()
+                .filter(|_| has_help)
+                .map(|long| format!("--{long}={value}"));
+        }
+    }
+    None
 }
 
 /// Parse full argv, including the program name. Help and version are returned

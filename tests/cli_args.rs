@@ -411,6 +411,73 @@ fn negative_numbers_are_values_and_query_words_stay_together() {
 }
 
 #[test]
+fn help_bundles_check_arity_before_running_actions() {
+    for (words, diagnostic) in [
+        (&["word", "-bhi"][..], "--indexer"),
+        (&["-hi", "--help"], "--indexer"),
+        (&["-hn", "--"], "--show"),
+        (&["-hn", "-Z"], "--show"),
+        (&["--help=x"], "--help"),
+        (&["-hb=2"], "--browse"),
+        (&["-hb="], "--browse"),
+        (&["-h="], "--help"),
+        (&["-h-"], "--help"),
+    ] {
+        let error =
+            parse_args(["find-torrent"].into_iter().chain(words.iter().copied())).unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{words:?}: {error}");
+        assert!(error.use_stderr(), "{words:?}: {error}");
+        assert!(error.to_string().contains(diagnostic), "{words:?}: {error}");
+    }
+    for words in [
+        &["-hn", "invalid"][..],
+        &["-hninvalid"],
+        &["-hZ"],
+        &["-hZi"],
+        &["-hi", "-? h"],
+        &["-hn", "-.５h"],
+        &["-hi", "-"],
+        &["-hi="],
+        &["--help", "-hi"],
+        &["--help", "-hb=2"],
+    ] {
+        let help =
+            parse_args(["find-torrent"].into_iter().chain(words.iter().copied())).unwrap_err();
+        assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{words:?}: {help}");
+    }
+    assert_eq!(
+        parse(["--version", "-hi"]).unwrap_err().kind(),
+        ErrorKind::DisplayVersion
+    );
+    assert_eq!(
+        parse(["--show", "invalid", "-hi"]).unwrap_err().kind(),
+        ErrorKind::ValueValidation
+    );
+}
+
+#[test]
+fn help_letters_in_values_or_after_double_dash_stay_literal() {
+    let clustered = parse(["word", "-jri=--help"]).unwrap();
+    assert!(clustered.json_output && clustered.remote);
+    assert_eq!(clustered.indexer.as_deref(), Some("--help"));
+    assert_eq!(
+        parse(["word", "-ih"]).unwrap().indexer.as_deref(),
+        Some("h")
+    );
+    assert_eq!(
+        parse(["word", "-i", "archive-h"])
+            .unwrap()
+            .indexer
+            .as_deref(),
+        Some("archive-h")
+    );
+    assert_eq!(parse(["-.５h", "word"]).unwrap().query, "-.５h word");
+    assert_eq!(parse(["--", "-hn", "-hb=2"]).unwrap().query, "-hn -hb=2");
+    assert!(parse(["-bc", "movies"]).unwrap().browse);
+    assert_eq!(parse(["-bc", "--"]).unwrap_err().exit_code(), 2);
+}
+
+#[test]
 fn help_and_version_without_settings() {
     // A subprocess keeps process-global env changes away from other tests.
     let fixture = tempfile::tempdir().unwrap();
@@ -431,6 +498,26 @@ fn help_and_version_without_settings() {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+    }
+    for flag in ["-h", "--help", "--version"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+            .arg(flag)
+            .env_clear()
+            .env("HOME", fixture.path())
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("XDG_STATE_HOME", fixture.path().join("state"))
+            .env("XDG_CACHE_HOME", fixture.path().join("cache"))
+            .env("PROWLARR_CONFIG_XML", fixture.path().join("missing.xml"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{flag}: {output:?}");
+        assert!(output.stderr.is_empty(), "{flag}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        if flag == "--version" {
+            assert_eq!(stdout, "find-torrent 2.22.2\n");
+        } else {
+            assert!(stdout.contains("Usage: find-torrent"), "{flag}: {stdout}");
+        }
     }
 }
 
