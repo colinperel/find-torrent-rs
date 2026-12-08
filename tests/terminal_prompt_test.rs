@@ -275,6 +275,8 @@ struct Spec {
     inputrc: String,
     /// Standard output on a terminal of its own, this many columns wide.
     output_columns: Option<u16>,
+    /// The terminal's modes before the program starts.
+    modes: Option<Termios>,
 }
 
 fn spec(mode: &'static str) -> Spec {
@@ -286,6 +288,7 @@ fn spec(mode: &'static str) -> Spec {
         asks: 1,
         inputrc: String::new(),
         output_columns: None,
+        modes: None,
     }
 }
 
@@ -325,6 +328,11 @@ impl Spec {
         self
     }
 
+    fn modes(mut self, modes: Termios) -> Self {
+        self.modes = Some(modes);
+        self
+    }
+
     fn output_columns(mut self, columns: u16) -> Self {
         self.output_columns = Some(columns);
         self
@@ -351,6 +359,10 @@ impl Spec {
             (None, _) => "slave".to_owned(),
         };
         let output = self.output_columns.map(terminal);
+        if let Some(modes) = &self.modes {
+            rustix::termios::tcsetattr(&slave, rustix::termios::OptionalActions::Now, modes)
+                .unwrap();
+        }
         let initial = tcgetattr(&slave).unwrap();
         let mut writer = master;
         writer.write_all(self.prequeued.as_bytes()).unwrap();
@@ -1105,9 +1117,8 @@ fn reach(session: &mut Session, moment: Moment) {
 
 /// SIGINT from the keyboard or sent to the program interrupts the prompt,
 /// which the caller sees as `Interrupted`; the terminal is restored and the
-/// next prompt works. A prompt interrupted inside a paste leaves the next
-/// one inside it: Enter there cannot answer, and the prompt reads on to the
-/// paste's end before it ends without an answer.
+/// next prompt works. Inside a paste, the prompt first reads the paste to
+/// its end, so the next prompt starts outside it.
 #[test]
 fn interrupts_end_the_prompt_and_restore_the_terminal() {
     for moment in MOMENTS {
@@ -1119,24 +1130,20 @@ fn interrupts_end_the_prompt_and_restore_the_terminal() {
             } else {
                 session.signal(Signal::INT);
             }
-            let keys = match moment {
-                Moment::Pasting => format!("5\r{PASTE_END}"),
-                _ => "5\r".to_owned(),
-            };
-            session.answer(SELECT, 2, &keys);
+            if matches!(moment, Moment::Pasting) {
+                session.send(PASTE_END);
+            }
+            session.answer(SELECT, 2, "5\r");
             let finished = session.finish();
             finished.expect("ANSWER 0 Err(Interrupted) cooked");
-            if matches!(moment, Moment::Pasting) {
-                finished.expect("ANSWER 1 None cooked");
-            } else {
-                finished.expect(r#"ANSWER 1 Some("5") cooked"#);
-            }
+            finished.expect(r#"ANSWER 1 Some("5") cooked"#);
         }
     }
 }
 
 /// SIGTERM, SIGHUP, SIGQUIT, and SIGALRM sent to the program at any point
-/// restore the terminal and then end the program by the same signal.
+/// restore the terminal and then end the program by the same signal (inside
+/// a paste, once it has ended).
 #[test]
 fn termination_signals_restore_the_terminal_and_end_the_process() {
     for signal in [Signal::TERM, Signal::HUP, Signal::QUIT, Signal::ALARM] {
@@ -1144,6 +1151,9 @@ fn termination_signals_restore_the_terminal_and_end_the_process() {
             let mut session = spec("session").start();
             reach(&mut session, moment);
             session.signal(signal);
+            if matches!(moment, Moment::Pasting) {
+                session.send(PASTE_END);
+            }
             let finished = session.finish();
             assert_eq!(
                 finished.status.signal(),
@@ -1189,6 +1199,113 @@ fn ctrl_z_stops_the_job_with_the_terminal_restored() {
     );
     finished.expect(r#"ANSWER 0 Some("123") cooked"#);
     finished.expect("JOB Some(0)");
+}
+
+/// How a test delivers a signal.
+#[derive(Debug, Clone, Copy)]
+enum Delivery {
+    /// The terminal's own key for it, which signals the whole job.
+    Keyboard,
+    /// Sent to the program's process alone.
+    Program,
+}
+
+/// A paste that has begun is the prompt's until its end delimiter: an
+/// interrupt, an ending signal, or Ctrl-Z that arrives meanwhile, from the
+/// keyboard or sent to the program, waits for the paste to end, also while
+/// the rest of a paste Readline already answered from is being discarded.
+/// Then the caller gets the terminal with none of the paste in it, and
+/// whatever was typed after the paste reaches the next reader.
+#[test]
+fn signals_inside_a_paste_wait_for_its_end() {
+    for prefix in ["", "\x16"] {
+        for delivery in [Delivery::Keyboard, Delivery::Program] {
+            let what = format!("{prefix:?} {delivery:?}");
+            let mut session = spec("grab").var(THEN_READ, "1").start();
+            session.wait_for(SELECT, 1);
+            // With Ctrl-V first, Readline answers from the pasted newline
+            // and the paste's rest is being discarded.
+            session.send(&format!("{prefix}{PASTE_START}opaque-head\r"));
+            pause();
+            match delivery {
+                Delivery::Keyboard => session.send("\x03"),
+                Delivery::Program => session.signal(Signal::INT),
+            }
+            pause();
+            let report = fs::read_to_string(&session.report).unwrap();
+            assert!(report.is_empty(), "{what}: {report:?}");
+            session.send(&format!("opaque-tail\r{PASTE_END}"));
+            session.wait_for_report("an outcome", |report| !report.is_empty());
+            session.send("after\r");
+            let finished = session.finish();
+            assert!(
+                finished.report.starts_with("EXIT Err(") && finished.report.contains("Interrupted"),
+                "{what}: {:?}",
+                finished.report
+            );
+            assert!(
+                finished.report.ends_with("NEXT \"after\\n\"\nDONE\n"),
+                "{what}: {:?}",
+                finished.report
+            );
+            assert!(finished.restored, "{what}");
+        }
+    }
+
+    // An ending signal: the program ends by it, only after the paste.
+    let mut session = spec("grab").start();
+    session.wait_for(SELECT, 1);
+    session.send(&format!("{PASTE_START}opaque-head\r"));
+    pause();
+    session.signal(Signal::TERM);
+    pause();
+    assert!(session.child.try_wait().unwrap().is_none());
+    session.send(&format!("opaque-tail{PASTE_END}"));
+    let finished = session.finish();
+    assert_eq!(finished.status.signal(), Some(Signal::TERM.as_raw()));
+    assert!(finished.restored);
+    assert!(finished.report.is_empty(), "{:?}", finished.report);
+}
+
+/// Ctrl-Z inside a paste stops the job only once the paste has ended, and
+/// what was pasted before a stop never becomes an answer after it: Enter
+/// then ends the prompt without one. A stop with only typing before it
+/// keeps the edit (see `ctrl_z_stops_the_job_with_the_terminal_restored`).
+#[test]
+fn a_stop_inside_a_paste_waits_for_its_end_and_forfeits_the_answer() {
+    for delivery in [Delivery::Keyboard, Delivery::Program] {
+        let mut session = spec("job").start();
+        session.wait_for(SELECT, 1);
+        session.send(&format!("{PASTE_START}opaque\r"));
+        pause();
+        match delivery {
+            Delivery::Keyboard => session.send("\x1a"),
+            Delivery::Program => {
+                let report = fs::read_to_string(&session.report).unwrap();
+                let pid = report.lines().find_map(|l| l.strip_prefix("PID ")).unwrap();
+                kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::TSTP).unwrap();
+            }
+        }
+        pause();
+        let report = fs::read_to_string(&session.report).unwrap();
+        assert!(!report.contains("STOPPED"), "{delivery:?}: {report:?}");
+        session.send(PASTE_END);
+        session.wait_for_report("a stop", |report| report.contains("STOPPED"));
+        session.wait_for("opaque", 2);
+        session.send("\r");
+        let finished = session.finish();
+        let stopped = format!("STOPPED {} cooked", Signal::TSTP.as_raw());
+        finished.expect(&stopped);
+        finished.expect("ANSWER 0 None cooked");
+        finished.expect("JOB Some(0)");
+    }
+}
+
+/// Time for the processes to act on what was just sent, so that a prompt
+/// that would act too early is seen doing so. What the tests then expect
+/// does not depend on it.
+fn pause() {
+    std::thread::sleep(Duration::from_millis(300));
 }
 
 /// When the program dies without a chance to clean up, its prompt notices,
@@ -1253,6 +1370,37 @@ fn signals_act_on_the_prompt_through_the_program_alone() {
     }
     session.send("\r");
     session.finish().expect(r#"ANSWER 0 Some("12") cooked"#);
+}
+
+/// Paste marking is the terminal emulator's setting, not the terminal
+/// driver's: when the prompt's process dies while the driver's modes are
+/// as the program found them (a terminal already in Readline's modes),
+/// the program still turns paste marking off.
+#[test]
+fn paste_marking_is_turned_off_whatever_the_modes() {
+    let mut session = spec("session").start();
+    reach(&mut session, Moment::Typing);
+    let readline = tcgetattr(&session.slave).unwrap();
+    session.send("\r");
+    session.finish().expect(r#"ANSWER 0 Some("12") cooked"#);
+
+    // Readline's modes turn echo off, so with them in place it echoes
+    // nothing typed; the prompt is all there is to see.
+    let mut session = spec("session").modes(readline).start();
+    reach(&mut session, Moment::Idle);
+    assert!(session.restored(), "the prompt changed the modes");
+    let prompts = children(Pid::from_child(&session.child));
+    assert_eq!(prompts.len(), 1);
+    kill_process(prompts[0], Signal::KILL).unwrap();
+    let finished = session.finish();
+    assert!(finished.restored);
+    assert!(
+        finished.report.starts_with("ANSWER 0 Err(Other) raw\n"),
+        "{:?}",
+        finished.report
+    );
+    let (_, after) = finished.output.rsplit_once("\x1b[?2004h").unwrap();
+    assert!(after.contains("\x1b[?2004l"), "{after:?}");
 }
 
 /// The processes whose parent is `parent`.

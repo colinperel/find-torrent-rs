@@ -35,10 +35,13 @@
 //!   ends with no answer, and only once the rest of the paste is read
 //!   through its literal end delimiter, with the terminal still in
 //!   Readline's modes, so none of it reaches the next reader of the
-//!   terminal. Lost input, the program's exit, or an ending signal can cut
-//!   that short; a prompt ended inside a paste leaves the next one inside it.
-//!   Readline never sees end of input or a read error: the child restores
-//!   the terminal and reports end of input itself.
+//!   terminal. A signal the program relays meanwhile (an interrupt, an
+//!   ending signal, Ctrl-Z) waits until the paste's end delimiter is read,
+//!   however long that takes, so a paste without one holds the prompt.
+//!   A Ctrl-Z after a paste forfeits the answer. Only lost input or the
+//!   program's death cuts a paste short; a prompt so ended leaves the next
+//!   one inside it. Readline never sees end of input or a read error: the
+//!   child restores the terminal and reports end of input itself.
 //! * **Signals.** The program alone decides what a signal does to its
 //!   prompt. In the program, [`Editor::read_line`] borrows the signal
 //!   dispositions for the length of the prompt, relays ending signals and

@@ -41,9 +41,21 @@ child; the program's state is untouched.
   the terminal still raw, so no pasted line is left for whatever reads the
   terminal next; input typed after the paste stays queued. A paste end is
   recognized only as the literal `ESC [ 2 0 1 ~`; until it arrives, typing
-  is read as part of the paste (Ctrl-C still ends the prompt). Losing the
-  terminal, the program's exit, or an ending signal cuts the paste short;
-  a prompt so ended inside a paste leaves the next prompt inside it until
+  is read as part of the paste. Ctrl-C, Ctrl-Z, or an ending signal sent
+  to the program meanwhile, or during the discarding above, takes effect
+  only once that delimiter is read, so the caller, a stopped job's shell,
+  or the next reader never gets the terminal with part of a paste unread
+  and input after the paste stays queued. A paste whose end never arrives
+  therefore holds the prompt, with everything typed read as pasted text,
+  until a later paste's end delimiter arrives (pasting anything again
+  ends it), the terminal closes, or the program is killed. The end can go
+  missing when Ctrl-C, Ctrl-\, or Ctrl-Z is pressed while part of a paste
+  is still unread: the terminal driver discards unread input for those
+  keys (Readline does not set `NOFLSH`). A Ctrl-Z after a paste was read
+  forfeits the prompt's answer: what was pasted before the stop never
+  becomes one, and Enter after resuming ends the prompt without an
+  answer; a stop with only typing before it keeps the edit as usual. Losing the terminal or the program cuts a paste short; a
+  prompt so ended inside a paste leaves the next prompt inside it until
   that delimiter arrives. Readline never sees end of input or a read
   error, which some 8.2 releases mishandle inside a paste: the child
   restores the terminal and reports end of input. Pasted text that itself
@@ -69,10 +81,14 @@ child; the program's state is untouched.
   the signals it sets blocked and unblocks every signal once they are
   set. The program waits for the child only after its socket closes. If
   the program dies, the child notices, restores the terminal, and exits;
-  if the child dies, the program restores the terminal's modes and turns
-  paste marking off, unless another job is in the foreground.
+  if the child ends without an answer, the program turns paste marking off
+  (whatever the terminal's modes, which do not record it) and restores
+  the modes if they changed, unless another job is in the foreground.
 - **Geometry.** The line is laid out for standard output's window, where
-  Readline draws, even when standard input is another terminal.
+  Readline draws, even when standard input is another terminal. Known
+  limitation: in tmux, narrowing the window under a line that wraps can
+  leave rows of the old layout above the redrawn line; the line itself,
+  the cursor, and the answer are right.
 
 ## Versions
 

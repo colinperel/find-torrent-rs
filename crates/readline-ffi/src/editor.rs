@@ -80,7 +80,9 @@ impl Editor {
     /// a dumb terminal); `paste` asks the terminal to mark pastes.
     ///
     /// SIGINT, from the keyboard or sent to this process, ends the prompt
-    /// with `io::ErrorKind::Interrupted`. What this process ignores, or
+    /// with `io::ErrorKind::Interrupted`. Inside a bracketed paste, this
+    /// and every signal below wait until the paste's end delimiter is read,
+    /// so this returns with none of the paste left unread. What this process ignores, or
     /// blocks on every thread, does not end the prompt: only signals it
     /// receives are relayed to the prompt's process, which ignores all
     /// others. SIGTERM, SIGHUP, SIGQUIT, or
@@ -506,19 +508,18 @@ fn terminal_modes() -> Option<libc::termios> {
     Some(unsafe { modes.assume_init() })
 }
 
-/// After a child died without restoring the terminal (its modes differ
-/// from those saved before the prompt), turn paste marking off if the
-/// prompt asked for it and put the saved modes back, as Readline would
-/// have. Not when the terminal is this process's controlling terminal and
-/// another process group is in the foreground: the terminal is that job's
-/// then.
+/// After a child ended without an answer, possibly without restoring the
+/// terminal, do what Readline would have: turn paste marking off if the
+/// prompt asked for it, whatever the modes (the terminal emulator keeps
+/// that setting, not the terminal driver), and put the saved modes back if
+/// they differ. Turning paste marking off again is harmless when Readline
+/// already did. Neither when the terminal is this process's controlling
+/// terminal and another process group is in the foreground: the terminal
+/// is that job's then.
 fn restore_terminal(saved: &libc::termios, paste: bool) {
     let Some(now) = terminal_modes() else {
         return;
     };
-    if same_modes(&now, saved) {
-        return;
-    }
     // SAFETY: no memory is passed.
     let foreground = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
     // SAFETY: as above.
@@ -531,8 +532,10 @@ fn restore_terminal(saved: &libc::termios, paste: bool) {
         // nothing.
         unsafe { libc::write(libc::STDOUT_FILENO, off.as_ptr().cast(), off.len()) };
     }
-    // SAFETY: `saved` is a termios tcgetattr filled in.
-    unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, saved) };
+    if !same_modes(&now, saved) {
+        // SAFETY: `saved` is a termios tcgetattr filled in.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSADRAIN, saved) };
+    }
 }
 
 /// The modes a program sets are the same. PENDIN is the kernel's own note

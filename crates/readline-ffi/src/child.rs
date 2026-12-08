@@ -87,6 +87,8 @@ struct State {
     /// Readline is editing the line, rather than finishing a paste after
     /// it accepted one.
     editing: bool,
+    /// Signals the program relayed that wait for an open paste to end.
+    deferred: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -168,6 +170,7 @@ fn serve() -> io::Result<()> {
         version,
         prompt: prompt.clone(),
         editing: true,
+        deferred: 0,
     };
     // Readline sized itself from standard input; use standard output's
     // window, where it draws. Nothing is drawn yet.
@@ -296,14 +299,37 @@ impl State {
         unsafe { libc::_exit(1) }
     }
 
-    /// Act on the program's next byte: end for an ending signal, stop for
-    /// Ctrl-Z. Anything else, or the socket's end, means the program is
-    /// gone or broke the protocol, so no answer can be delivered.
+    /// Take the program's next byte: an ending signal or Ctrl-Z it
+    /// relayed. Anything else, or the socket's end, means the program is
+    /// gone or broke the protocol, so no answer can be delivered: that ends
+    /// at once, even inside a paste.
     fn heed_program(&mut self) {
         match self.next_relay() {
-            Some(Relay::Signal(signal)) if ENDING.contains(&signal) => self.end(Some(signal)),
-            Some(Relay::Signal(libc::SIGTSTP)) => self.stop(),
+            Some(Relay::Signal(signal)) if ENDING.contains(&signal) || signal == libc::SIGTSTP => {
+                self.deferred |= os::mask(&[signal]);
+                self.act_when_no_paste();
+            }
             _ => self.end(None),
+        }
+    }
+
+    /// Act on the relayed signals, unless a paste is open or being read to
+    /// its end after Readline accepted a line: the terminal then stays this
+    /// prompt's until the paste's end delimiter is read (or input is lost),
+    /// so none of the paste is left for whoever reads the terminal next,
+    /// however long that takes. An ending signal ends the prompt; Ctrl-Z
+    /// stops the job. Signals still waiting when Readline returns are the
+    /// program's: it has them too.
+    fn act_when_no_paste(&mut self) {
+        if !self.editing || self.frames.open() || self.deferred == 0 {
+            return;
+        }
+        let deferred = std::mem::take(&mut self.deferred);
+        if let Some(signal) = ENDING.into_iter().find(|&s| os::is_set(deferred, s)) {
+            self.end(Some(signal));
+        }
+        if os::is_set(deferred, libc::SIGTSTP) {
+            self.stop();
         }
     }
 
@@ -330,10 +356,12 @@ impl State {
         unsafe { libc::_exit(0) }
     }
 
-    /// Ctrl-Z: restore the terminal as Readline does for a signal, have the
-    /// program stop the job, and take the terminal back once it says the
-    /// job continued.
+    /// Ctrl-Z, outside any paste: restore the terminal as Readline does
+    /// for a signal, have the program stop the job, and take the terminal
+    /// back once it says the job continued. After a paste, the line is no
+    /// longer answered ([`Frames::stopped`]).
     fn stop(&mut self) {
+        self.frames.stopped();
         clean_up(Some(libc::SIGTSTP));
         self.tell(&Message::Stopping);
         self.await_continue();
@@ -343,7 +371,7 @@ impl State {
         unsafe { sys::rl_reset_after_signal() };
         // Draw the line again below whatever the shell printed meanwhile
         // (a resize redraws it already).
-        if self.editing && !self.sync_screen() {
+        if !self.sync_screen() {
             // SAFETY: as above.
             unsafe { sys::rl_forced_update_display() };
         }
@@ -430,6 +458,7 @@ impl State {
     /// waiting for it.
     fn next_byte(&mut self) -> u8 {
         loop {
+            self.act_when_no_paste();
             if self.editing {
                 self.sync_screen();
             }

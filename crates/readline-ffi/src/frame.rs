@@ -6,7 +6,8 @@
 //! literal end delimiter. Readline may hand back an answer only when the
 //! last byte it read was Enter (CR or LF) typed outside any frame, so an
 //! answer is always submitted by a key after the whole paste, never by a
-//! pasted byte.
+//! pasted byte. A job stopped after a paste was read forfeits the answer:
+//! what was pasted before the stop never becomes one after it.
 
 use vte::{Params, Parser, Perform};
 
@@ -21,6 +22,10 @@ pub(crate) struct Frames {
     open: bool,
     /// The last byte was Enter, read while no frame was open.
     submit: bool,
+    /// A frame was open at some point of this prompt.
+    pasted: bool,
+    /// The job stopped after a paste: no line may be answered.
+    forfeited: bool,
 }
 
 impl Frames {
@@ -31,6 +36,8 @@ impl Frames {
             recent: [0; 6],
             open,
             submit: false,
+            pasted: open,
+            forfeited: false,
         }
     }
 
@@ -54,7 +61,15 @@ impl Frames {
             self.open = false;
         }
         self.submit = matches!(byte, b'\r' | b'\n') && !was_open && !self.open;
+        self.pasted |= self.open;
         was_open != self.open
+    }
+
+    /// The job stopped. If a paste was read before, the line now holds
+    /// pasted text the user cannot see being kept across the stop, so no
+    /// line this prompt accepts is answered.
+    pub(crate) fn stopped(&mut self) {
+        self.forfeited |= self.pasted;
     }
 
     pub(crate) fn open(&self) -> bool {
@@ -64,7 +79,7 @@ impl Frames {
     /// Readline may return the line it accepted: the last byte it read was
     /// Enter, typed after every paste had ended.
     pub(crate) fn permits_line(&self) -> bool {
-        !self.open && self.submit
+        !self.open && self.submit && !self.forfeited
     }
 }
 
@@ -207,6 +222,26 @@ mod tests {
             bytes.extend_from_slice(b"\x1b[201~\r");
             assert!(fed(false, &bytes).permits_line(), "{prefix:?}");
         }
+    }
+
+    #[test]
+    fn a_stop_after_a_paste_forfeits_the_answer() {
+        let mut frames = fed(false, b"12");
+        frames.stopped();
+        frames.feed(b'\r');
+        assert!(frames.permits_line(), "typed only");
+        for before in [&b"\x1b[200~1\x1b[201~"[..], b"\x1b[200~1\x1b[201~\x15"] {
+            let mut frames = fed(false, before);
+            frames.stopped();
+            for &byte in b"3\r" {
+                frames.feed(byte);
+            }
+            assert!(!frames.permits_line(), "{before:?}");
+        }
+        let mut frames = fed(true, b"1\x1b[201~");
+        frames.stopped();
+        frames.feed(b'\r');
+        assert!(!frames.permits_line(), "begun inside a paste");
     }
 
     #[test]
