@@ -4,7 +4,7 @@
 //! `include/readline/readline.h` and `lib/`), then `pkg-config readline`,
 //! then the Homebrew keg on macOS or `/usr` elsewhere. The chosen header
 //! must be GNU Readline's (it declares `rl_gnu_readline_p`) with
-//! `RL_READLINE_VERSION` at least 8.0. macOS's `/usr` readline is libedit
+//! `RL_READLINE_VERSION` from 8.1 to 8.x. macOS's `/usr` readline is libedit
 //! and is never searched; linking also references symbols libedit lacks.
 
 use std::env;
@@ -12,7 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MINIMUM_VERSION: u32 = 0x0800;
+/// GNU Readline 8.1 up to, not including, 9.0.
+const VERSIONS: std::ops::Range<u32> = 0x0801..0x0900;
 const PREFIX_VAR: &str = "FIND_TORRENT_READLINE_PREFIX";
 
 struct Install {
@@ -28,7 +29,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     let install = locate().unwrap_or_else(|| {
         panic!(
-            "GNU Readline 8 was not found. Install it (Debian/Ubuntu: \
+            "GNU Readline 8.1 or later 8.x was not found. Install it (Debian/Ubuntu: \
              libreadline-dev; macOS: brew install readline) or set {PREFIX_VAR} \
              to its prefix."
         )
@@ -47,9 +48,9 @@ fn main() {
             install.source
         );
     }
-    if version < MINIMUM_VERSION {
+    if !VERSIONS.contains(&version) {
         panic!(
-            "{} is GNU Readline {}.{}; 8.0 or later is required",
+            "{} is GNU Readline {}.{}; 8.1 or a later 8.x is required",
             header.display(),
             version >> 8,
             version & 0xff

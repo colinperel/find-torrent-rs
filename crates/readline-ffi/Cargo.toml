@@ -3,12 +3,13 @@ name = "readline-ffi"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Private safe wrapper around the installed GNU Readline 8 for find-torrent's prompts"
+description = "Private GNU Readline 8 line editing for find-torrent's prompts, one child process per prompt"
 links = "readline"
 build = "build.rs"
 
 [dependencies]
 libc = "0.2"
+vte = { version = "0.15", default-features = false }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

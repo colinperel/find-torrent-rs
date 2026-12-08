@@ -33,14 +33,32 @@ url = "2"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["term", "user"] }
-readline-ffi = { path = "crates/readline-ffi" }
+readline-ffi = { path = "crates/readline-ffi", optional = true }
 rustix = { version = "1", default-features = false, features = ["std", "termios"] }
+
+[features]
+default = ["readline"]
+# Line editing in the find-torrent program with the system's GNU Readline
+# (GPL-3.0-or-later; private use, see crates/readline-ffi/README.md). The
+# library never uses it, so a program depending on the library alone can
+# turn default features off and neither build nor link Readline.
+readline = ["dep:readline-ffi"]
+
+[[bin]]
+name = "find-torrent"
+path = "src/main.rs"
+required-features = ["readline"]
+
+[[test]]
+name = "terminal_prompt_test"
+required-features = ["readline"]
 
 [dev-dependencies]
 axum = "0.8"
 tempfile = "3"
 
 [target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 rustix = { version = "1", default-features = false, features = ["std", "termios", "process", "pty", "event"] }
 vt100 = "0.18"
 

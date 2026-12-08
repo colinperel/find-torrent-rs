@@ -1,9 +1,11 @@
 //! Prompts on a real pseudo-terminal. Each test re-runs this binary as a
 //! child that owns the terminal in a new session and answers prompts inside
 //! a multithreaded Tokio runtime, as the CLI does, so signals can land on
-//! any thread. The child records answers in a report file, which survives
-//! the terminal closing. Readiness is the prompt appearing: Readline draws
-//! it only after taking the terminal, so keys are sent without delays.
+//! any thread. Like the program, the child edits with GNU Readline in
+//! prompt children of the `find-torrent` binary. It records answers in a
+//! report file, which survives the terminal closing. Readiness is the
+//! prompt appearing: Readline draws it only after taking the terminal, so
+//! keys are sent without delays.
 #![cfg(unix)]
 
 use std::fs::{self, File};
@@ -17,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use find_torrent::cli::args::parse_selection;
-use find_torrent::terminal::{ConfirmationAction, TerminalUi};
+use find_torrent::terminal::{ConfirmationAction, Terminal, TerminalUi, install_line_editor};
 use nix::pty::{Winsize, openpty};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{FdFlags, fcntl_setfd};
@@ -46,19 +48,29 @@ const PASTE_END: &str = "\x1b[201~";
 /// `width`: the listing width before and after one selection. `session`:
 /// `ASKS` selections, each with the terminal mode it left behind. `grab`:
 /// the CLI's selection and confirmation loop, reporting `POST` where the
-/// CLI would grab. `NO_COLOR_FLAG` set is `--no-color`.
+/// CLI would grab. `job`: a job-control shell running `session` as its
+/// foreground job. `NO_COLOR_FLAG` set is `--no-color`.
 #[test]
 fn prompt_child() {
     let Ok(mode) = std::env::var(CHILD) else {
         return;
     };
     take_controlling_terminal();
-    let mut report = File::create(std::env::var(REPORT).unwrap()).unwrap();
+    if mode == "job" {
+        run_job();
+        std::process::exit(0);
+    }
+    let mut report = File::options()
+        .create(true)
+        .append(true)
+        .open(std::env::var(REPORT).unwrap())
+        .unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
+    install_readline();
     runtime.block_on(async move {
         let ui = TerminalUi::new(std::env::var_os(NO_COLOR_FLAG).is_some(), false);
         assert!(ui.can_prompt());
@@ -123,9 +135,69 @@ fn prompt_child() {
     std::process::exit(0);
 }
 
+/// Edit with GNU Readline as the program does; this process plays the
+/// program, which owns its signal handling.
+fn install_readline() {
+    let editor = readline_ffi::Editor::standalone(env!("CARGO_BIN_EXE_find-torrent"));
+    install_line_editor(move |prompt: &str, terminal: &Terminal| {
+        let name = terminal.name.as_deref().filter(|_| terminal.escapes);
+        editor.read_line(prompt, name, terminal.escapes)
+    });
+}
+
+/// Like a job-control shell: run `session` in its own process group as the
+/// terminal's foreground job, record the terminal's mode when the job
+/// stops, and continue it in the foreground.
+fn run_job() {
+    use rustix::process::{WaitOptions, getpgrp, kill_process_group, waitpid};
+    use rustix::termios::tcsetpgrp;
+    use std::os::unix::process::CommandExt;
+
+    // Taking the terminal back from the background would stop a shell
+    // that did not block SIGTTOU.
+    let ttou = nix::sys::signal::SigSet::from(nix::sys::signal::Signal::SIGTTOU);
+    nix::sys::signal::pthread_sigmask(nix::sys::signal::SigmaskHow::SIG_BLOCK, Some(&ttou), None)
+        .unwrap();
+    let mut report = File::options()
+        .create(true)
+        .append(true)
+        .open(std::env::var(REPORT).unwrap())
+        .unwrap();
+    #[expect(
+        clippy::zombie_processes,
+        reason = "reaped below with waitpid, which also reports stops"
+    )]
+    let job = Command::new(std::env::current_exe().unwrap())
+        .args(["prompt_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "session")
+        .env(CTTY, "inherit")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let job = Pid::from_child(&job);
+    let stdin = std::io::stdin();
+    tcsetpgrp(&stdin, job).unwrap();
+    loop {
+        let (_, status) = waitpid(Some(job), WaitOptions::UNTRACED).unwrap().unwrap();
+        tcsetpgrp(&stdin, getpgrp()).unwrap();
+        if let Some(signal) = status.stopping_signal() {
+            writeln!(report, "STOPPED {signal} {}", terminal_mode()).unwrap();
+            tcsetpgrp(&stdin, job).unwrap();
+            kill_process_group(job, Signal::CONT).unwrap();
+            continue;
+        }
+        writeln!(report, "JOB {:?}", status.exit_status()).unwrap();
+        return;
+    }
+}
+
 /// A new session whose controlling terminal is the prompt's own (`slave`),
-/// another terminal (a path), or none.
+/// another terminal (a path), or none; or the session of a job-control
+/// shell (`inherit`).
 fn take_controlling_terminal() {
+    if std::env::var(CTTY).unwrap() == "inherit" {
+        return;
+    }
     rustix::process::setsid().unwrap();
     match std::env::var(CTTY).unwrap().as_str() {
         "none" => {}
@@ -169,6 +241,8 @@ struct Spec {
     ctty: Ctty,
     asks: usize,
     inputrc: String,
+    /// Standard output on a terminal of its own, this many columns wide.
+    output_columns: Option<u16>,
 }
 
 fn spec(mode: &'static str) -> Spec {
@@ -179,6 +253,7 @@ fn spec(mode: &'static str) -> Spec {
         ctty: Ctty::Slave,
         asks: 1,
         inputrc: String::new(),
+        output_columns: None,
     }
 }
 
@@ -218,6 +293,11 @@ impl Spec {
         self
     }
 
+    fn output_columns(mut self, columns: u16) -> Self {
+        self.output_columns = Some(columns);
+        self
+    }
+
     /// The child sees only these variables, a synthetic inputrc, and no
     /// home directory, never the developer's own settings.
     fn start(self) -> Session {
@@ -236,9 +316,14 @@ impl Spec {
             (None, Ctty::None) => "none".to_owned(),
             (None, _) => "slave".to_owned(),
         };
+        let output = self.output_columns.map(terminal);
         let initial = tcgetattr(&slave).unwrap();
         let mut writer = master;
         writer.write_all(self.prequeued.as_bytes()).unwrap();
+        let stdout = match &output {
+            Some((_, tty)) => tty.try_clone().unwrap(),
+            None => slave.try_clone().unwrap(),
+        };
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["prompt_child", "--exact", "--nocapture", "--test-threads=1"])
             .env_clear()
@@ -249,27 +334,42 @@ impl Spec {
             .env("INPUTRC", &inputrc)
             .envs(self.vars)
             .stdin(Stdio::from(slave.try_clone().unwrap()))
-            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(slave.try_clone().unwrap()))
             .spawn()
             .unwrap();
         drop(guard);
-        let output = Arc::new(Mutex::new(Vec::new()));
+        let output_master = output.map(|(master, _)| master);
+        let shown = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
-        let reader = writer.try_clone().unwrap();
-        let (sink, stopped) = (output.clone(), stop.clone());
+        let reader = output_master
+            .as_ref()
+            .unwrap_or(&writer)
+            .try_clone()
+            .unwrap();
+        let (sink, stopped) = (shown.clone(), stop.clone());
         std::thread::spawn(move || drain(reader, &sink, &stopped));
         Session {
             writer: Some(writer),
+            output_master,
             slave,
             initial,
-            output,
+            output: shown,
             stop,
             child,
             report,
             other,
             _dir: dir,
         }
+    }
+}
+
+fn window(columns: u16) -> rustix::termios::Winsize {
+    rustix::termios::Winsize {
+        ws_row: 24,
+        ws_col: columns,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
     }
 }
 
@@ -309,6 +409,8 @@ fn drain(mut reader: File, sink: &Mutex<Vec<u8>>, stop: &AtomicBool) {
 
 struct Session {
     writer: Option<File>,
+    /// Standard output's own terminal, when it has one.
+    output_master: Option<File>,
     slave: File,
     initial: Termios,
     output: Arc<Mutex<Vec<u8>>>,
@@ -373,20 +475,60 @@ impl Session {
         kill_process(Pid::from_child(&self.child), signal).unwrap();
     }
 
+    /// Resize standard output's terminal.
     fn resize(&self, columns: u16) {
-        let size = rustix::termios::Winsize {
-            ws_row: 24,
-            ws_col: columns,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        tcsetwinsize(self.writer.as_ref().unwrap(), size).unwrap();
+        let master = self.output_master.as_ref().or(self.writer.as_ref());
+        tcsetwinsize(master.unwrap(), window(columns)).unwrap();
+    }
+
+    /// Resize standard input's terminal alone.
+    fn resize_input(&self, columns: u16) {
+        tcsetwinsize(self.writer.as_ref().unwrap(), window(columns)).unwrap();
     }
 
     /// Close the terminal's master side, as when a terminal window closes.
     fn hang_up(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.writer = None;
+    }
+
+    /// Close standard output's own terminal; writing to it then fails.
+    fn hang_up_output(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.output_master = None;
+        // The output reader lets go of its copy within one poll tick.
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// The prompt's terminal is back in the modes it started with.
+    fn restored(&self) -> bool {
+        // macOS revokes the terminal's slave side once the session leader
+        // exits; its master side reports the same, shared modes.
+        let now = tcgetattr(&self.slave).or_else(|error| match &self.writer {
+            Some(master) if cfg!(target_os = "macos") => tcgetattr(master),
+            _ => Err(error),
+        });
+        // PENDIN is the kernel's own note to reprint queued input, not a
+        // mode a program sets.
+        let local = |termios: &Termios| termios.local_modes - LocalModes::PENDIN;
+        now.is_ok_and(|now| {
+            local(&now) == local(&self.initial)
+                && now.input_modes == self.initial.input_modes
+                && now.output_modes == self.initial.output_modes
+        })
+    }
+
+    /// Wait until the report satisfies `done`.
+    fn wait_for_report(&self, what: &str, done: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let report = fs::read_to_string(&self.report).unwrap_or_default();
+            if done(&report) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "no {what} in {report:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn finish(mut self) -> Finished {
@@ -401,20 +543,7 @@ impl Session {
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        // macOS revokes the terminal's slave side once the session leader
-        // exits; its master side reports the same, shared modes.
-        let now = tcgetattr(&self.slave).or_else(|error| match &self.writer {
-            Some(master) if cfg!(target_os = "macos") => tcgetattr(master),
-            _ => Err(error),
-        });
-        // PENDIN is the kernel's own note to reprint queued input, not a
-        // mode a program sets.
-        let local = |termios: &Termios| termios.local_modes - LocalModes::PENDIN;
-        let restored = now.is_ok_and(|now| {
-            local(&now) == local(&self.initial)
-                && now.input_modes == self.initial.input_modes
-                && now.output_modes == self.initial.output_modes
-        });
+        let restored = self.restored();
         // Let the reader collect the last output.
         std::thread::sleep(Duration::from_millis(50));
         Finished {
@@ -648,16 +777,15 @@ fn typed_ahead_answers_carry_across_prompts() {
 }
 
 /// A paste of a selection and a `y` on separate lines stays one edit until
-/// a real Enter, even when the user's inputrc turns paste protection off and
-/// when the terminal's paste markers arrive in pieces.
+/// a real Enter, even when the terminal's paste markers arrive in pieces.
 #[test]
 fn bracketed_paste_never_submits_before_enter() {
-    for inputrc in ["", "set enable-bracketed-paste off\n"] {
+    {
         for split in [false, true] {
-            let mut session = spec("prompts").inputrc(inputrc).start();
+            let mut session = spec("prompts").start();
             session.wait_for(SELECT, 1);
             // The terminal was asked to mark pastes.
-            assert!(session.text().contains("\x1b[?2004h"), "{inputrc:?}");
+            assert!(session.text().contains("\x1b[?2004h"));
             if split {
                 for piece in ["\x1b[20", "0~1\ry", "\r\x1b[2", "01~"] {
                     session.send(piece);
@@ -736,18 +864,66 @@ fn color_settings_keep_paste_protection() {
     }
 }
 
-/// An inputrc that binds the paste-start marker, or a prefix of it, to
-/// Enter or to a macro typing an answer still cannot make a paste submit.
+/// The user's inputrc is never read: its bindings, here a macro typing an
+/// answer and paste protection turned off, change nothing.
 #[test]
-fn inputrc_bindings_cannot_make_a_paste_submit() {
-    for inputrc in [
-        "\"\\e[200~\": accept-line\n",
-        "\"\\e[200~\": \"1\\ry\\r\"\n",
-        "\"\\e[2\": accept-line\n",
-        "\"\\e[\": \"1\\ry\\r\"\n",
-        "set enable-bracketed-paste off\n\"\\e[200~\": accept-line\n",
+fn the_users_inputrc_is_not_read() {
+    let inputrc = "set enable-bracketed-paste off\n\"z\": \"1\\ry\\r\"\n";
+    let mut session = spec("session").inputrc(inputrc).start();
+    session.answer(SELECT, 1, "z\r");
+    session.finish().expect(r#"ANSWER 0 Some("z") cooked"#);
+    paste_selection_and_yes(spec("grab").inputrc(inputrc), "inputrc");
+}
+
+/// Enter typed after a whole paste submits it, as typing would.
+#[test]
+fn enter_after_a_whole_paste_submits() {
+    let mut session = spec("grab").start();
+    session.answer(SELECT, 1, &format!("{PASTE_START}1{PASTE_END}\r"));
+    session.answer(PROCEED, 1, &format!("{PASTE_START}y{PASTE_END}"));
+    session.wait_until("the pasted y", |text| {
+        text.rsplit_once("[n]o: ")
+            .is_some_and(|(_, typed)| typed.contains('y'))
+    });
+    session.send("\r");
+    session.finish().expect("POST [0]");
+}
+
+/// Readline treats a paste as typed keys when it arrives after Ctrl-V
+/// (quoted insert), in vi command mode (Meta-Ctrl-J, then Escape), or after
+/// a Ctrl-X or Escape prefix. A pasted newline then reaches Readline as
+/// Enter, and in vi command mode would submit the `1` typed before it. The
+/// prompt ends without an answer instead, and the rest of the paste cannot
+/// answer the next one. In an incremental search (Ctrl-R) the paste becomes
+/// search text, and only the Enter typed after it answers.
+#[test]
+fn a_paste_read_as_keys_never_answers() {
+    for (prefix, outcome) in [
+        ("\x16", "EXIT Ok(None)"),
+        ("\x1b\n\x1b", "EXIT Ok(None)"),
+        ("\x18", "EXIT Ok(None)"),
+        ("\x1b", "EXIT Ok(None)"),
+        ("\x12", "CANCELLED Ok(Cancel)"),
     ] {
-        paste_selection_and_yes(spec("grab").inputrc(inputrc), inputrc);
+        let mut session = spec("grab").start();
+        session.answer(SELECT, 1, &format!("1{prefix}"));
+        // Let Readline act on the prefix first.
+        std::thread::sleep(Duration::from_millis(100));
+        session.send(&format!("{PASTE_START}\ry\r{PASTE_END}"));
+        std::thread::sleep(Duration::from_millis(200));
+        // If the prompt is still open, Enter answers it, and `q` leaves or
+        // cancels.
+        session.send("\r");
+        std::thread::sleep(Duration::from_millis(200));
+        session.send("q\r");
+        let finished = session.finish();
+        assert!(
+            finished.report.starts_with(&format!("{outcome}\n")),
+            "{prefix:?}: {:?}\n{:?}",
+            finished.report,
+            finished.output
+        );
+        assert!(finished.restored, "{prefix:?}");
     }
 }
 
@@ -862,9 +1038,10 @@ fn reach(session: &mut Session, moment: Moment) {
     }
 }
 
-/// SIGINT from the keyboard or another process interrupts the prompt, which
-/// the caller sees as `Interrupted`; the terminal is restored and the next
-/// prompt works.
+/// SIGINT from the keyboard or sent to the program interrupts the prompt,
+/// which the caller sees as `Interrupted`; the terminal is restored and the
+/// next prompt works. A prompt interrupted inside a paste leaves the next
+/// one inside it, where Enter cannot answer until the paste's end arrives.
 #[test]
 fn interrupts_end_the_prompt_and_restore_the_terminal() {
     for moment in MOMENTS {
@@ -879,16 +1056,20 @@ fn interrupts_end_the_prompt_and_restore_the_terminal() {
             session.answer(SELECT, 2, "5\r");
             let finished = session.finish();
             finished.expect("ANSWER 0 Err(Interrupted) cooked");
-            finished.expect(r#"ANSWER 1 Some("5") cooked"#);
+            if matches!(moment, Moment::Pasting) {
+                finished.expect("ANSWER 1 None cooked");
+            } else {
+                finished.expect(r#"ANSWER 1 Some("5") cooked"#);
+            }
         }
     }
 }
 
-/// SIGTERM, SIGHUP, and SIGQUIT at any point restore the terminal and then
-/// end the process by the same signal.
+/// SIGTERM, SIGHUP, SIGQUIT, and SIGALRM sent to the program at any point
+/// restore the terminal and then end the program by the same signal.
 #[test]
 fn termination_signals_restore_the_terminal_and_end_the_process() {
-    for signal in [Signal::TERM, Signal::HUP, Signal::QUIT] {
+    for signal in [Signal::TERM, Signal::HUP, Signal::QUIT, Signal::ALARM] {
         for moment in MOMENTS {
             let mut session = spec("session").start();
             reach(&mut session, moment);
@@ -904,6 +1085,68 @@ fn termination_signals_restore_the_terminal_and_end_the_process() {
             assert!(finished.report.is_empty(), "{:?}", finished.report);
         }
     }
+}
+
+/// Ctrl-Z restores the terminal before the job stops; continued, the prompt
+/// takes the terminal back, redraws, and keeps the edit, every time.
+#[test]
+fn ctrl_z_stops_the_job_with_the_terminal_restored() {
+    let mut session = spec("job").start();
+    reach(&mut session, Moment::Typing);
+    for stops in 1..=2 {
+        session.send("\x1a");
+        session.wait_for_report("a stop", |report| {
+            report.matches("STOPPED").count() == stops
+        });
+        // Drawn again, with the edit, once continued.
+        session.wait_for("12", stops + 1);
+    }
+    session.send("3\r");
+    let finished = session.finish();
+    let stopped = format!("STOPPED {} cooked", Signal::TSTP.as_raw());
+    assert_eq!(
+        finished.report.matches(&stopped).count(),
+        2,
+        "{:?}",
+        finished.report
+    );
+    finished.expect(r#"ANSWER 0 Some("123") cooked"#);
+    finished.expect("JOB Some(0)");
+}
+
+/// When the program dies without a chance to clean up, its prompt notices,
+/// restores the terminal, and exits without answering.
+#[test]
+fn the_prompt_ends_with_the_program() {
+    for moment in MOMENTS {
+        let mut session = spec("session").ctty(Ctty::None).start();
+        reach(&mut session, moment);
+        session.signal(Signal::KILL);
+        let deadline = Instant::now() + DEADLINE;
+        while !session.restored() {
+            assert!(
+                Instant::now() < deadline,
+                "{moment:?}: {:?}",
+                session.text()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let finished = session.finish();
+        assert_eq!(finished.status.signal(), Some(Signal::KILL.as_raw()));
+        assert!(finished.report.is_empty(), "{:?}", finished.report);
+    }
+}
+
+/// An answer is withheld when its echo could not be written.
+#[test]
+fn an_answer_whose_output_failed_is_withheld() {
+    let mut session = spec("session").output_columns(100).start();
+    session.answer(SELECT, 1, "4");
+    session.wait_until("the typed 4", |text| text.ends_with('4'));
+    session.hang_up_output();
+    session.send("\r");
+    let finished = session.finish();
+    finished.expect("ANSWER 0 Err(Other) cooked");
 }
 
 // ── Session state ─────────────────────────────────────────────────────────
@@ -950,14 +1193,18 @@ fn listing_width_follows_the_standard_streams() {
     }
 }
 
-/// The screen a terminal without reflow (like xterm) shows for `output`,
-/// when it narrows to `columns` after the first `before` bytes.
-fn screen(output: &[u8], before: usize, columns: u16) -> vt100::Screen {
+/// The screen for `output` on a terminal `columns` wide that changes width
+/// at each `(offset, columns)` in `changes`.
+fn screen_resized(output: &[u8], columns: u16, changes: &[(usize, u16)]) -> vt100::Screen {
     let size = |n: u16| NonZeroU16::new(n).unwrap();
-    let mut parser = vt100::Parser::new(size(24), size(100), 0);
-    parser.process(&output[..before]);
-    parser.set_size(size(24), size(columns));
-    parser.process(&output[before..]);
+    let mut parser = vt100::Parser::new(size(24), size(columns), 0);
+    let mut done = 0;
+    for &(offset, columns) in changes {
+        parser.process(&output[done..offset]);
+        parser.set_size(size(24), size(columns));
+        done = offset;
+    }
+    parser.process(&output[done..]);
     parser.screen().clone()
 }
 
@@ -975,60 +1222,116 @@ fn prompt_rows(screen: &vt100::Screen, columns: u16) -> (Vec<String>, (u16, u16)
     (rows[first..=last].to_vec(), (row, column))
 }
 
+const PROMPT: &str = "Select releases to grab (1-5, ranges or 'all'; Enter or q exits): ";
+
+/// `text` in rows of `columns` characters.
+fn wrap(text: &str, columns: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .chunks(columns)
+        .map(|row| row.iter().collect())
+        .collect()
+}
+
+/// Wait until the output, on a terminal `columns` wide that changed width
+/// at `changes`, shows the prompt as `rows` with the cursor at `cursor`;
+/// returns the output's length then.
+fn settle(
+    session: &Session,
+    columns: u16,
+    changes: &[(usize, u16)],
+    rows: &[String],
+    cursor: (u16, u16),
+) -> usize {
+    let width = changes.last().map_or(columns, |&(_, columns)| columns);
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let bytes = session.output.lock().unwrap().clone();
+        let shown = prompt_rows(&screen_resized(&bytes, columns, changes), width);
+        if shown.0 == rows && shown.1 == cursor {
+            return bytes.len();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{shown:?}, not {rows:?} {cursor:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A terminal emulator shows the prompt and answer in place, with the
 /// cursor where typing goes, after the window narrows mid-answer and the
 /// answer is edited.
 #[test]
 fn resizing_during_input_keeps_the_screen_and_cursor_in_place() {
-    const PROMPT: &str = "Select releases to grab (1-5, ranges or 'all'; Enter or q exits): ";
     let typed: String = "1234567890".repeat(8) + "abcde";
     assert_eq!((PROMPT.len(), typed.len()), (66, 85));
-    let wrap = |text: &str, columns: usize| -> Vec<String> {
-        let chars: Vec<char> = text.chars().collect();
-        chars
-            .chunks(columns)
-            .map(|row| row.iter().collect())
-            .collect()
-    };
-    let output = |session: &Session| session.output.lock().unwrap().clone();
-    let settle =
-        |session: &Session, before: Option<usize>, columns: u16, rows: &[String], cursor| {
-            let deadline = Instant::now() + DEADLINE;
-            loop {
-                let bytes = output(session);
-                let shown = prompt_rows(
-                    &screen(&bytes, before.unwrap_or(bytes.len()), columns),
-                    columns,
-                );
-                if shown.0 == rows && shown.1 == cursor {
-                    return bytes.len();
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "{shown:?}, not {rows:?} {cursor:?}"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        };
 
     let mut session = spec("session").start();
     session.wait_for(SELECT, 1);
     session.send(&typed);
     let line = format!("{PROMPT}{typed}");
-    let before = settle(&session, None, 100, &wrap(&line, 100), (1, 51));
+    let before = settle(&session, 100, &[], &wrap(&line, 100), (1, 51));
 
     session.resize(48);
-    settle(&session, Some(before), 48, &wrap(&line, 48), (3, 7));
+    settle(&session, 100, &[(before, 48)], &wrap(&line, 48), (3, 7));
 
     session.send(&format!("{}x", LEFT.repeat(9)));
     let edited = format!("{PROMPT}{}x{}", &typed[..76], &typed[76..]);
-    settle(&session, Some(before), 48, &wrap(&edited, 48), (2, 47));
+    settle(&session, 100, &[(before, 48)], &wrap(&edited, 48), (2, 47));
 
     session.send("\r");
     let answer = format!("{}x{}", &typed[..76], &typed[76..]);
     session
         .finish()
         .expect(&format!("ANSWER 0 Some({answer:?}) cooked"));
+}
+
+/// With standard output on a terminal of its own, the line is laid out for
+/// that terminal's width, through every resize of it, down to one column
+/// at a time, and resizing standard input's terminal changes nothing.
+/// Resizing a terminal signals only the jobs it controls, so the prompt
+/// notices the output's new size at the next key (here Ctrl-E, which moves
+/// nowhere at the end of the line).
+#[test]
+fn the_line_follows_standard_outputs_window() {
+    let typed: String = "1234567890".repeat(8) + "abcde";
+    let line = format!("{PROMPT}{typed}");
+    let cursor = |columns: u16| {
+        let length = u16::try_from(line.len()).unwrap();
+        (length / columns, length % columns)
+    };
+    let mut session = spec("session").output_columns(48).start();
+    session.wait_for(SELECT, 1);
+    session.send(&typed);
+    let mut changes = Vec::new();
+    let mut shown = settle(&session, 48, &changes, &wrap(&line, 48), cursor(48));
+    for columns in [30, 31, 30, 29] {
+        session.resize(columns);
+        session.send("\x05");
+        changes.push((shown, columns));
+        shown = settle(
+            &session,
+            48,
+            &changes,
+            &wrap(&line, columns.into()),
+            cursor(columns),
+        );
+    }
+    session.resize_input(20);
+    session.send(LEFT);
+    let left = |(row, column): (u16, u16)| {
+        if column == 0 {
+            (row - 1, 28)
+        } else {
+            (row, column - 1)
+        }
+    };
+    settle(&session, 48, &changes, &wrap(&line, 29), left(cursor(29)));
+    session.send("\r");
+    session
+        .finish()
+        .expect(&format!("ANSWER 0 Some({typed:?}) cooked"));
 }
 
 /// Resizing mid-line, including to zero columns or with `COLUMNS=0`, keeps

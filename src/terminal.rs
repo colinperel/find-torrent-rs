@@ -49,6 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 mod input;
+pub use input::{LineEditor, Terminal, install_line_editor};
 use unicode_width::UnicodeWidthChar;
 
 /// Width of piped output when `COLUMNS` is unset.
@@ -268,7 +269,7 @@ pub struct TerminalUi {
     out: Mutex<Box<dyn Write + Send>>,
     err: Mutex<Box<dyn Write + Send>>,
     /// How prompts edit on standard output's terminal.
-    editing: input::Terminal,
+    editing: Terminal,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -305,7 +306,7 @@ impl TerminalUi {
             err_console: env.console(env.stderr_tty, no_color),
             out: Mutex::new(out),
             err: Mutex::new(err),
-            editing: input::Terminal {
+            editing: Terminal {
                 name: env.var("TERM").map(str::to_owned),
                 escapes: env.capable(env.stdout_tty),
             },
