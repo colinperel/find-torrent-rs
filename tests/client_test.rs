@@ -83,6 +83,10 @@ async fn read_request(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     }
 }
 
+fn origin(url: &Url) -> String {
+    url.as_str().trim_end_matches('/').to_owned()
+}
+
 fn client(url: &Url) -> ProwlarrClient {
     ProwlarrClient::new(url, KEY).unwrap()
 }
@@ -203,6 +207,33 @@ async fn a_key_that_cannot_be_a_header_is_refused_without_echoing_it() {
     assert!(
         error.contains("ASCII") && !error.contains("fake-key"),
         "{error}"
+    );
+}
+
+#[test]
+fn urls_no_request_should_be_built_from_are_refused_without_echoing_them() {
+    for raw in [
+        "http://fake-user:FAKE_SECRET@127.0.0.1:9696/",
+        "http://127.0.0.1:9696/?apikey=FAKE_SECRET",
+        "http://127.0.0.1:9696/#FAKE_SECRET",
+        "ftp://127.0.0.1/FAKE_SECRET",
+    ] {
+        let error = ProwlarrClient::new(&Url::parse(raw).unwrap(), KEY).unwrap_err();
+        assert_eq!(
+            error,
+            "the Prowlarr URL must be an http or https address without credentials, a query, or a fragment",
+            "{raw}"
+        );
+    }
+    let prowlarr = client(&Url::parse("https://prowlarr.example.invalid/FAKE_BASE").unwrap());
+    let debug = format!("{prowlarr:?}");
+    assert!(
+        debug.contains("https://prowlarr.example.invalid"),
+        "{debug}"
+    );
+    assert!(
+        !debug.contains("FAKE_BASE") && !debug.contains(KEY),
+        "{debug}"
     );
 }
 
@@ -403,7 +434,8 @@ async fn refused_connections_are_definitely_unsent() {
         .unwrap()
         .local_addr()
         .unwrap();
-    let url = Url::parse(&format!("http://{address}/")).unwrap();
+    // Diagnostics show the origin, never the configured URL base.
+    let url = Url::parse(&format!("http://{address}/FAKE_PATH/")).unwrap();
     let prowlarr = client(&url);
 
     let error = prowlarr.grab(&release("guid")).await.unwrap_err();
@@ -415,7 +447,7 @@ async fn refused_connections_are_definitely_unsent() {
     let error = prowlarr.indexers(None).await.unwrap_err();
     assert_eq!(
         error,
-        format!("cannot reach Prowlarr at {url} (ConnectError)")
+        format!("cannot reach Prowlarr at http://{address} (ConnectError)")
     );
 }
 
@@ -463,7 +495,7 @@ async fn a_request_that_may_have_been_sent_is_never_replayed() {
         .await
         .unwrap_err();
     assert!(
-        error.starts_with(&format!("cannot reach Prowlarr at {url} (")),
+        error.starts_with(&format!("cannot reach Prowlarr at {} (", origin(&url))),
         "{error}"
     );
 
@@ -484,7 +516,10 @@ async fn a_request_timeout_is_reported_by_kind() {
         .search("slow", 10, &[], &[], Some(Duration::from_millis(200)))
         .await
         .unwrap_err();
-    assert_eq!(error, format!("cannot reach Prowlarr at {url} (Timeout)"));
+    assert_eq!(
+        error,
+        format!("cannot reach Prowlarr at {} (Timeout)", origin(&url))
+    );
 }
 
 /// A server that sends `head` and `body`, then holds the connection open.
@@ -848,6 +883,17 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
     .await
     .expect("searches never filled the pool");
 
+    // A shorter per-request timeout also bounds the wait for a slot.
+    let started = std::time::Instant::now();
+    let short = searches
+        .search("short", 10, &[], &[], Some(Duration::from_millis(200)))
+        .await;
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(
+        short.unwrap_err(),
+        format!("cannot reach Prowlarr at {} (PoolTimeout)", origin(&url))
+    );
+
     let release = release("guid");
     let (search, grab_same_pool, grab_own_pool) = tokio::join!(
         searches.search("more", 10, &[], &[], None),
@@ -856,7 +902,7 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
     );
     assert_eq!(
         search.unwrap_err(),
-        format!("cannot reach Prowlarr at {url} (PoolTimeout)")
+        format!("cannot reach Prowlarr at {} (PoolTimeout)", origin(&url))
     );
     let error = grab_same_pool.unwrap_err();
     assert_eq!(error.outcome, GrabOutcome::NotSent);

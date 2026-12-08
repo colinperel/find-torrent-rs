@@ -21,6 +21,8 @@ pub const MAX_JSON_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle keep-alive connections kept per host.
 pub const MAX_IDLE_CONNECTIONS: usize = 20;
+/// How long an idle keep-alive connection is kept for reuse.
+pub const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client with no attached credentials, proxies, redirects, or retries.
 ///
@@ -41,6 +43,7 @@ pub(crate) fn safe_http_client(timeout: Duration) -> Result<Client, String> {
         .connect_timeout(timeout.min(CONNECT_TIMEOUT))
         .timeout(timeout)
         .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
+        .pool_idle_timeout(IDLE_CONNECTION_TIMEOUT)
         .default_headers(headers)
         .user_agent(concat!("find-torrent/", env!("CARGO_PKG_VERSION")))
         .build()

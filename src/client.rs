@@ -32,7 +32,8 @@ pub const SEARCH_PATH: &str = "api/v1/search";
 pub const INDEXER_PATH: &str = "api/v1/indexer";
 /// The default whole-request timeout for searches, listings, and grabs.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
-/// How long a request waits for a free connection slot.
+/// How long a request waits for a free connection slot, unless its own
+/// timeout is shorter.
 pub const POOL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Per-indexer searches in flight at once per fan-out.
 pub const MAX_PARALLEL_SEARCHES: usize = 16;
@@ -54,6 +55,8 @@ const UNKNOWN_GRAB: &str = "grab outcome is unknown; check Prowlarr history befo
 pub struct ProwlarrClient {
     http: reqwest::Client,
     base_url: Url,
+    /// Scheme, host, and port: all that diagnostics ever show of the URL.
+    origin: String,
     api_key: HeaderValue,
     slots: Arc<Semaphore>,
 }
@@ -61,7 +64,7 @@ pub struct ProwlarrClient {
 impl fmt::Debug for ProwlarrClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProwlarrClient")
-            .field("base_url", &self.base_url.as_str())
+            .field("origin", &self.origin)
             .finish_non_exhaustive()
     }
 }
@@ -119,7 +122,21 @@ struct SendFailure {
 
 impl ProwlarrClient {
     /// A client for `base_url`; the key rides only on this client's requests.
+    ///
+    /// Whether a host may receive the key is the configuration's decision;
+    /// this only refuses URLs no request should be built from.
     pub fn new(base_url: &Url, api_key: &str) -> Result<Self, String> {
+        if !matches!(base_url.scheme(), "http" | "https")
+            || base_url.host().is_none()
+            || !base_url.username().is_empty()
+            || base_url.password().is_some()
+            || base_url.query().is_some()
+            || base_url.fragment().is_some()
+        {
+            return Err("the Prowlarr URL must be an http or https address without \
+                 credentials, a query, or a fragment"
+                .into());
+        }
         let mut api_key = HeaderValue::from_str(api_key)
             .map_err(|_| "the Prowlarr API key must be printable ASCII".to_owned())?;
         api_key.set_sensitive(true);
@@ -130,6 +147,7 @@ impl ProwlarrClient {
         }
         Ok(Self {
             http: safe_http_client(REQUEST_TIMEOUT)?,
+            origin: base_url.origin().ascii_serialization(),
             base_url,
             api_key,
             slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
@@ -185,7 +203,9 @@ impl ProwlarrClient {
         let body = json!({"guid": guid, "indexerId": indexer_id});
         let url = self.endpoint(SEARCH_PATH);
         let (response, _permit) = self
-            .send(|| self.request(Method::POST, url.clone(), None).json(&body))
+            .send(None, || {
+                self.request(Method::POST, url.clone(), None).json(&body)
+            })
             .await
             .map_err(|failure| {
                 let kind = failure.kind;
@@ -238,9 +258,11 @@ impl ProwlarrClient {
     /// Send within the connection bound, retrying only failed connection setup.
     async fn send(
         &self,
+        timeout: Option<Duration>,
         build: impl Fn() -> RequestBuilder,
     ) -> Result<(Response, OwnedSemaphorePermit), SendFailure> {
-        let permit = tokio::time::timeout(POOL_TIMEOUT, self.slots.clone().acquire_owned())
+        let wait = timeout.map_or(POOL_TIMEOUT, |t| t.min(POOL_TIMEOUT));
+        let permit = tokio::time::timeout(wait, self.slots.clone().acquire_owned())
             .await
             .ok()
             .and_then(Result::ok)
@@ -277,9 +299,9 @@ impl ProwlarrClient {
         action: &str,
         timeout: Option<Duration>,
     ) -> Result<serde_json::Value, String> {
-        let unreachable = |kind| format!("cannot reach Prowlarr at {} ({kind})", self.base_url);
+        let unreachable = |kind| format!("cannot reach Prowlarr at {} ({kind})", self.origin);
         let (response, _permit) = self
-            .send(|| self.request(Method::GET, url.clone(), timeout))
+            .send(timeout, || self.request(Method::GET, url.clone(), timeout))
             .await
             .map_err(|failure| unreachable(failure.kind))?;
         if !response.status().is_success() {
