@@ -6,6 +6,28 @@ With stable Rust and just installed, use `just test`, `just lint`, and `just bui
 
 Prompts are edited by the system's GNU Readline 8.1 or a later 8.x, linked dynamically into the `find-torrent` binary and run in a child process per prompt: install `libreadline-dev` on Debian or Ubuntu, or Homebrew's `readline` on macOS (macOS's own `libreadline` is libedit and is rejected). `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
 
+## CLI
+
+```sh
+find-torrent ubuntu server --list-only            # list, never grab
+find-torrent --browse -c movies --show 5 --json  # ranked results on stdout
+find-torrent debian --grab 1,3-4                 # review these displayed rows
+```
+
+On a terminal, a plain search offers a selection prompt; press Enter to
+leave without grabbing. Without a terminal it only lists. Unattended grabs
+require both an explicit selection (`--grab` or `--grab-top`) and `--yes`.
+The row limit (`--show`) applies after filters and mirror selection;
+`--limit` instead sets the number requested from each indexer.
+Warnings go to stderr, including with `--json`. JSON includes suspect rows
+with a reason even when the human listing hides them.
+
+Exit 0 means a successful listing or batch, 1 means no results, an
+operational error, cancellation of a requested grab, or an incomplete batch,
+and 2 means invalid arguments or settings. A closed listing pipe is normal;
+if you requested a grab, a broken pipe exits 141 rather than claiming success.
+Run `find-torrent --help` for all switches.
+
 ## Configuration and requests
 
 The standalone configuration starts with Prowlarr at `http://127.0.0.1:9696/`.
