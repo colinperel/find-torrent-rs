@@ -73,23 +73,28 @@ pub fn char_cells(c: char) -> usize {
         .map_or(1, usize::from)
 }
 
+fn emoji_widens(c: char) -> bool {
+    cell_table::NARROW_TO_WIDE
+        .binary_search_by(|&(a, b)| range_order(a, b, c.into()))
+        .is_ok()
+}
+
 /// Rich's `cell_len`: a joiner hides the character after it, and VS16 widens
 /// the last measured narrow emoji-capable character.
 pub fn cell_len(value: &str) -> usize {
+    measure_cells(value.chars())
+}
+
+pub(crate) fn measure_cells(mut chars: impl Iterator<Item = char>) -> usize {
     let mut total = 0;
     let mut last = None;
-    let mut chars = value.chars();
     while let Some(c) = chars.next() {
         match c {
             ZWJ => {
                 chars.next();
             }
             VS16 => {
-                let widens = last.take().is_some_and(|c: char| {
-                    cell_table::NARROW_TO_WIDE
-                        .binary_search_by(|&(start, end)| range_order(start, end, c.into()))
-                        .is_ok()
-                });
+                let widens = last.take().is_some_and(emoji_widens);
                 total += usize::from(widens);
             }
             _ => {
@@ -102,6 +107,43 @@ pub fn cell_len(value: &str) -> usize {
         }
     }
     total
+}
+
+/// Return exclusive character offsets and widths using Rich 14.3.4's
+/// `cells.split_graphemes` rules. Attached marks stay with their base glyph
+/// when a styled line is cropped or folded.
+pub(crate) fn cell_spans(chars: impl Iterator<Item = char>) -> Vec<(usize, usize)> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut chars = chars.enumerate();
+    let mut last = None;
+    while let Some((i, c)) = chars.next() {
+        let mut end = i + 1;
+        if let Some(span) = spans.last_mut() {
+            if c == ZWJ {
+                if let Some((joined, _)) = chars.next() {
+                    end = joined + 1;
+                }
+                span.0 = end;
+                continue;
+            }
+            if c == VS16 {
+                span.0 = end;
+                if last.take().is_some_and(emoji_widens) {
+                    span.1 += 1;
+                }
+                continue;
+            }
+        }
+        let width = char_cells(c);
+        if width != 0 {
+            last = Some(c);
+        } else if let Some(span) = spans.last_mut() {
+            span.0 = end;
+            continue;
+        }
+        spans.push((end, width));
+    }
+    spans
 }
 
 static NONPRINTING: LazyLock<Regex> =
