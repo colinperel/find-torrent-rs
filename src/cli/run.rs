@@ -259,7 +259,7 @@ async fn run(
             let release = &found.releases[i];
             DisplayRow {
                 release,
-                library_match: library.match_title(&release.title, schedule.as_ref(), today),
+                library_match: library.match_title(&release.title, schedule.as_ref(), Some(today)),
                 suspect: prepared.flags[i].as_ref(),
             }
         })
