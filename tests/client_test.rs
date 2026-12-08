@@ -617,6 +617,51 @@ async fn search_and_discovery_accept_bodies_that_keep_making_progress() {
 }
 
 #[tokio::test]
+async fn timeout_overrides_reuse_the_connection_from_discovery_and_search() {
+    let next_id = AtomicUsize::new(1);
+    let url = raw_server(move |mut stream| {
+        let id = next_id.fetch_add(1, Ordering::Relaxed);
+        async move {
+            while let Some((head, _)) = read_request(&mut stream).await {
+                let body = if head.starts_with("GET /api/v1/indexer ") {
+                    json!([{"id": id, "name": "YTS", "enable": true}])
+                } else {
+                    json!([row(&id.to_string(), 1)])
+                }
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        }
+    })
+    .await;
+    let prowlarr = client(&url);
+    let discovery = Some(Duration::from_secs(5));
+    tokio::time::timeout(PROMPT, async {
+        let first = search_targets(&prowlarr, None, discovery).await.unwrap();
+        let id = first.rows[0].indexer_id;
+        for budget in [
+            None,
+            Some(Duration::from_secs(1)),
+            Some(REQUEST_TIMEOUT * 2),
+        ] {
+            let result = prowlarr
+                .search("reuse", 10, &[], &[], budget)
+                .await
+                .unwrap();
+            assert_eq!(result.rows[0].title, id.to_string());
+        }
+        let again = search_targets(&prowlarr, None, discovery).await.unwrap();
+        assert_eq!(again.rows[0].indexer_id, id);
+    })
+    .await
+    .expect("discovery and search did not complete promptly");
+}
+
+#[tokio::test]
 async fn tvmaze_accepts_a_schedule_that_keeps_making_progress() {
     let url = raw_server(|mut stream| async move {
         let (head, _) = read_request(&mut stream).await.unwrap();

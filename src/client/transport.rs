@@ -26,33 +26,37 @@ pub const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client with no attached credentials, proxies, redirects, or retries.
 ///
-/// `read_timeout` limits the wait for complete response headers and each body
-/// frame, not the total download. Unlike httpx, reqwest starts the header timer
-/// before connecting and does not reset it for partial headers. It has no
-/// separate write timeout: stalled writes share that first budget (180 s by
-/// default for Prowlarr, not httpx's 10 s). If the header timer wins the race
-/// with the connect timer, reqwest reports only `Timeout`; only explicit
-/// connect errors can be retried.
+/// A fixed read budget can use reqwest's native timer. A caller with variable
+/// budgets must instead bound the wait for headers and pass the body budget
+/// to [`bounded_json`] to keep one connection pool across operations.
 ///
-/// Requests accept JSON and gzip; read bodies with [`bounded_json`].
-/// Credentials belong on individual requests.
-pub(crate) fn safe_http_client(read_timeout: Duration) -> Result<Client, String> {
+/// Neither approach observes partial headers or separates writes from header
+/// reads. The header timer includes connect and write time (180 s by default
+/// for Prowlarr, not httpx's dedicated 10 s write budget); if it fires before
+/// the connect timer, only a generic `Timeout` can be reported.
+///
+/// Requests accept JSON and gzip. Credentials belong on individual requests.
+pub(crate) fn safe_http_client(read_timeout: Option<Duration>) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     // Decode ourselves so even one compressed chunk cannot allocate unbounded output.
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-    Client::builder()
+    let builder = Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
         // The default policy replays requests after some protocol NACKs.
         .retry(retry::never())
         .referer(false)
-        .connect_timeout(read_timeout.min(CONNECT_TIMEOUT))
-        .read_timeout(read_timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
         .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
         .pool_idle_timeout(IDLE_CONNECTION_TIMEOUT)
         .default_headers(headers)
-        .user_agent(concat!("find-torrent/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("find-torrent/", env!("CARGO_PKG_VERSION")));
+    let builder = match read_timeout {
+        Some(timeout) => builder.read_timeout(timeout),
+        None => builder,
+    };
+    builder
         .build()
         .map_err(|_| "cannot initialize the HTTP client".to_owned())
 }
@@ -85,7 +89,8 @@ pub(crate) enum BodyError {
     Rejected(String),
 }
 
-/// Parse a JSON body read within the wire and decoded size caps.
+/// Parse a JSON body read within the wire and decoded size caps. With no
+/// per-operation `read_timeout`, rely on the client for body read timeouts.
 ///
 /// The status is the caller's to check first. Rejections name `service` and
 /// `action` (for example "TVmaze", "fetching a schedule") but never the body;
@@ -94,8 +99,9 @@ pub(crate) async fn bounded_json(
     response: Response,
     service: &str,
     action: &str,
+    read_timeout: Option<Duration>,
 ) -> Result<serde_json::Value, BodyError> {
-    let body = read_bounded(response, service, action).await?;
+    let body = read_bounded(response, service, action, read_timeout).await?;
     serde_json::from_slice(&body)
         .map_err(|_| BodyError::Rejected(format!("{service} returned invalid JSON while {action}")))
 }
@@ -105,6 +111,7 @@ async fn read_bounded(
     mut response: Response,
     service: &str,
     action: &str,
+    read_timeout: Option<Duration>,
 ) -> Result<Vec<u8>, BodyError> {
     let reject =
         |what: &str| BodyError::Rejected(format!("{service} returned {what} while {action}"));
@@ -133,11 +140,16 @@ async fn read_bounded(
     let mut decoder = gzip.then(|| MultiGzDecoder::new(CappedBuffer::default()));
     let mut body = CappedBuffer::default();
     let mut wire = 0usize;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| BodyError::Transport(transport_kind(&e)))?
-    {
+    loop {
+        let read = response.chunk();
+        let chunk = match read_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, read)
+                .await
+                .map_err(|_| BodyError::Transport("Timeout"))?,
+            None => read.await,
+        }
+        .map_err(|e| BodyError::Transport(transport_kind(&e)))?;
+        let Some(chunk) = chunk else { break };
         wire += chunk.len();
         if wire > MAX_JSON_RESPONSE_BYTES {
             return Err(too_large());

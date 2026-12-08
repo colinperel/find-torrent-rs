@@ -65,7 +65,7 @@ async fn request(
         .await
         .map_err(|e| AirdatesError::CannotReach(transport_kind(&e)))?;
     match response.status() {
-        StatusCode::OK => bounded_json(response, "TVmaze", "schedule lookup")
+        StatusCode::OK => bounded_json(response, "TVmaze", "schedule lookup", None)
             .await
             .map(Some)
             .map_err(|e| match e {
@@ -88,7 +88,7 @@ pub async fn fetch_schedule(
     unique: bool,
 ) -> Result<Option<ShowSchedule>, AirdatesError> {
     let base = tvmaze_base_url(base_url).map_err(|_| AirdatesError::CannotReach("InvalidURL"))?;
-    let http = safe_http_client(Duration::from_secs(5))
+    let http = safe_http_client(Some(Duration::from_secs(5)))
         .map_err(|_| AirdatesError::CannotReach("InitializationError"))?;
     let tokens = title_tokens(show);
     let body = if unique {
