@@ -257,7 +257,7 @@ impl SearchController {
         } else {
             SearchPhase::Searching
         };
-        self.state = SessionState::Searching(Searching {
+        self.transition(SessionState::Searching(Searching {
             request: request.clone(),
             generation,
             phase,
@@ -270,8 +270,7 @@ impl SearchController {
             airdates_failed: false,
             skipped_indexers: 0,
             other_episodes: 0,
-        });
-        self.prune_airdates();
+        }));
         self.launch(
             generation,
             search_worker(
@@ -328,7 +327,14 @@ impl SearchController {
         });
     }
 
-    /// Stop the lookups whose answer no state would take any more.
+    /// Install `state`, the only way the session changes state, and stop
+    /// the TVmaze lookups whose answer it would no longer take: a replaced
+    /// search's, or a result that can no longer be shown or restored.
+    fn transition(&mut self, state: SessionState) {
+        self.state = state;
+        self.prune_airdates();
+    }
+
     fn prune_airdates(&mut self) {
         let state = &self.state;
         self.airdates.retain(|(generation, stop)| {
@@ -371,8 +377,7 @@ impl SearchController {
         };
         self.cancelled.cancel();
         self.generation += 1;
-        self.state = restored;
-        self.prune_airdates();
+        self.transition(restored);
         Some(&self.state)
     }
 
@@ -380,11 +385,10 @@ impl SearchController {
     pub fn show_cached(&mut self, outcome: SearchOutcome) -> &Loaded {
         self.cancelled.cancel();
         self.generation += 1;
-        self.state = SessionState::Loaded(Loaded {
+        self.transition(SessionState::Loaded(Loaded {
             outcome,
             generation: self.generation,
-        });
-        self.prune_airdates();
+        }));
         match &self.state {
             SessionState::Loaded(loaded) => loaded,
             _ => unreachable!("show_cached just installed a result"),
@@ -395,8 +399,7 @@ impl SearchController {
     pub fn dismiss_failure(&mut self) -> Option<&Loaded> {
         let previous = self.failed()?.previous.clone()?;
         self.generation += 1;
-        self.state = SessionState::Loaded(previous);
-        self.prune_airdates();
+        self.transition(SessionState::Loaded(previous));
         match &self.state {
             SessionState::Loaded(loaded) => Some(loaded),
             _ => None,
@@ -516,20 +519,19 @@ impl SearchController {
             outcome.airdates_failed = finished.airdates_failed;
             outcome
         });
-        self.state = SessionState::Loaded(Loaded {
+        self.transition(SessionState::Loaded(Loaded {
             outcome,
             generation: finished.generation,
-        });
+        }));
         Some(SearchUpdate::Landed { finished })
     }
 
     fn fail(&mut self, finished: Searching, error: String) -> SearchUpdate {
-        self.state = SessionState::Failed(Failed {
+        self.transition(SessionState::Failed(Failed {
             request: finished.request.clone(),
             error,
             previous: finished.previous.clone(),
-        });
-        self.prune_airdates();
+        }));
         SearchUpdate::Failed { finished }
     }
 
@@ -1081,6 +1083,51 @@ mod tests {
 
         controller.shutdown();
         assert!(!panics(&mut controller, shown));
+    }
+
+    #[test]
+    fn a_landed_replacement_stops_the_lookup_of_the_rows_it_replaced() {
+        let mut controller = offline(true);
+        let held = |controller: &SearchController| -> Vec<(u64, bool)> {
+            let lookups = controller.airdates.iter();
+            lookups.map(|(g, stop)| (*g, stop.is_cancelled())).collect()
+        };
+        // A's lookup is still held when B starts: A stays restorable.
+        let a = land(
+            &mut controller,
+            "Fixture Show S01E01",
+            "Fixture.Show.S01E01",
+        );
+        let a_stop = controller.airdates[0].1.clone();
+        let b = controller
+            .start(SearchRequest::new("Fixture Show S01E02", false, None, None))
+            .generation;
+        assert_eq!(held(&controller), [(a, false), (b, false)]);
+        // B lands: nothing can restore A any more, so its lookup stops.
+        let feed = [
+            targets_for(b, &[1], 0),
+            SearchMessage::Answered {
+                generation: b,
+                answer: answer(1, &["Fixture.Show.S01E02"]),
+            },
+            SearchMessage::Completed { generation: b },
+        ];
+        for message in feed {
+            assert!(controller.handle(message).is_some());
+        }
+        assert!(a_stop.is_cancelled());
+        assert_eq!(held(&controller), [(b, false)]);
+        // A late A answer is ignored; B's own still re-flags its rows.
+        let late = |generation| SearchMessage::AirdatesLanded {
+            generation,
+            schedule: Some(schedule()),
+            failed: false,
+        };
+        assert!(controller.handle(late(a)).is_none());
+        assert!(controller.outcome().is_some_and(|o| o.schedule.is_none()));
+        let landed = controller.handle(late(b));
+        assert!(matches!(landed, Some(SearchUpdate::AirdatesLanded)));
+        assert!(controller.outcome().is_some_and(|o| o.schedule.is_some()));
     }
 
     #[test]
