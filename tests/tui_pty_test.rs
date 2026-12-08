@@ -15,16 +15,17 @@ use nix::sys::termios::{
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 
 const ROWS: NonZeroU16 = NonZeroU16::new(36).unwrap();
 const COLS: NonZeroU16 = NonZeroU16::new(120).unwrap();
@@ -181,9 +182,15 @@ impl Pty {
     }
 
     fn until_by(&mut self, deadline: Instant, state: &str, ready: impl Fn(&vt100::Screen) -> bool) {
+        self.wait_for(deadline, state, |pty| {
+            let screen = pty.parser.screen();
+            screen.alternate_screen() && ready(screen)
+        });
+    }
+
+    fn wait_for(&mut self, deadline: Instant, state: &str, ready: impl Fn(&Self) -> bool) {
         loop {
-            let screen = self.parser.screen();
-            if screen.alternate_screen() && ready(screen) {
+            if ready(self) {
                 return;
             }
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -223,8 +230,50 @@ impl Pty {
         assert!(self.parser.screen().bracketed_paste());
     }
 
-    fn quit(mut self) -> String {
-        self.send("q");
+    fn interrupt(&self) -> usize {
+        // pty_child execs the application, so the child PID is the actual app.
+        kill_process(Pid::from_child(&self.child), Signal::INT).unwrap();
+        self.output.len()
+    }
+
+    fn terminal_restored(&self) -> bool {
+        let screen = self.parser.screen();
+        !screen.alternate_screen()
+            && !screen.bracketed_paste()
+            && !screen.hide_cursor()
+            && tcgetattr(&self.slave).unwrap() == self.initial
+    }
+
+    fn interrupt_report(&self, signal_at: usize) -> String {
+        assert!(
+            self.terminal_restored(),
+            "SIGINT did not restore terminal modes"
+        );
+        let output = String::from_utf8_lossy(&self.output[signal_at..]);
+        assert!(
+            !output.contains("Quit? — grab in flight"),
+            "unexpected quit guard"
+        );
+        assert!(!self.output.windows(5).any(|bytes| bytes == b"\x1b]52;"));
+        let end = [LEAVE_ALT, "\x1b[?2004l", "\x1b[?25h"]
+            .map(|mode| {
+                output
+                    .rfind(mode)
+                    .expect("missing SIGINT terminal teardown")
+                    + mode.len()
+            })
+            .into_iter()
+            .max()
+            .unwrap();
+        let report = output[end..].trim();
+        assert!(
+            !report.contains('\x1b'),
+            "report must be plain text: {report:?}"
+        );
+        report.to_owned()
+    }
+
+    fn wait_for_exit(&mut self, action: &str) -> ExitStatus {
         let deadline = Instant::now() + DEADLINE;
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -232,12 +281,18 @@ impl Pty {
             }
             assert!(
                 Instant::now() < deadline,
-                "quit did not exit: {}",
+                "{action} did not exit: {}",
                 self.diagnostic()
             );
             self.pump(&TICK);
         };
         while self.pump(&NO_WAIT) {}
+        status
+    }
+
+    fn quit(mut self) -> String {
+        self.send("q");
+        let status = self.wait_for_exit("quit");
         assert!(status.success(), "exit {status}: {}", self.diagnostic());
         let screen = self.parser.screen();
         assert!(!screen.alternate_screen() && !screen.bracketed_paste() && !screen.hide_cursor());
@@ -264,12 +319,20 @@ struct Requests {
     searches: Mutex<Vec<String>>,
     grabs: Mutex<Vec<Bytes>>,
     fail: Notify,
+    grab_received: Notify,
 }
 
 async fn fixture() -> (server::Server, Arc<Requests>) {
+    fixture_with_held_grab(None).await
+}
+
+async fn fixture_with_held_grab(
+    held: Option<(oneshot::Receiver<()>, StatusCode)>,
+) -> (server::Server, Arc<Requests>) {
     let requests = Arc::new(Requests::default());
     let searches = requests.clone();
     let grabs = requests.clone();
+    let held = Arc::new(Mutex::new(held));
     let router = Router::new()
         .route(
             "/api/v1/indexer",
@@ -302,9 +365,22 @@ async fn fixture() -> (server::Server, Arc<Requests>) {
                     _ => StatusCode::BAD_REQUEST.into_response(),
                 }
             })
-            .post(move |body: Bytes| async move {
-                grabs.grabs.lock().unwrap().push(body);
-                StatusCode::NO_CONTENT
+            .post(move |body: Bytes| {
+                let grabs = grabs.clone();
+                let held = held.clone();
+                async move {
+                    grabs.grabs.lock().unwrap().push(body);
+                    let response = held.lock().unwrap().take();
+                    grabs.grab_received.notify_one();
+                    if let Some((release, status)) = response {
+                        // Dropping the sender on a test panic also frees the handler.
+                        if release.await.is_err() {
+                            return StatusCode::SERVICE_UNAVAILABLE;
+                        }
+                        return status;
+                    }
+                    StatusCode::NO_CONTENT
+                }
             }),
         );
     (server::Server::start(router).await, requests)
@@ -423,4 +499,114 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
         json!({"guid": GUID, "indexerId": 1})
     );
     assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_sigint_restores_idle_terminal() {
+    let (server, requests) = fixture().await;
+    let mut tui = Pty::start(&server.url, None);
+    tui.until("idle splash", |screen| screen.contains("prowlarr ok"));
+    tui.assert_terminal_owned();
+
+    let signal_at = tui.interrupt();
+    let status = tui.wait_for_exit("idle SIGINT");
+    assert_eq!(status.code(), Some(0), "idle SIGINT: {status}");
+    assert_eq!(tui.interrupt_report(signal_at), "");
+    assert!(requests.grabs.lock().unwrap().is_empty());
+}
+
+async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
+    let (release, held) = oneshot::channel();
+    let (server, requests) = fixture_with_held_grab(Some((held, response))).await;
+    let launched = Instant::now();
+    let mut tui = Pty::start(&server.url, Some("success"));
+    tui.until_by(
+        launched + DEADLINE,
+        "fullscreen and bracketed paste ready",
+        vt100::Screen::bracketed_paste,
+    );
+    tui.assert_terminal_owned();
+    tui.until_by(
+        launched + COLD_RESULT_DEADLINE,
+        "settled result row before grab",
+        |screen| {
+            let screen = screen.contents().to_lowercase();
+            screen.contains("1 of 1")
+                && screen.contains("d grab")
+                && !screen.contains("searching")
+                && !screen.contains("cancel search")
+                && screen.lines().any(|line| {
+                    line.contains("witness.film.2024")
+                        && line.contains("1080p web-dl")
+                        && line.contains("42")
+                })
+        },
+    );
+    tui.send("d");
+    let title = TITLE.to_lowercase();
+    tui.until("confirmation", |screen| {
+        screen.contains("grab 1 release?") && screen.contains("n cancel") && screen.contains(&title)
+    });
+    assert!(requests.grabs.lock().unwrap().is_empty());
+    tui.send("y");
+    tokio::time::timeout(DEADLINE, requests.grab_received.notified())
+        .await
+        .expect("confirmed grab never reached loopback");
+    assert_eq!(requests.grabs.lock().unwrap().len(), 1);
+    tui.assert_terminal_owned();
+
+    let signal_at = tui.interrupt();
+    tui.wait_for(
+        Instant::now() + DEADLINE,
+        "SIGINT terminal restoration while the POST response is held",
+        Pty::terminal_restored,
+    );
+    assert!(
+        tui.child.try_wait().unwrap().is_none(),
+        "exited before the POST response"
+    );
+    assert_eq!(
+        tui.interrupt_report(signal_at),
+        "",
+        "reported before the POST response"
+    );
+    assert!(!String::from_utf8_lossy(&tui.output[signal_at..]).contains(summary));
+    release.send(()).expect("the held POST was abandoned");
+
+    let status = tui.wait_for_exit("SIGINT with confirmed grab");
+    assert_eq!(
+        status.code(),
+        Some(code),
+        "SIGINT with confirmed grab: {status}"
+    );
+    let report = tui.interrupt_report(signal_at);
+    assert_eq!(
+        report.lines().next(),
+        Some(summary),
+        "unexpected report: {report:?}"
+    );
+    if response == StatusCode::FORBIDDEN {
+        assert!(
+            report.contains(TITLE) && report.contains("HTTP 403"),
+            "unexpected report: {report:?}"
+        );
+    } else {
+        assert_eq!(report, summary);
+    }
+    let grabs = requests.grabs.lock().unwrap();
+    assert_eq!(grabs.len(), 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&grabs[0]).unwrap(),
+        json!({"guid": GUID, "indexerId": 1})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_sigint_drains_a_successful_grab_after_teardown() {
+    interrupt_held_grab(StatusCode::NO_CONTENT, 0, "1 grabbed, 0 failed").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_sigint_reports_a_failed_grab_after_teardown() {
+    interrupt_held_grab(StatusCode::FORBIDDEN, 1, "0 grabbed, 1 failed").await;
 }
