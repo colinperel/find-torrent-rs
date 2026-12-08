@@ -1,6 +1,7 @@
 //! Domain and application services for find-torrent.
 
 pub mod airdates;
+pub mod client;
 pub mod config;
 pub mod formatting;
 pub mod library;
