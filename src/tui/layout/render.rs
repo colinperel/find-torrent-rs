@@ -1,0 +1,677 @@
+//! Ratatui composition for the main screen and its filter controls.
+
+use super::{DEFAULT_FILTER_BAR_ROWS, LayoutInputs, STATUS_MIN_ROWS, ScreenLayout, compute_layout};
+use crate::formatting::{cell_len, cell_spans, printable, terminal_text};
+use crate::tui::{
+    footer::{Hint, fit},
+    presentation::{
+        ACCENT, BOLD, ERROR, MUTED, REVERSED, WARNING, color_style, draw_line, ellipsize_line,
+        line_width, scrollbar, wrap_text,
+    },
+    table_view::PreparedTable,
+};
+use ratatui::{
+    Frame,
+    buffer::Buffer,
+    layout::{Position, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Clear},
+};
+use std::borrow::Cow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub enum ControlId {
+    Categories,
+    Indexer,
+    Protocol,
+    Sort,
+    HideLibrary,
+    MinSeeders,
+    MaxSize,
+    TitleContains,
+    EnglishOnly,
+    Kind,
+    Resolution,
+    HideSuspect,
+}
+impl ControlId {
+    /// Visual and Tab order, excluding the noninteractive network hint.
+    pub const ALL: [Self; 12] = [
+        Self::Categories,
+        Self::Indexer,
+        Self::Protocol,
+        Self::Sort,
+        Self::HideLibrary,
+        Self::MinSeeders,
+        Self::MaxSize,
+        Self::TitleContains,
+        Self::EnglishOnly,
+        Self::Kind,
+        Self::Resolution,
+        Self::HideSuspect,
+    ];
+
+    fn slot(self) -> usize {
+        self as usize + usize::from(self as usize >= 2)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::MinSeeders => "seed ≥ ",
+            Self::MaxSize => "size ≤ ",
+            Self::TitleContains => "title ",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Focus {
+    #[default]
+    Query,
+    Control(ControlId),
+    Results,
+    Pane,
+    Details,
+    Status,
+}
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Input<'a> {
+    pub value: &'a str,
+    pub placeholder: &'a str,
+    /// Byte offset into `value` on a UTF-8 boundary, not a display cell.
+    pub cursor: usize,
+    /// Selected value byte range (both ends on UTF-8 boundaries).
+    pub selection: Option<(usize, usize)>,
+    pub invalid: bool,
+}
+#[derive(Debug, Clone)]
+pub enum Control<'a> {
+    Input(Input<'a>),
+    Select(Cow<'a, str>),
+}
+#[derive(Debug, Clone)]
+pub struct Controls<'a> {
+    pub fields: [Control<'a>; ControlId::ALL.len()],
+    pub network_hint: bool,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct Dropdown<'a> {
+    pub control: ControlId,
+    pub options: &'a [String],
+    pub selected: usize,
+    pub offset: usize,
+}
+#[derive(Clone, Copy)]
+pub enum Body<'a> {
+    Pane(&'a [Line<'a>]),
+    Table {
+        table: &'a PreparedTable,
+        cursor: Option<usize>,
+        offset: usize,
+    },
+}
+
+pub struct View<'a> {
+    pub splash: bool,
+    pub query: Input<'a>,
+    pub controls: Option<&'a Controls<'a>>,
+    pub dropdown: Option<Dropdown<'a>>,
+    pub focus: Focus,
+    pub body: Body<'a>,
+    pub header: Line<'a>,
+    pub chips: Line<'a>,
+    pub show_status: Line<'a>,
+    pub summary: Line<'a>,
+    pub selection: Line<'a>,
+    /// Pre-wrapped at `area.width - 2`. Empty hides the region.
+    pub status: &'a [Line<'a>],
+    pub details: &'a [Line<'a>],
+    pub status_offset: usize,
+    pub details_offset: usize,
+    /// Reserve at least six rows even if the currently drawn line just fits.
+    pub status_tall: bool,
+    pub hints: &'a [Hint<'a>],
+    pub no_color: bool,
+    /// Modal overlays retain underlying focus styling but hide its caret.
+    pub covered: bool,
+}
+
+impl View<'_> {
+    pub fn measure(&self, area: Rect) -> ScreenLayout {
+        fn shown(line: &Line<'_>) -> bool {
+            line.spans.iter().any(|span| !span.content.is_empty())
+        }
+        let inputs = LayoutInputs {
+            height: usize::from(area.height),
+            splash: self.splash,
+            filter_bar_open: self.controls.is_some(),
+            has_filter_chips: shown(&self.chips),
+            has_show_status: shown(&self.show_status),
+            show_selection: shown(&self.selection),
+            details_requested: !self.details.is_empty(),
+            details_rows: self.details.len() + 1,
+            status_rows_needed: if self.status.is_empty() {
+                0
+            } else if self.status_tall {
+                (self.status.len() + 1).max(6)
+            } else {
+                (self.status.len() + 1).max(STATUS_MIN_ROWS)
+            },
+            ..LayoutInputs::default()
+        };
+        let plan = compute_layout(inputs);
+        let cap = compute_layout(LayoutInputs {
+            details_requested: false,
+            ..inputs
+        })
+        .default_body_rows;
+        let mut remaining = area;
+        let footer = take_bottom(&mut remaining, 1);
+        let header = take_top(&mut remaining, 1);
+        let query = take_top(&mut remaining, 1);
+        let chips = take_top(&mut remaining, usize::from(plan.filter_chips_visible));
+        let controls = take_top(
+            &mut remaining,
+            if inputs.filter_bar_open {
+                DEFAULT_FILTER_BAR_ROWS
+            } else {
+                0
+            },
+        );
+        let show_status = take_top(&mut remaining, usize::from(plan.show_status_visible));
+        let summary = take_top(&mut remaining, usize::from(!self.splash));
+        let status = take_bottom(&mut remaining, plan.status_rows);
+        let selection = take_bottom(
+            &mut remaining,
+            if inputs.show_selection {
+                plan.selection_rows
+            } else {
+                0
+            },
+        );
+        let details = take_bottom(&mut remaining, plan.details_rows);
+        let overflow = |lines: &[Line<'_>], rect: Rect| {
+            if rect.height >= 2 {
+                lines.len().saturating_sub(usize::from(rect.height - 1))
+            } else {
+                0
+            }
+        };
+        let dropdown = self.dropdown.map_or_else(Rect::default, |select| {
+            dropdown_rect(area, controls, select)
+        });
+        ScreenLayout {
+            header,
+            query,
+            chips,
+            controls,
+            show_status,
+            summary,
+            body: remaining,
+            details,
+            selection,
+            status,
+            footer,
+            dropdown,
+            dropdown_rows: usize::from(dropdown.height.saturating_sub(2)),
+            default_body_rows: cap,
+            table_body_rows: usize::from(remaining.height.saturating_sub(1)),
+            details_max_scroll: overflow(self.details, details),
+            status_max_scroll: overflow(self.status, status),
+        }
+    }
+}
+
+fn take_top(available: &mut Rect, rows: usize) -> Rect {
+    let rows = rows.min(usize::from(available.height)) as u16;
+    let area = Rect {
+        height: rows,
+        ..*available
+    };
+    available.y += rows;
+    available.height -= rows;
+    area
+}
+fn take_bottom(available: &mut Rect, rows: usize) -> Rect {
+    let rows = rows.min(usize::from(available.height)) as u16;
+    available.height -= rows;
+    Rect {
+        y: available.bottom(),
+        height: rows,
+        ..*available
+    }
+}
+fn inset(area: Rect, left: u16, right: u16) -> Rect {
+    Rect {
+        x: area.x + area.width.min(left),
+        width: area.width.saturating_sub(left + right),
+        ..area
+    }
+}
+fn control_rect(area: Rect, slot: usize) -> Rect {
+    let area = inset(area, 1, 1);
+    let row = (slot / 3) as u16;
+    let col = (slot % 3) as u16;
+    let x = |column| (u32::from(area.width) * u32::from(column) / 3) as u16;
+    Rect::new(
+        area.x + x(col),
+        area.y + row.min(area.height),
+        x(col + 1) - x(col),
+        u16::from(row < area.height),
+    )
+}
+
+fn one(buf: &mut Buffer, area: Rect, text: impl Into<Line<'static>>, no_color: bool) {
+    draw_line(buf, area, &text.into(), no_color);
+}
+
+pub(crate) fn input_line(
+    area: Rect,
+    input: Input<'_>,
+    focused: bool,
+    style: Style,
+) -> (Line<'static>, Option<Position>) {
+    let before = if focused {
+        input.value.get(..input.cursor).unwrap_or(input.value)
+    } else {
+        ""
+    };
+    let value: String = input
+        .value
+        .chars()
+        .map(|c| if printable(c) { c } else { ' ' })
+        .collect();
+    let caret = if focused { before.chars().count() } else { 0 };
+    let budget = usize::from(area.width);
+    if input.value.is_empty() {
+        return (
+            Line::styled(terminal_text(input.placeholder), style.patch(MUTED)),
+            (focused && budget > 0).then_some(Position::new(area.x, area.y)),
+        );
+    }
+    let spans = cell_spans(value.chars());
+    let before_count = spans.partition_point(|&(end, _)| end <= caret);
+    let mut cells: usize = spans[..before_count].iter().map(|&(_, width)| width).sum();
+    let mut start = 0;
+    while start < before_count && cells >= budget {
+        cells -= spans[start].1;
+        start += 1;
+    }
+    let skip = if start == 0 { 0 } else { spans[start - 1].0 };
+    let cursor = (focused && cells < budget).then(|| Position::new(area.x + cells as u16, area.y));
+    let selected = input.selection.filter(|_| focused).and_then(|(a, b)| {
+        let left = input.value.get(..a.min(b))?.chars().count();
+        let right = input.value.get(..a.max(b))?.chars().count();
+        let at = |i: usize| spans.partition_point(|&(end, _)| end <= i);
+        let left = at(left).max(start);
+        let right = at(right);
+        (left < right).then_some((left, right))
+    });
+    let mut line = Line::default().style(style);
+    if let Some((left, right)) = selected {
+        let left = if left == 0 { 0 } else { spans[left - 1].0 };
+        let right = spans[right - 1].0;
+        let text: Vec<_> = value.chars().collect();
+        let part = |range: std::ops::Range<usize>| text[range].iter().collect::<String>();
+        let highlight = if style.add_modifier.contains(Modifier::REVERSED) {
+            BOLD.remove_modifier(Modifier::REVERSED)
+        } else {
+            BOLD.patch(REVERSED)
+        };
+        line.push_span(part(skip..left));
+        line.push_span(Span::styled(part(left..right), highlight));
+        line.push_span(part(right..text.len()));
+    } else {
+        line.push_span(value.chars().skip(skip).collect::<String>());
+    }
+    (line, cursor)
+}
+
+fn controls(
+    buf: &mut Buffer,
+    area: Rect,
+    controls: &Controls<'_>,
+    focus: Focus,
+    dropdown: bool,
+    no_color: bool,
+) -> Option<Position> {
+    if controls.network_hint {
+        one(
+            buf,
+            inset(control_rect(area, 2), 1, 0),
+            Line::styled("⚠ Enter applies", WARNING),
+            no_color,
+        );
+    }
+    let mut cursor = None;
+    for id in ControlId::ALL {
+        let cell = control_rect(area, id.slot());
+        if cell.is_empty() {
+            continue;
+        }
+        let focused = focus == Focus::Control(id) && !dropdown;
+        let label = id.label();
+        one(buf, cell, label, no_color);
+        let box_area = inset(cell, cell_len(label) as u16, 0);
+        if box_area.width < 2 {
+            continue;
+        }
+        let inner = inset(box_area, 1, 1);
+        let field = &controls.fields[id as usize];
+        let invalid = matches!(field, Control::Input(input) if input.invalid);
+        let left = if invalid {
+            ERROR
+        } else if focused {
+            ACCENT
+        } else {
+            MUTED
+        };
+        let right = if invalid { ERROR } else { MUTED };
+        let attr = if no_color && invalid {
+            Style::new().add_modifier(Modifier::UNDERLINED)
+        } else {
+            Style::default()
+        };
+        let style = if focused && no_color {
+            attr.patch(BOLD).patch(REVERSED)
+        } else {
+            attr
+        };
+        one(buf, box_area, Line::styled("│", left), no_color);
+        one(
+            buf,
+            Rect {
+                x: box_area.right() - 1,
+                width: 1,
+                ..box_area
+            },
+            Line::styled("│", right),
+            no_color,
+        );
+        match field {
+            Control::Input(input) => {
+                let (line, caret) = super::input_line(inner, *input, focused, style);
+                draw_line(buf, inner, &line, no_color);
+                cursor = cursor.or(caret);
+            }
+            Control::Select(value) if !inner.is_empty() => {
+                let label = Line::styled(terminal_text(value), style);
+                let text = ellipsize_line(&label, usize::from(inner.width - 1));
+                draw_line(buf, inset(inner, 0, 1), &text, no_color);
+                one(
+                    buf,
+                    Rect {
+                        x: inner.right() - 1,
+                        width: 1,
+                        ..inner
+                    },
+                    Line::styled("▼", style),
+                    no_color,
+                );
+            }
+            Control::Select(_) => {}
+        }
+    }
+    cursor
+}
+
+fn rule(buf: &mut Buffer, area: Rect, no_color: bool) {
+    one(
+        buf,
+        area,
+        Line::styled("─".repeat(usize::from(area.width)), MUTED),
+        no_color,
+    );
+}
+fn region(
+    buf: &mut Buffer,
+    area: Rect,
+    lines: &[Line<'_>],
+    offset: usize,
+    focused: bool,
+    reverse: bool,
+    no_color: bool,
+) {
+    if area.is_empty() {
+        return;
+    }
+    rule(buf, area, no_color);
+    let content = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    let offset = offset.min(lines.len().saturating_sub(usize::from(content.height)));
+    for (i, line) in lines
+        .iter()
+        .skip(offset)
+        .take(usize::from(content.height))
+        .enumerate()
+    {
+        let row = Rect {
+            y: content.y + i as u16,
+            height: 1,
+            ..content
+        };
+        if focused {
+            one(buf, row, Line::styled("│", ACCENT), no_color);
+        }
+        let mut line = line.clone();
+        if focused && no_color {
+            line.style = line.style.patch(if reverse { REVERSED } else { BOLD });
+        }
+        draw_line(buf, inset(row, 1, 1), &line, no_color);
+    }
+    scrollbar(buf, content, offset, lines.len(), no_color);
+}
+
+fn dropdown_rect(area: Rect, grid: Rect, select: Dropdown<'_>) -> Rect {
+    const MAX_HEIGHT: usize = 12;
+    let anchor = control_rect(grid, select.control.slot());
+    if anchor.is_empty() || select.options.is_empty() {
+        return Rect::default();
+    }
+    let want = if select.control == ControlId::Indexer {
+        select
+            .options
+            .iter()
+            .map(|text| cell_len(text) + 6)
+            .max()
+            .unwrap_or(20)
+            .max(20)
+    } else {
+        20
+    };
+    let width = want.min(usize::from(area.width)) as u16;
+    if width < 3 {
+        return Rect::default();
+    }
+    let above = anchor.y - area.y;
+    let below = area
+        .bottom()
+        .saturating_sub(anchor.bottom().saturating_add(1));
+    let want = (select.options.len() + 2).min(MAX_HEIGHT);
+    let open_down = usize::from(below) >= want || below >= above;
+    let height = want.min(usize::from(if open_down { below } else { above })) as u16;
+    if height < 3 {
+        return Rect::default();
+    }
+    let x = anchor.x.min(area.right() - width);
+    let y = if open_down {
+        anchor.bottom()
+    } else {
+        anchor.y - height
+    };
+    Rect::new(x, y, width, height)
+}
+
+fn dropdown(frame: &mut Frame<'_>, outer: Rect, select: Dropdown<'_>, no_color: bool) {
+    if outer.is_empty() {
+        return;
+    }
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(color_style(MUTED, no_color));
+    let body = block.inner(outer);
+    frame.render_widget(Clear, outer);
+    frame.render_widget(block, outer);
+    let buf = frame.buffer_mut();
+    let room = usize::from(body.height);
+    let selected = select.selected.min(select.options.len() - 1);
+    let offset = select
+        .offset
+        .min(selected)
+        .max((selected + 1).saturating_sub(room));
+    for (i, option) in select.options.iter().skip(offset).take(room).enumerate() {
+        let row = Rect {
+            y: body.y + i as u16,
+            height: 1,
+            ..body
+        };
+        let focused = offset + i == selected;
+        let style = if focused {
+            color_style(BOLD.patch(REVERSED).patch(ACCENT), no_color)
+        } else {
+            Style::default()
+        };
+        if focused {
+            buf.set_style(row, style);
+        }
+        let content = inset(row, 1, u16::from(select.options.len() > room));
+        let line = Line::styled(terminal_text(option), style);
+        draw_line(
+            buf,
+            content,
+            &ellipsize_line(&line, usize::from(content.width)),
+            no_color,
+        );
+    }
+    scrollbar(buf, body, offset, select.options.len(), no_color);
+}
+
+pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
+    let area = frame.area();
+    let plan = view.measure(area);
+    let no_color = view.no_color;
+    let buf = frame.buffer_mut();
+    for (rect, line) in [
+        (plan.header, &view.header),
+        (plan.chips, &view.chips),
+        (plan.show_status, &view.show_status),
+        (plan.summary, &view.summary),
+    ] {
+        draw_line(buf, inset(rect, 1, 1), line, no_color);
+    }
+    let query_focused = view.focus == Focus::Query;
+    let prompt = if query_focused {
+        ACCENT.patch(BOLD)
+    } else {
+        BOLD
+    };
+    one(
+        buf,
+        inset(plan.query, 1, 0),
+        Line::styled("/", prompt),
+        no_color,
+    );
+    let input = inset(plan.query, 4, 1);
+    let (query, mut caret) = super::input_line(
+        input,
+        view.query,
+        query_focused,
+        if query_focused {
+            BOLD
+        } else {
+            Style::default()
+        },
+    );
+    draw_line(buf, input, &query, no_color);
+    if let Some(fields) = view.controls {
+        caret = caret.or(controls(
+            buf,
+            plan.controls,
+            fields,
+            view.focus,
+            view.dropdown.is_some(),
+            no_color,
+        ));
+    }
+    match view.body {
+        Body::Pane(lines) => {
+            let focused = view.focus == Focus::Pane;
+            if focused {
+                for y in plan.body.y..plan.body.bottom() {
+                    let row = Rect {
+                        y,
+                        height: 1,
+                        ..plan.body
+                    };
+                    one(buf, row, Line::styled("│", ACCENT), no_color);
+                }
+            }
+            let mut available = inset(plan.body, 1, 0);
+            take_top(&mut available, 1);
+            for line in lines {
+                if available.is_empty() {
+                    break;
+                }
+                let width = usize::from(available.width);
+                if line_width(line) <= width {
+                    draw_line(buf, take_top(&mut available, 1), line, no_color);
+                } else {
+                    for line in wrap_text(line, width)
+                        .iter()
+                        .take(usize::from(available.height))
+                    {
+                        draw_line(buf, take_top(&mut available, 1), line, no_color);
+                    }
+                }
+            }
+        }
+        Body::Table {
+            table,
+            cursor,
+            offset,
+        } => table.draw(
+            buf,
+            plan.body,
+            cursor,
+            offset,
+            view.focus == Focus::Results,
+            no_color,
+        ),
+    }
+    region(
+        buf,
+        plan.details,
+        view.details,
+        view.details_offset,
+        view.focus == Focus::Details,
+        true,
+        no_color,
+    );
+    region(
+        buf,
+        plan.status,
+        view.status,
+        view.status_offset,
+        view.focus == Focus::Status,
+        false,
+        no_color,
+    );
+    let mut selection = plan.selection;
+    if selection.height == 2 {
+        rule(buf, take_top(&mut selection, 1), no_color);
+    }
+    draw_line(buf, inset(selection, 1, 1), &view.selection, no_color);
+    let footer = fit(view.hints, usize::from(plan.footer.width));
+    draw_line(buf, inset(plan.footer, 1, 1), &footer, no_color);
+    if let Some(select) = view.dropdown {
+        dropdown(frame, plan.dropdown, select, no_color);
+    } else if !view.covered
+        && let Some(caret) = caret
+    {
+        frame.set_cursor_position(caret);
+    }
+    plan
+}

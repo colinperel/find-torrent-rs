@@ -1,0 +1,547 @@
+//! The aligned results table. The controller owns identities, cursor and picks.
+
+use super::presentation::{
+    ACCENT, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH,
+    REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING, color_style, draw_line,
+    ellipsize_line, line_width, protocol_text, quality_cell, release_quality, resolution,
+    scrollbar, shared_title_prefix, sort_header, title_cell,
+};
+use crate::{
+    formatting::{cell_len, compact_size, ellipsize, grouped, human_age, terminal_text},
+    models::{Release, ReleaseProtocol, SortOrder},
+};
+use chrono::{DateTime, Utc};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+};
+
+#[derive(Clone, Copy)]
+pub struct TableRow<'a> {
+    pub release: &'a Release,
+    pub position: usize,
+    pub picked: bool,
+    pub grabbed: bool,
+    pub suspect: bool,
+    pub in_library: bool,
+    pub group: GroupBadge,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GroupBadge {
+    #[default]
+    None,
+    Alternate,
+    Head {
+        size: usize,
+        expanded: bool,
+        folded_picks: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct TableView<'a> {
+    pub rows: &'a [TableRow<'a>],
+    pub now: DateTime<Utc>,
+    pub show_protocol: bool,
+    pub show_library: bool,
+    pub library_pending: bool,
+    pub settled: bool,
+    /// Only while waiting for the first indexer (not during name resolution).
+    pub skeleton: bool,
+    pub sort_order: SortOrder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Columns {
+    pub layout: ColumnLayout,
+    pub quality: usize,
+    pub indexer: usize,
+}
+
+impl TableView<'_> {
+    /// Streaming widths are fixed at their baseline until the search settles.
+    pub fn columns(&self, width: usize) -> Columns {
+        let mut layout = ColumnLayout::for_width(width, self.show_protocol, self.show_library);
+        let mut quality = TuiWidth::QUALITY_CELLS;
+        let mut indexer = TuiWidth::INDEXER_CELLS;
+        if self.settled && width > TuiWidth::QUALITY {
+            let title_min = if layout.show_quality {
+                TuiWidth::QUALITY_TITLE_MIN
+            } else {
+                TuiWidth::TITLE_FLOOR
+            };
+            let mut spare = layout.title.saturating_sub(title_min);
+            if layout.show_quality {
+                let measured = self
+                    .rows
+                    .iter()
+                    .map(|row| line_width(&release_quality(&row.release.title)))
+                    .max()
+                    .unwrap_or_default();
+                let extra = measured
+                    .saturating_sub(quality)
+                    .min(spare)
+                    .min(TuiWidth::QUALITY_MAX_CELLS - quality);
+                quality += extra;
+                spare -= extra;
+                layout.title -= extra;
+            }
+            if layout.show_indexer {
+                let measured = self
+                    .rows
+                    .iter()
+                    .map(|row| cell_len(&terminal_text(&row.release.indexer)))
+                    .max()
+                    .unwrap_or_default();
+                let extra = measured
+                    .saturating_sub(indexer)
+                    .min(spare)
+                    .min(TuiWidth::INDEXER_MAX_CELLS - indexer);
+                indexer += extra;
+                layout.title -= extra;
+            }
+        }
+        Columns {
+            layout,
+            quality,
+            indexer,
+        }
+    }
+}
+
+fn row_title(row: &TableRow<'_>, prefix: &str, columns: Columns) -> Line<'static> {
+    let badge = match row.group {
+        GroupBadge::None => String::new(),
+        GroupBadge::Alternate => "↳ ".to_owned(),
+        GroupBadge::Head {
+            size,
+            expanded,
+            folded_picks,
+        } => {
+            let mut badge = format!("{}{size} ", if expanded { '▾' } else { '▸' });
+            if folded_picks > 0 {
+                badge.push_str(&format!(
+                    "[{folded_picks} alt{} picked] ",
+                    if folded_picks == 1 { "" } else { "s" }
+                ));
+            }
+            badge
+        }
+    };
+    let style = if !row.release.can_grab() {
+        MUTED
+    } else if row.picked {
+        ACCENT
+    } else if row.suspect {
+        ERROR
+    } else {
+        Style::default()
+    };
+    let mut text = title_cell(
+        &row.release.title,
+        prefix,
+        columns.layout.title.saturating_sub(cell_len(&badge)).max(1),
+        style,
+        columns.layout.show_quality.then_some(columns.quality),
+        true,
+    );
+    if !badge.is_empty() {
+        text.spans.insert(0, Span::styled(badge, MUTED));
+    }
+    text
+}
+
+fn mark(row: &TableRow<'_>) -> Span<'static> {
+    let (glyph, style) = if !row.release.can_grab() && !row.suspect {
+        (NOT_GRABBABLE_GLYPH, MUTED)
+    } else if !row.release.can_grab() {
+        (SUSPECT_GLYPH, ERROR.patch(BOLD))
+    } else if row.picked {
+        (SELECTED_GLYPH, ACCENT)
+    } else if row.grabbed {
+        (GRABBED_GLYPH, SUCCESS)
+    } else if row.suspect {
+        (SUSPECT_GLYPH, ERROR.patch(BOLD))
+    } else {
+        ("", Style::default())
+    };
+    Span::styled(glyph, style)
+}
+
+fn seed_styles(rows: &[TableRow<'_>]) -> Vec<Style> {
+    let mut ranked: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.release.protocol == ReleaseProtocol::Torrent)
+        .filter_map(|(index, row)| row.release.seeders.as_ref().map(|seeders| (seeders, index)))
+        .collect();
+    ranked.sort_unstable();
+    let count = ranked.len();
+    let top = count.div_ceil(10).max(1);
+    let bottom = count.div_ceil(4).max(1);
+    let mut styles = vec![Style::default(); rows.len()];
+    for (rank, (_, index)) in ranked.into_iter().enumerate() {
+        styles[index] = if rank >= count.saturating_sub(top) {
+            SUCCESS.patch(BOLD)
+        } else if rank >= count / 2 {
+            SUCCESS
+        } else if rank < bottom {
+            MUTED
+        } else {
+            Style::default()
+        };
+    }
+    styles
+}
+
+/// Cell content plus its width and alignment. Gaps are part of the budget.
+struct Cell(Line<'static>, usize, Alignment);
+#[derive(Clone, Copy)]
+enum Alignment {
+    Flush,
+    Left,
+    Right,
+}
+
+impl Cell {
+    fn left(line: Line<'static>, width: usize) -> Self {
+        Self(line, width + 1, Alignment::Left)
+    }
+    fn right(line: Line<'static>, width: usize) -> Self {
+        Self(line, width + 1, Alignment::Right)
+    }
+    fn flush(line: Line<'static>) -> Self {
+        Self(line, 1, Alignment::Flush)
+    }
+    fn add_to(self, row: &mut Line<'static>) {
+        let Self(line, width, align) = self;
+        let content = width - usize::from(!matches!(align, Alignment::Flush));
+        let cropped = if line_width(&line) > content {
+            ellipsize_line(&line, content)
+        } else {
+            line
+        };
+        let gap = width - line_width(&cropped).min(width);
+        let before = match align {
+            Alignment::Flush => 0,
+            Alignment::Left => 1,
+            Alignment::Right => gap,
+        };
+        row.push_span(" ".repeat(before));
+        for mut span in cropped.spans {
+            span.style = cropped.style.patch(span.style);
+            row.push_span(span);
+        }
+        row.push_span(" ".repeat(gap.saturating_sub(before)));
+    }
+}
+
+struct TableColumns {
+    columns: Columns,
+    protocol: bool,
+    library: bool,
+    sort: SortOrder,
+    title_width: usize,
+}
+
+impl TableColumns {
+    fn header(&self) -> Line<'static> {
+        let layout = self.columns.layout;
+        let label = |text, key| {
+            let mut line = Line::raw(text);
+            if let Some((col, glyph)) = sort_header(self.sort)
+                && key == col
+            {
+                line.push_span(Span::styled(glyph, BOLD));
+            }
+            line
+        };
+        let mut line = Line::default().style(BOLD.add_modifier(Modifier::UNDERLINED));
+        Cell::right(Line::raw("#"), 3).add_to(&mut line);
+        Cell::left(Line::default(), 1).add_to(&mut line);
+        if self.library {
+            Cell::flush(Line::raw(LIB_GLYPH)).add_to(&mut line);
+        }
+        Cell::left(label("Title", "title"), self.title_width).add_to(&mut line);
+        Cell::left(
+            label(
+                if layout.show_quality {
+                    "Quality"
+                } else {
+                    "Res"
+                },
+                "quality",
+            ),
+            self.quality_width(),
+        )
+        .add_to(&mut line);
+        if layout.show_indexer {
+            Cell::left(label("Indexer", "indexer"), self.columns.indexer).add_to(&mut line);
+        }
+        if self.protocol {
+            Cell::left(
+                Line::raw(if layout.proto_word { "Proto" } else { "P" }),
+                self.protocol_width(),
+            )
+            .add_to(&mut line);
+        }
+        Cell::right(label("Seed", "seed"), TuiWidth::SEED_CELLS).add_to(&mut line);
+        if layout.show_leech {
+            Cell::right(Line::raw("Leech"), TuiWidth::SEED_CELLS).add_to(&mut line);
+        }
+        Cell::right(label("Size", "size"), TuiWidth::SIZE_CELLS).add_to(&mut line);
+        if layout.show_age {
+            Cell::right(label("Age", "age"), TuiWidth::AGE_CELLS).add_to(&mut line);
+        }
+        line
+    }
+
+    fn protocol_width(&self) -> usize {
+        if self.columns.layout.proto_word { 7 } else { 1 }
+    }
+    fn quality_width(&self) -> usize {
+        if self.columns.layout.show_quality {
+            self.columns.quality
+        } else {
+            TuiWidth::RES_CELLS
+        }
+    }
+
+    fn row(
+        &self,
+        data: &TableRow<'_>,
+        title: Line<'static>,
+        pending: bool,
+        seed: Style,
+        now: DateTime<Utc>,
+    ) -> Line<'static> {
+        let layout = self.columns.layout;
+        let release = data.release;
+        let grabbable = release.can_grab();
+        let muted = if grabbable { Style::default() } else { MUTED };
+        let mut line = Line::default();
+        Cell::right(Line::styled(data.position.to_string(), MUTED), 3).add_to(&mut line);
+        Cell::left(Line::from(mark(data)), 1).add_to(&mut line);
+        if self.library {
+            let badge = if pending {
+                Line::styled("…", MUTED)
+            } else if data.in_library {
+                Line::styled(LIB_GLYPH, WARNING)
+            } else {
+                Line::default()
+            };
+            Cell::flush(badge).add_to(&mut line);
+        }
+        Cell::left(title, self.title_width).add_to(&mut line);
+        let quality = if layout.show_quality {
+            let mut quality = quality_cell(&release.title, self.columns.quality);
+            if !grabbable {
+                for span in &mut quality.spans {
+                    span.style = MUTED;
+                }
+            }
+            quality
+        } else if let Some(label) = resolution(&release.title) {
+            let style = if !grabbable {
+                MUTED
+            } else if label == "CAM" {
+                ERROR.patch(BOLD)
+            } else {
+                BOLD.fg(Color::Cyan)
+            };
+            Line::styled(label, style)
+        } else {
+            Line::styled("—", MUTED)
+        };
+        Cell::left(quality, self.quality_width()).add_to(&mut line);
+        if layout.show_indexer {
+            let name = ellipsize(&terminal_text(&release.indexer), self.columns.indexer);
+            Cell::left(Line::styled(name, MUTED), self.columns.indexer).add_to(&mut line);
+        }
+        if self.protocol {
+            let (word, style) = protocol_text(release.protocol);
+            Cell::left(
+                Line::styled(if layout.proto_word { word } else { &word[..1] }, style),
+                self.protocol_width(),
+            )
+            .add_to(&mut line);
+        }
+        let count = match (release.protocol, release.seeders.as_ref()) {
+            (ReleaseProtocol::Usenet, _) => Line::styled("–", MUTED),
+            (ReleaseProtocol::Torrent, Some(count)) => {
+                Line::styled(grouped(count), if grabbable { seed } else { MUTED })
+            }
+            _ => Line::styled("?", MUTED),
+        };
+        Cell::right(count, TuiWidth::SEED_CELLS).add_to(&mut line);
+        if layout.show_leech {
+            let leech = match (release.protocol, release.leechers.as_ref()) {
+                (ReleaseProtocol::Usenet, _) => Line::styled("–", MUTED),
+                (_, Some(count)) => Line::styled(grouped(count), muted),
+                _ => Line::styled("?", MUTED),
+            };
+            Cell::right(leech, TuiWidth::SEED_CELLS).add_to(&mut line);
+        }
+        Cell::right(
+            Line::styled(compact_size(release.size_bytes.as_ref()), muted),
+            TuiWidth::SIZE_CELLS,
+        )
+        .add_to(&mut line);
+        if layout.show_age {
+            Cell::right(
+                Line::styled(human_age(release.published, now), MUTED),
+                TuiWidth::AGE_CELLS,
+            )
+            .add_to(&mut line);
+        }
+        line
+    }
+
+    fn skeleton(&self, index: usize) -> Line<'static> {
+        let layout = self.columns.layout;
+        let title = [100, 72, 88, 60, 80, 50, 74, 64];
+        let indexer = [100, 72, 100, 80, 94, 65, 94, 86];
+        let filler = |n| Line::styled("-".repeat(n), MUTED);
+        let mut line = Line::default();
+        Cell::right(Line::default(), 3).add_to(&mut line);
+        Cell::left(Line::default(), 1).add_to(&mut line);
+        if self.library {
+            Cell::flush(Line::styled("·", MUTED)).add_to(&mut line);
+        }
+        Cell::left(
+            filler((layout.title * title[index] / 100).max(8)),
+            self.title_width,
+        )
+        .add_to(&mut line);
+        Cell::left(
+            filler(if layout.show_quality { 11 } else { 4 }),
+            self.quality_width(),
+        )
+        .add_to(&mut line);
+        if layout.show_indexer {
+            Cell::left(
+                filler((TuiWidth::INDEXER_CELLS * indexer[index] / 100).max(4)),
+                self.columns.indexer,
+            )
+            .add_to(&mut line);
+        }
+        if self.protocol {
+            Cell::left(
+                filler(if layout.proto_word { 4 } else { 1 }),
+                self.protocol_width(),
+            )
+            .add_to(&mut line);
+        }
+        Cell::right(filler(3), TuiWidth::SEED_CELLS).add_to(&mut line);
+        if layout.show_leech {
+            Cell::right(filler(2), TuiWidth::SEED_CELLS).add_to(&mut line);
+        }
+        Cell::right(filler(4), TuiWidth::SIZE_CELLS).add_to(&mut line);
+        if layout.show_age {
+            Cell::right(filler(2), TuiWidth::AGE_CELLS).add_to(&mut line);
+        }
+        line
+    }
+}
+
+/// A width-specific snapshot of cell text, not a copy of session state.
+/// Replace it on row/mark/column changes; reuse for cursor, scrolling, focus
+/// and status-only paints. A different height does not require preparation.
+pub struct PreparedTable {
+    header: Line<'static>,
+    rows: Vec<Line<'static>>,
+    skeleton: bool,
+}
+
+impl TableView<'_> {
+    pub fn prepare(self, width: usize) -> PreparedTable {
+        let columns = self.columns(width);
+        let prefix = shared_title_prefix(self.rows.iter().map(|row| row.release.title.as_str()));
+        let titles: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| row_title(row, &prefix, columns))
+            .collect();
+        let measured = titles
+            .iter()
+            .map(line_width)
+            .max()
+            .unwrap_or_default()
+            .max("Title".len() + usize::from(self.sort_order == SortOrder::Title));
+        let narrow = !self.rows.is_empty() && width <= TuiWidth::QUALITY;
+        let table = TableColumns {
+            columns,
+            protocol: self.show_protocol,
+            library: self.show_library,
+            sort: self.sort_order,
+            title_width: if narrow {
+                columns.layout.title.min(measured)
+            } else {
+                columns.layout.title
+            },
+        };
+        let skeleton = self.rows.is_empty() && self.skeleton;
+        let rows = if skeleton {
+            (0..8).map(|index| table.skeleton(index)).collect()
+        } else {
+            self.rows
+                .iter()
+                .zip(titles)
+                .zip(seed_styles(self.rows))
+                .map(|((row, title), seed)| {
+                    table.row(row, title, self.library_pending, seed, self.now)
+                })
+                .collect()
+        };
+        PreparedTable {
+            header: table.header(),
+            rows,
+            skeleton,
+        }
+    }
+}
+
+impl PreparedTable {
+    pub(super) fn draw(
+        &self,
+        buf: &mut Buffer,
+        area: Rect,
+        cursor: Option<usize>,
+        offset: usize,
+        focused: bool,
+        no_color: bool,
+    ) {
+        if area.is_empty() {
+            return;
+        }
+        let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+        let visible = usize::from(body.height);
+        let count = self.rows.len();
+        let offset = offset.min(count.saturating_sub(visible));
+        let row_area = |y| Rect::new(area.x, y, area.width.saturating_sub(1), 1);
+        draw_line(buf, row_area(area.y), &self.header, no_color);
+        for (i, row) in self.rows.iter().skip(offset).take(visible).enumerate() {
+            let rect = row_area(body.y + i as u16);
+            if !self.skeleton && cursor == Some(offset + i) {
+                let mut cursor = BOLD;
+                if focused {
+                    cursor = cursor.patch(REVERSED).fg(Color::Magenta);
+                }
+                let cursor = color_style(cursor, no_color);
+                buf.set_style(rect, cursor);
+                let mut line = row.clone();
+                line.style = cursor;
+                for span in &mut line.spans {
+                    span.style = Style::default();
+                }
+                draw_line(buf, rect, &line, no_color);
+            } else {
+                draw_line(buf, rect, row, no_color);
+            }
+        }
+        scrollbar(buf, body, offset, count, no_color);
+    }
+}

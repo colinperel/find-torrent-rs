@@ -1,0 +1,534 @@
+//! Fit release names without losing the tokens that distinguish them.
+
+use super::{BOLD, shown_quality};
+use crate::{
+    formatting::{cell_len, ellipsize, ellipsize_middle, terminal_text},
+    titles::{
+        QUALITY_GROUPS, QualityToken, kind_marker, leading_kind_token, parsed_title,
+        quality_labels, quality_tokens, release_token_spans,
+    },
+};
+use ratatui::{
+    style::{Color, Style},
+    text::{Line, Span},
+};
+use regex::Regex;
+use std::sync::LazyLock;
+
+const SEP: [char; 4] = [' ', '.', '-', '_'];
+const OPEN: [char; 3] = ['(', '[', '{'];
+const CLOSE: [char; 3] = [')', ']', '}'];
+
+fn title_source(raw: &str) -> (String, bool) {
+    let bounded = parsed_title(raw);
+    if bounded.len() == raw.len() {
+        return (terminal_text(raw), false);
+    }
+    let spans = release_token_spans(bounded);
+    let head = spans
+        .iter()
+        .rev()
+        .nth(1)
+        .map_or("", |&(_, end)| &bounded[..end]);
+    (terminal_text(head), true)
+}
+
+pub fn shared_title_prefix<'a>(titles: impl IntoIterator<Item = &'a str>) -> String {
+    let titles: Vec<_> = titles
+        .into_iter()
+        .map(|title| title_source(title).0)
+        .collect();
+    let [first, rest @ ..] = titles.as_slice() else {
+        return String::new();
+    };
+    if rest.is_empty() {
+        return String::new();
+    }
+    let mut shared = first.as_str();
+    for title in rest {
+        let count: usize = shared
+            .chars()
+            .zip(title.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum();
+        shared = &shared[..count];
+        if shared.is_empty() {
+            return String::new();
+        }
+    }
+    // A quality token that straddles the shared prefix must remain whole.
+    let quality_start = titles
+        .iter()
+        .filter_map(|title| {
+            let probe = parsed_title(title).replace('_', " ");
+            QUALITY_GROUPS
+                .iter()
+                .flatten()
+                .filter_map(|(pattern, _)| {
+                    pattern
+                        .find(&probe)
+                        .ok()
+                        .flatten()
+                        .map(|found| found.start())
+                })
+                .min()
+        })
+        .min()
+        .unwrap_or(shared.len());
+    // The earliest pattern matched on another row can only cut inside the
+    // common prefix if it is also a UTF-8 boundary on the first row.
+    let head = &shared[..quality_start.min(shared.len())];
+    let Some(cut) = head.rfind(SEP) else {
+        return String::new();
+    };
+    let prefix = &shared[..cut + 1];
+    if cell_len(prefix.trim()) < 8
+        || titles.iter().any(|title| {
+            let rest = title[prefix.len()..].trim();
+            rest.is_empty() || shared.contains(rest)
+        })
+    {
+        return String::new();
+    }
+    prefix.to_owned()
+}
+
+pub fn resolution(title: &str) -> Option<String> {
+    let labels = quality_labels(title);
+    if labels.get("source") == Some(&"CAM/TS") {
+        return Some("CAM".to_owned());
+    }
+    match *labels.get("resolution")? {
+        "SD" => quality_tokens(title)
+            .into_iter()
+            .find(|token| token.label == "SD")
+            .map(|token| title[token.start..token.end].to_lowercase()),
+        label => Some(label.to_owned()),
+    }
+}
+
+fn group_start(title: &str, tokens: &[QualityToken]) -> usize {
+    static GROUP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"-(?:\[[^\]]*\]|[A-Za-z0-9]+)$").expect("static group pattern")
+    });
+    GROUP.find(title).map_or(title.len(), |group| {
+        let start = group.start();
+        if tokens
+            .iter()
+            .any(|token| token.start < start && start < token.end)
+        {
+            title.len()
+        } else {
+            start
+        }
+    })
+}
+
+fn title_spans(title: &str) -> Vec<(usize, usize)> {
+    let group = group_start(title, &quality_tokens(title));
+    let mut spans = release_token_spans(title);
+    spans.retain(|&(_, end)| end <= group);
+    if group < title.len() {
+        spans.push((group, title.len()));
+    }
+    spans
+}
+
+fn join_cut(mut left: &str, mut right: &str) -> String {
+    loop {
+        let head = left.trim_end_matches(SEP);
+        let tail = right.trim_start_matches(SEP);
+        let opener = head
+            .chars()
+            .next_back()
+            .and_then(|c| OPEN.iter().position(|&open| c == open));
+        if let Some(i) = opener
+            && (tail.is_empty() || tail.starts_with(CLOSE[i]))
+        {
+            left = &head[..head.len() - 1];
+            right = tail.get(1..).unwrap_or_default();
+            continue;
+        }
+        if head.is_empty() || tail.is_empty() || opener.is_some() || tail.starts_with(CLOSE) {
+            return [head, tail].concat();
+        }
+        let left_gap = &left[head.len()..];
+        let right_gap = &right[..right.len() - tail.len()];
+        let gap = [left_gap, right_gap].concat();
+        let marks = gap.replace(' ', "");
+        let separator = match marks.chars().next() {
+            None => gap.get(..1).unwrap_or_default().to_owned(),
+            Some(mark) if marks.chars().all(|c| c == mark) => format!(
+                "{}{mark}{}",
+                if gap.starts_with(' ') { " " } else { "" },
+                if gap.ends_with(' ') { " " } else { "" }
+            ),
+            _ if !right_gap.trim().is_empty() => right_gap.to_owned(),
+            _ => left_gap.to_owned(),
+        };
+        return [head, &separator, tail].concat();
+    }
+}
+
+fn drop_runs(text: &str, mut drops: Vec<(usize, usize, bool)>) -> String {
+    if drops.is_empty() {
+        return text.to_owned();
+    }
+    drops.sort_unstable();
+    let mut runs: Vec<(usize, usize, bool)> = Vec::new();
+    for (start, end, elide) in drops {
+        if let Some(last) = runs.last_mut()
+            && (start <= last.1 || text[last.1..start].chars().all(|c| SEP.contains(&c)))
+        {
+            last.1 = last.1.max(end);
+            last.2 |= elide;
+        } else {
+            runs.push((start, end, elide));
+        }
+    }
+    let mut shown = String::new();
+    let mut cursor = 0;
+    for (i, (mut start, mut end, elide)) in runs.into_iter().enumerate() {
+        let before = start > cursor && text[..start].ends_with(SEP);
+        let after = text[end..].starts_with(SEP);
+        if before {
+            start -= 1;
+        }
+        if after
+            && if elide {
+                !text[end..].starts_with('-')
+            } else {
+                !before
+            }
+        {
+            end += 1;
+        }
+        let piece = &text[cursor..start];
+        shown = if i == 0 {
+            piece.to_owned()
+        } else {
+            join_cut(&shown, piece)
+        };
+        if elide {
+            shown = join_cut(&shown, "…");
+        }
+        cursor = end;
+    }
+    join_cut(&shown, &text[cursor..])
+}
+
+fn unpaired(title: &str) -> Vec<usize> {
+    let mut open = Vec::new();
+    let mut bad = Vec::new();
+    for (i, c) in title.char_indices() {
+        if let Some(kind) = OPEN.iter().position(|&bracket| c == bracket) {
+            open.push((kind, i));
+        } else if let Some(kind) = CLOSE.iter().position(|&bracket| c == bracket) {
+            if open.last().is_some_and(|&(last, _)| last == kind) {
+                open.pop();
+            } else {
+                bad.push(i);
+            }
+        }
+    }
+    bad.extend(open.into_iter().map(|(_, i)| i));
+    bad.sort_unstable();
+    bad
+}
+
+fn drop_unpaired(text: &str) -> String {
+    let indices = unpaired(text);
+    let Some(&first) = indices.first() else {
+        return text.to_owned();
+    };
+    let mut shown = text[..first].to_owned();
+    let mut end = first + 1;
+    for stop in indices.into_iter().skip(1).chain([text.len()]) {
+        if stop > end || stop == text.len() {
+            let mut piece = &text[end..stop];
+            if shown.is_empty() || shown.ends_with(SEP) || shown.ends_with('…') {
+                piece = piece.trim_start_matches(SEP);
+            }
+            if piece.is_empty() || piece.starts_with('…') {
+                shown.truncate(shown.trim_end_matches(SEP).len());
+            }
+            shown.push_str(piece);
+        }
+        end = stop + 1;
+    }
+    shown
+}
+
+fn remove_literal_ellipses(text: &str) -> String {
+    static ELLIPSIS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[ ._\-]*(?:…[ ._\-]*)+").expect("static ellipsis pattern"));
+    let mut shown = String::new();
+    let mut cursor = 0;
+    for mark in ELLIPSIS.find_iter(text) {
+        shown.push_str(&text[cursor..mark.start()]);
+        if mark.start() > 0 && mark.end() < text.len() {
+            shown.push(mark.as_str().chars().find(|&c| c != '…').unwrap_or(' '));
+        }
+        cursor = mark.end();
+    }
+    shown.push_str(&text[cursor..]);
+    shown
+}
+
+fn token_ellipsis(text: &str, limit: usize) -> Option<String> {
+    if cell_len(text) <= limit {
+        return Some(text.to_owned());
+    }
+    let spans = title_spans(text);
+    let head_tail: Vec<_> = spans
+        .iter()
+        .map(|&(start, _)| {
+            let head = text[..start].trim_end_matches(SEP);
+            let tail = &text[start..];
+            (head, tail, cell_len(head), cell_len(tail))
+        })
+        .collect();
+    // Prefer most retained cells, then balanced ends, then the later cut.
+    let mut best = None;
+    for (start, &(_, _, head, _)) in head_tail.iter().enumerate().skip(1) {
+        for (end, &(_, _, _, tail)) in head_tail.iter().enumerate().skip(start + 1) {
+            let width = head + 1 + tail;
+            if width <= limit {
+                let candidate = (width, std::cmp::Reverse(head.abs_diff(tail)), start, end);
+                best = Some(best.map_or(candidate, |best| candidate.max(best)));
+                break;
+            }
+        }
+    }
+    best.map(|(_, _, start, end)| [head_tail[start].0, "…", head_tail[end].1].concat())
+}
+
+fn shorten_before_year(text: &str, limit: usize) -> Option<String> {
+    static YEAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:19|20)\d{2}\b").expect("static year pattern"));
+    let name = text[..YEAR.find(text)?.start()].trim_end_matches(SEP);
+    let suffix = &text[name.len()..];
+    let budget = limit.saturating_sub(cell_len(suffix));
+    if budget < 3 || title_spans(name).len() < 2 {
+        return None;
+    }
+    let fitted = token_ellipsis(name, budget)?;
+    Some(fitted + suffix)
+}
+
+fn fit_title(title: &str, prefix: &str, limit: usize, quality_limit: Option<usize>) -> String {
+    let (text, capped) = title_source(title);
+    let body = text.strip_prefix(prefix).unwrap_or(&text);
+    let offset = text.len() - body.len();
+    let found = quality_tokens(&text);
+    let group = group_start(&text, &found);
+    let tokens: Vec<_> = found
+        .into_iter()
+        .filter(|token| token.start >= offset && token.end <= group)
+        .collect();
+    let represented = quality_limit.map(|width| shown_quality(title, width).0);
+    let cam = represented.is_none() && resolution(title).as_deref() == Some("CAM");
+    let mut drops: Vec<_> = tokens
+        .iter()
+        .filter(|token| match &represented {
+            Some(labels) => labels.iter().any(|&(role, _)| role == token.role),
+            None => token.role == "resolution" || (cam && token.label == "CAM/TS"),
+        })
+        .map(|token| (token.start - offset, token.end - offset, false))
+        .collect();
+    let mut shown = drop_runs(body, drops.clone());
+    if represented.is_none() {
+        for role in ["audio", "codec"] {
+            if cell_len(&shown) <= limit {
+                break;
+            }
+            drops.extend(
+                tokens
+                    .iter()
+                    .filter(|token| {
+                        token.role == role
+                            && (token.start == offset
+                                || !text[..token.start].ends_with(char::is_alphanumeric))
+                            && !text[token.end..].starts_with(char::is_alphanumeric)
+                    })
+                    .map(|token| (token.start - offset, token.end - offset, true)),
+            );
+            shown = drop_runs(body, drops.clone());
+        }
+    }
+    let ellipses = |s: &str| s.matches('…').count();
+    if !capped && cell_len(&shown) <= limit && ellipses(&shown) <= ellipses(body).max(1) {
+        return shown;
+    }
+    for drop in &mut drops {
+        drop.2 = false;
+    }
+    shown = drop_runs(body, drops);
+    if capped || cell_len(&shown) > limit {
+        shown = remove_literal_ellipses(&shown);
+    }
+    if !capped {
+        if cell_len(&shown) > limit
+            && let Some(shortened) = shorten_before_year(&shown, limit)
+        {
+            return shortened;
+        }
+        if let Some(fitted) = token_ellipsis(&shown, limit) {
+            return fitted;
+        }
+    }
+    let words = title_spans(&shown);
+    for &(_, end) in words.iter().rev() {
+        let head = &shown[..end];
+        if cell_len(head) < limit {
+            return head.to_owned() + "…";
+        }
+    }
+    let head = words
+        .first()
+        .map_or(shown.as_str(), |&(_, end)| &shown[..end]);
+    if capped {
+        if limit > 1 {
+            ellipsize(&(head.to_owned() + "…"), limit)
+        } else {
+            "…".to_owned()
+        }
+    } else {
+        ellipsize_middle(head, limit)
+    }
+}
+
+fn balanced(title: &str) -> bool {
+    let mut stack = Vec::new();
+    for byte in title.bytes() {
+        match byte {
+            b'(' => stack.push(b')'),
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b')' | b']' | b'}' if stack.pop() != Some(byte) => return false,
+            _ => {}
+        }
+    }
+    stack.is_empty()
+}
+
+fn display_title(title: &str, prefix: &str, limit: usize, quality_limit: Option<usize>) -> String {
+    let mut fitted = fit_title(title, prefix, limit, quality_limit);
+    if fitted.bytes().any(|b| b"()[]{}".contains(&b)) && balanced(title) {
+        fitted = drop_unpaired(&fitted);
+    }
+    if fitted.is_empty() && limit > 0 {
+        fitted.push('…');
+    }
+    fitted
+}
+
+/// `quality_limit` is present only when the aligned Quality column is shown.
+/// The caller accounts for the independent group badge and cell gap.
+pub fn title_cell(
+    title: &str,
+    prefix: &str,
+    limit: usize,
+    style: Style,
+    quality_limit: Option<usize>,
+    show_kind: bool,
+) -> Line<'static> {
+    static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:web-?dl|webrip|bluray|telesync)\b").expect("static source pattern")
+    });
+    let marker = if show_kind {
+        kind_marker(title, false)
+    } else {
+        String::new()
+    };
+    let mut display = display_title(title, prefix, limit, quality_limit);
+    if !marker.is_empty()
+        && !leading_kind_token(&display).is_some_and(|token| kind_marker(token, false) == marker)
+    {
+        let lead = format!("{marker} ");
+        display = display_title(
+            title,
+            prefix,
+            limit.saturating_sub(cell_len(&lead)).max(1),
+            quality_limit,
+        );
+        display.insert_str(0, &lead);
+    }
+    let mut line = Line::default().style(style);
+    if quality_limit.is_none()
+        && let Some(found) = SOURCE.find(&display)
+    {
+        line.push_span(display[..found.start()].to_owned());
+        line.push_span(Span::styled(
+            found.as_str().to_owned(),
+            BOLD.fg(Color::Cyan),
+        ));
+        line.push_span(display[found.end()..].to_owned());
+    } else {
+        line.push_span(display);
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{display_title, shared_title_prefix};
+    use crate::formatting::cell_len;
+
+    #[test]
+    fn release_rows_drop_only_whole_metadata_and_keep_identity() {
+        for (title, width, quality, expected) in [
+            (
+                "Alpha.Beta.Gamma.2024.WEB-DL-GRP",
+                28,
+                None,
+                "Alpha…Gamma.2024.WEB-DL-GRP",
+            ),
+            (
+                "Movie.2024.2160p.WEB-DL.DV.P5.HDR10+.HEVC.Atmos-GRP",
+                42,
+                Some(30),
+                "Movie.2024.HEVC.Atmos-GRP",
+            ),
+            (
+                "Movie [(2160p)] 2024 x264-GRP",
+                100,
+                Some(30),
+                "Movie 2024-GRP",
+            ),
+            (
+                "Movie.2019.2160p.BluRay.TrueHD.Atmos.7.1.2ch.HEVC-GRP",
+                27,
+                None,
+                "Movie.2019.BluRay…HEVC-GRP",
+            ),
+            (
+                "Movie.Name.2024.(Unrated.Extended.Collectors.Edition).BluRay-GRP",
+                46,
+                None,
+                "Movie.Name.2024…Collectors.Edition.BluRay-GRP",
+            ),
+            (
+                "Movie.2024.1080p.WEB-DL.x264-[DTS]",
+                42,
+                Some(30),
+                "Movie.2024-[DTS]",
+            ),
+        ] {
+            assert_eq!(
+                display_title(title, "", width, quality),
+                expected,
+                "{title}"
+            );
+        }
+        let prefix = shared_title_prefix([
+            "架空架空架空.Show.2024.H.264-GRP",
+            "架空架空架空.Show.2024.H.265-ALT",
+        ]);
+        assert_eq!(prefix, "架空架空架空.Show.2024.");
+        let long = "Movie.DV.".repeat(10_000);
+        let fitted = display_title(&long, "", 40, None);
+        assert!(fitted.ends_with('…') && cell_len(&fitted) <= 40);
+    }
+}

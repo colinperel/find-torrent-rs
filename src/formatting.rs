@@ -304,7 +304,7 @@ fn quantized_size(n: &BigUint, compact: bool) -> Option<String> {
     }
     unreachable!("last unit is unbounded")
 }
-fn size(n: &BigUint, compact: bool) -> String {
+pub(crate) fn size(n: &BigUint, compact: bool) -> String {
     quantized_size(n, compact).unwrap_or_else(|| {
         // The coefficient does not fit the Decimal context. Keep human output
         // short and clearly approximate; the domain still holds the exact value.

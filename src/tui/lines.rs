@@ -1,0 +1,678 @@
+//! Text for main-screen chrome, status and message panes.
+
+use super::{
+    presentation::{
+        ACCENT, BOLD, ColumnLayout, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, REVERSED,
+        SELECTED_GLYPH, SPINNER_FRAMES, TuiWidth, WARNING, ellipsize_line, hanging_indent,
+        line_width, release_meta, release_quality, sort_header, suspect_warning, wrap_text,
+    },
+    rows::RowModel,
+    search::INDEXER_RESOLVE_TIMEOUT,
+    state::{
+        PROTOCOL_CYCLE, SearchOutcome, SearchPhase, SearchRequest, Searching, TuiFilters,
+        cycle_next,
+    },
+};
+use crate::{
+    client::REQUEST_TIMEOUT,
+    formatting::{cell_len, ellipsize, grouped, human_age, human_size, terminal_text},
+    library::LibraryScan,
+    models::{
+        DEFAULT_MIN_SEEDERS, IndexerRef, ProtocolFilter, RESOLUTIONS, Release, SortOrder,
+        invalid_rows_note,
+    },
+    results::Suspicion,
+    titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
+};
+use chrono::{DateTime, Utc};
+use ratatui::text::{Line, Span};
+use std::{path::Path, time::Duration};
+
+const APP_NAME: &str = "find-torrent";
+
+pub fn header_line(
+    width: usize,
+    splash: bool,
+    probe_error: Option<&str>,
+    indexer_count: Option<usize>,
+    library: Option<&LibraryScan>,
+    rescanning: bool,
+) -> Line<'static> {
+    let mut header = Line::from(Span::styled(APP_NAME, BOLD));
+    let room = width.saturating_sub(APP_NAME.len() + 3);
+    if splash || room == 0 {
+        return header;
+    }
+    let mut context = Line::default();
+    if probe_error.is_some() {
+        context.push_span(Span::styled("prowlarr unreachable", ERROR));
+    } else if let Some(count) = indexer_count {
+        context.push_span(Span::styled(
+            format!("{count} indexer{}", if count == 1 { "" } else { "s" }),
+            MUTED,
+        ));
+    }
+    let described = if library.is_none() || rescanning {
+        Some("library scanning…".to_owned())
+    } else {
+        library.and_then(LibraryScan::describe)
+    };
+    if let Some(described) = described {
+        if !context.spans.is_empty() {
+            context.push_span(Span::styled(" · ", MUTED));
+        }
+        context.push_span(Span::styled(terminal_text(&described), MUTED));
+    }
+    if context.spans.is_empty() {
+        return header;
+    }
+    let mut context = ellipsize_line(&context, room);
+    header.push_span(" ".repeat(room.saturating_sub(line_width(&context)) + 1));
+    header.spans.append(&mut context.spans);
+    header
+}
+
+pub fn filters_line(
+    filters: &TuiFilters,
+    request: &SearchRequest,
+    matched: Option<&[IndexerRef]>,
+    layout: ColumnLayout,
+) -> Line<'static> {
+    let comfortable = layout.width >= TuiWidth::COMFORTABLE;
+    let mut chips = Vec::new();
+    let sort = filters.sort_order;
+    if sort == SortOrder::Prowlarr
+        || sort_header(sort).is_some_and(|(column, _)| {
+            (column == "indexer" && !layout.show_indexer) || (column == "age" && !layout.show_age)
+        })
+    {
+        chips.push(format!("sort {sort}"));
+    }
+    if let Some(season) = query_season(&request.query) {
+        chips.push(if filters.season_only {
+            format!("season {season} · t all")
+        } else {
+            "all seasons".into()
+        });
+    }
+    if filters.kind != KindFilter::All {
+        chips.push(format!("{} · m kind", filters.kind));
+    }
+    if !filters.resolution.is_empty() {
+        let resolution = RESOLUTIONS
+            .into_iter()
+            .filter(|r| filters.resolution.contains(*r))
+            .collect::<Vec<_>>()
+            .join(",");
+        chips.push(format!("{resolution} · v resolution"));
+    }
+    if filters.protocol_filter != ProtocolFilter::Torrent {
+        chips.push(format!("protocol {}", filters.protocol_filter));
+    }
+    if filters.protocol_filter != ProtocolFilter::Usenet
+        && filters.min_seeders != DEFAULT_MIN_SEEDERS.into()
+    {
+        chips.push(format!("seed ≥ {}", grouped(&filters.min_seeders)));
+    }
+    if let Some(size) = &filters.max_size_bytes {
+        chips.push(format!("size ≤ {}", human_size(Some(size))));
+    }
+    if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {
+        chips.push(format!(
+            "cat {}",
+            categories
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+    }
+    if let Some(indexer) = &request.indexer {
+        let shown = matched.filter(|indexers| !indexers.is_empty()).map_or_else(
+            || terminal_text(indexer),
+            |indexers| {
+                terminal_text(
+                    &indexers
+                        .iter()
+                        .map(|indexer| indexer.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                )
+            },
+        );
+        chips.push(format!(
+            "indexer {}",
+            ellipsize(&shown, if comfortable { 32 } else { 16 })
+        ));
+    }
+    for (enabled, label) in [
+        (!filters.hide_in_library, "showing in-library"),
+        (!filters.hide_suspect, "showing suspect"),
+        (!filters.english_only, "showing foreign"),
+    ] {
+        if enabled {
+            chips.push(label.to_owned());
+        }
+    }
+    let needle = filters.title_contains.trim();
+    if !needle.is_empty() {
+        chips.push(format!(
+            "title “{}”",
+            ellipsize(&terminal_text(needle), if comfortable { 24 } else { 12 })
+        ));
+    }
+    let mut line = Line::default();
+    for chip in chips {
+        if !line.spans.is_empty() {
+            line.push_span(" ");
+        }
+        line.push_span(Span::styled(format!(" {chip} "), REVERSED));
+    }
+    line
+}
+
+pub struct Summary<'a> {
+    pub visible: usize,
+    pub received: usize,
+    pub folded: usize,
+    pub reasons: &'a [String],
+    pub in_library: usize,
+    pub suspects: usize,
+    pub airdates_failed: bool,
+}
+
+pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
+    let mut line = Line::from(vec![
+        Span::styled(grouped(summary.visible), BOLD),
+        Span::styled(format!(" of {}", grouped(summary.received)), MUTED),
+    ]);
+    let width = width.saturating_sub(2);
+    let folded = (summary.folded > 0).then(|| format!("{} folded (z)", grouped(summary.folded)));
+    for reason in folded.as_ref().into_iter().chain(summary.reasons) {
+        let detail = format!(" · {reason}");
+        if line_width(&line) + cell_len(&detail) > width {
+            if line_width(&line) + 2 <= width {
+                line.push_span(Span::styled(" …", MUTED));
+            }
+            break;
+        }
+        line.push_span(Span::styled(detail, MUTED));
+    }
+    for (shown, detail, style) in [
+        (
+            summary.in_library > 0,
+            format!(" · {} in library", grouped(summary.in_library)),
+            WARNING,
+        ),
+        (
+            summary.suspects > 0,
+            format!(" · {} suspect shown", grouped(summary.suspects)),
+            ERROR,
+        ),
+        (
+            summary.airdates_failed,
+            " · air dates unavailable".to_owned(),
+            MUTED,
+        ),
+    ] {
+        if shown && line_width(&line) + cell_len(&detail) <= width {
+            line.push_span(Span::styled(detail, style));
+        }
+    }
+    line
+}
+
+pub fn waiting_summary(searching: &Searching, comfortable: bool) -> Line<'static> {
+    let text = if matches!(searching.phase, SearchPhase::Resolving) {
+        let needle = ellipsize(
+            &terminal_text(searching.request.indexer.as_deref().unwrap_or("")),
+            60,
+        );
+        if comfortable {
+            format!("matching indexers against “{needle}” before the search runs")
+        } else {
+            format!("matching indexers — “{}”", ellipsize(&needle, 24))
+        }
+    } else if comfortable {
+        "searching — rows appear as each indexer answers".to_owned()
+    } else {
+        "searching — nothing shown yet".to_owned()
+    };
+    Line::styled(text, MUTED)
+}
+
+pub fn search_progress(
+    searching: &Searching,
+    frame: usize,
+    elapsed: Duration,
+    comfortable: bool,
+) -> Line<'static> {
+    let elapsed = elapsed.as_secs();
+    let text = if matches!(searching.phase, SearchPhase::Resolving) {
+        if comfortable {
+            format!(
+                "resolving indexer names · {elapsed}s elapsed · {}s timeout · Esc cancels",
+                INDEXER_RESOLVE_TIMEOUT.as_secs()
+            )
+        } else {
+            format!("resolving indexers · {elapsed}s · Esc cancels")
+        }
+    } else {
+        let verb = if searching.request.browse {
+            "browsing"
+        } else {
+            "searching"
+        };
+        let progress = searching.targets().map_or_else(String::new, |targets| {
+            format!(" · {}/{targets} indexers answered", searching.answered())
+        });
+        let long = if comfortable { " elapsed" } else { "" };
+        format!(
+            "{verb}{progress} · {elapsed}s{long} · {}s timeout · Esc cancels",
+            REQUEST_TIMEOUT.as_secs()
+        )
+    };
+    Line::from(vec![
+        Span::styled(SPINNER_FRAMES[frame % SPINNER_FRAMES.len()], ACCENT),
+        Span::raw(" "),
+        Span::raw(text),
+    ])
+}
+
+pub fn search_warnings(outcome: &SearchOutcome) -> Option<Line<'static>> {
+    let mut notes: Vec<_> = outcome
+        .failures
+        .iter()
+        .filter_map(|answer| {
+            answer
+                .error
+                .as_ref()
+                .map(|err| format!("indexer {} failed: {err}", answer.indexer.name))
+        })
+        .collect();
+    if outcome.skipped_indexers > 0 {
+        notes.push(invalid_rows_note("indexer", outcome.skipped_indexers));
+    }
+    if outcome.skipped_releases > 0 {
+        notes.push(invalid_rows_note("release", outcome.skipped_releases));
+    }
+    (!notes.is_empty())
+        .then(|| Line::styled(format!("⚠ {}", terminal_text(&notes.join(" · "))), WARNING))
+}
+
+pub fn library_status(
+    library: Option<&LibraryScan>,
+    warnings: &[String],
+    rescanning: bool,
+    media_dir: Option<&Path>,
+    comfortable: bool,
+) -> Option<Line<'static>> {
+    if library.is_none() {
+        let text = if comfortable {
+            let place = media_dir.map_or_else(String::new, |path| {
+                format!(" ({})", terminal_text(&path.display().to_string()))
+            });
+            format!("⋯ library scan running{place} — {LIB_GLYPH} flags fill in when it lands")
+        } else {
+            format!("⋯ library scan running — {LIB_GLYPH} fills in later")
+        };
+        return Some(Line::styled(text, MUTED));
+    }
+    let mut line = Line::default();
+    if rescanning {
+        line.push_span(Span::styled(
+            "⋯ library scan running — keeping previous matches",
+            MUTED,
+        ));
+    }
+    if !warnings.is_empty() {
+        if rescanning {
+            line.push_span("\n");
+        }
+        line.push_span(Span::styled(
+            format!("⚠ {}", terminal_text(&warnings.join(" · "))),
+            WARNING,
+        ));
+    }
+    (!line.spans.is_empty()).then_some(line)
+}
+
+pub fn narrow_warning(width: usize) -> Option<Line<'static>> {
+    (width < TuiWidth::FLOOR).then(|| {
+        Line::styled(
+            format!(
+                "⚠ below the {}-column floor — columns and labels drop out",
+                TuiWidth::FLOOR
+            ),
+            WARNING,
+        )
+    })
+}
+
+pub fn picks_suffix(count: usize, more: bool) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(" · ", MUTED),
+        Span::styled(format!("{SELECTED_GLYPH} "), ACCENT),
+        Span::styled(
+            format!("{count} {}selected", if more { "more " } else { "" }),
+            BOLD,
+        ),
+    ])
+}
+
+pub fn selection_text(releases: &[&Release], in_library: usize) -> Line<'static> {
+    let (total, unknown) = super::presentation::size_total(releases);
+    let floor = if unknown { "≥ " } else { "" };
+    let mut line = Line::from(vec![
+        Span::styled(format!("{SELECTED_GLYPH} "), ACCENT),
+        Span::styled(
+            format!("{} selected · {floor}{total}", releases.len()),
+            BOLD,
+        ),
+    ]);
+    if in_library > 0 {
+        line.push_span(Span::styled(
+            format!(" · {in_library} already in library"),
+            WARNING,
+        ));
+    }
+    line
+}
+
+pub fn status_is_tall(line: &Line<'_>, width: usize, reserve_pending: bool) -> bool {
+    reserve_pending
+        || line.spans.iter().any(|span| span.content.contains('\n'))
+        || line_width(line) > width.saturating_sub(6).max(1)
+}
+
+pub fn details_text(
+    release: &Release,
+    library_match: Option<&str>,
+    suspect: Option<&Suspicion>,
+    width: usize,
+    now: DateTime<Utc>,
+) -> Vec<Line<'static>> {
+    const QUALITY_LABEL: &str = "quality   ";
+    const HASH_LABEL: &str = "infohash  ";
+    let comfortable = width >= TuiWidth::COMFORTABLE;
+    let room = width.saturating_sub(2).max(2);
+    let mut lines = wrap_text(&Line::styled(terminal_text(&release.title), BOLD), room);
+    let marker = kind_marker(&release.title, true);
+    let kind = match (release_kind(&release.title), marker.split_once('E')) {
+        (Kind::Unknown, Some((season, episodes))) => format!("episodes E{episodes} ({season}) · "),
+        (Kind::Unknown, None) => String::new(),
+        (Kind::Pack, _) => format!("season pack: {marker} · "),
+        (Kind::Episode, _) => format!("episode: {marker} · "),
+    };
+    let mut quality = release_quality(&release.title);
+    let label = format!("{kind}{QUALITY_LABEL}");
+    let quality_room = room.saturating_sub(cell_len(&label)).max(10);
+    if quality.spans.is_empty() {
+        quality.push_span(Span::styled("—", MUTED));
+    }
+    if line_width(&quality) > quality_room {
+        quality = ellipsize_line(&quality, quality_room);
+    }
+    quality.spans.insert(0, Span::styled(label, MUTED));
+    // Preserve the aligned label's spaces when there is no wrap.
+    if line_width(&quality) <= room {
+        lines.push(quality);
+    } else {
+        lines.extend(wrap_text(&quality, room));
+    }
+    let evidence = language_evidence(&release.title);
+    if !evidence.audio.is_empty() || !evidence.subtitles.is_empty() || evidence.unnamed_audio {
+        let audio = if evidence.audio.is_empty() {
+            "unknown".to_owned()
+        } else {
+            evidence.audio.into_iter().collect::<Vec<_>>().join(", ")
+        };
+        let mut label = format!("audio languages: {audio}");
+        if audio != "unknown" && evidence.unnamed_audio {
+            label.push_str(" (other tracks unnamed)");
+        }
+        if !evidence.subtitles.is_empty() {
+            label.push_str(" · subtitles: ");
+            label.push_str(
+                &evidence
+                    .subtitles
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        lines.extend(wrap_text(&Line::styled(label, MUTED), room));
+    }
+    let mut meta = release_meta(release);
+    if line_width(&meta) > room {
+        meta = Line::styled(ellipsize(&super::presentation::plain(&meta), room), MUTED);
+    }
+    lines.push(meta);
+    let mut context = Vec::new();
+    if let Some(published) = release.published {
+        context.push(format!(
+            "published {} ({} ago)",
+            published.date_naive(),
+            human_age(Some(published), now)
+        ));
+    }
+    if let Some(category) = &release.category {
+        context.push(terminal_text(category));
+    }
+    if let Some(files) = &release.files {
+        context.push(format!(
+            "{} file{}",
+            grouped(files),
+            if files == &1.into() { "" } else { "s" }
+        ));
+    }
+    if !context.is_empty() {
+        lines.push(Line::styled(ellipsize(&context.join(" · "), room), MUTED));
+    }
+    if let Some(suspect) = suspect {
+        lines.extend(wrap_text(&suspect_warning(suspect), room));
+    }
+    if !release.can_grab() {
+        lines.extend(wrap_text(
+            &Line::styled(
+                format!("{NOT_GRABBABLE_GLYPH} not grabbable — no GUID/indexerId"),
+                MUTED,
+            ),
+            room,
+        ));
+    }
+    if let Some(matched) = library_match {
+        let mut library = Line::from(Span::styled(
+            format!("{LIB_GLYPH} in library — {}", terminal_text(matched)),
+            WARNING,
+        ));
+        if comfortable && release.can_grab() {
+            library.push_span(Span::styled(" · still grabbable", MUTED));
+        }
+        lines.extend(wrap_text(&library, room));
+    }
+    let label = Line::from(Span::styled(HASH_LABEL, MUTED));
+    let hash = Line::raw(
+        release
+            .info_hash
+            .as_deref()
+            .filter(|hash| !hash.is_empty())
+            .map_or_else(|| "—".into(), terminal_text),
+    );
+    if room >= HASH_LABEL.len() + 2 {
+        lines.extend(hanging_indent(&label, &hash, room));
+    } else {
+        let mut full = label;
+        full.spans.extend(hash.spans);
+        lines.extend(wrap_text(&full, room));
+    }
+    lines
+}
+
+pub fn splash_text(
+    probe_error: Option<&str>,
+    indexer_count: Option<usize>,
+    library: Option<&LibraryScan>,
+) -> Vec<Line<'static>> {
+    let accent = |text| Span::styled(text, ACCENT);
+    let mut lines = vec![
+        Line::from(accent("██████   ██████")),
+        Line::from(vec![
+            accent("██         ██      "),
+            Span::styled(APP_NAME, BOLD),
+        ]),
+        Line::from(vec![
+            accent("█████      ██      "),
+            Span::styled("search prowlarr · pick releases · hand them back", MUTED),
+        ]),
+        Line::from(accent("██         ██")),
+        Line::from(accent("██         ██")),
+        Line::default(),
+    ];
+    if let Some(err) = probe_error {
+        lines.push(Line::styled(
+            format!("✗ {}", ellipsize(&terminal_text(err), 100)),
+            ERROR,
+        ));
+    }
+    let mut context = if probe_error.is_some() {
+        "  r retries · / edit query anyway".to_owned()
+    } else if let Some(count) = indexer_count {
+        format!("prowlarr ok · {count} indexers")
+    } else {
+        "prowlarr — checking…".to_owned()
+    };
+    if let Some(library) = library {
+        if let Some(description) = library.describe() {
+            let desc = description.strip_prefix("library ").unwrap_or(&description);
+            context.push_str(&format!(" · library index ready ({})", terminal_text(desc)));
+        } else {
+            context.push_str(" · library check off");
+        }
+    }
+    lines.push(Line::styled(context, MUTED));
+    lines.push(Line::styled("Ctrl+N  Up Next — check running shows", MUTED));
+    lines
+}
+
+pub fn zero_results_text(
+    request: &SearchRequest,
+    model: &RowModel,
+    filters: &TuiFilters,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::styled(
+            format!("0 matches for {}", terminal_text(&request.label())),
+            BOLD,
+        ),
+        Line::default(),
+    ];
+    let season = query_season(&request.query);
+    let needle = filters.title_contains.trim();
+    let reason = if let Some((prepared, outcome)) = model.prepared().zip(model.outcome()) {
+        if prepared.received_count == 0 {
+            let failed = outcome.failures.len();
+            let ok = outcome.target_count.saturating_sub(failed);
+            let mut scope = format!("{ok} indexer{} answered", if ok == 1 { "" } else { "s" });
+            if failed > 0 {
+                scope.push_str(&format!("; {failed} failed"));
+            }
+            scope + "; no usable releases returned"
+        } else if outcome.other_episodes > 0 && outcome.releases.is_empty() {
+            "no returned title confirms this show and episode".to_owned()
+        } else if prepared.deduplicated_count == 0 {
+            format!(
+                "{} {}; none pass the filters",
+                grouped(outcome.releases.len()),
+                if outcome.other_episodes > 0 {
+                    "exact listings"
+                } else {
+                    "returned by Prowlarr"
+                }
+            )
+        } else if model.kind_hidden > 0 && model.unhidden_count() == 0 {
+            format!(
+                "{} releases hidden by kind; m cycles packs → episodes → all",
+                grouped(model.kind_hidden)
+            )
+        } else if model.resolution_hidden > 0 && model.unhidden_count() == 0 {
+            format!(
+                "{} releases at other resolutions hidden; v changes resolution or use the res control for all",
+                grouped(model.resolution_hidden)
+            )
+        } else if model.foreign_hidden > 0 && model.unhidden_count() == 0 {
+            format!(
+                "{} foreign-language releases hidden; e reveals them",
+                grouped(model.foreign_hidden)
+            )
+        } else if filters.hide_suspect && model.suspect_hidden > 0 && model.unhidden_count() == 0 {
+            format!(
+                "{} match; all look fake (unaired or archive) and are hidden",
+                grouped(model.suspect_hidden)
+            )
+        } else if filters.hide_in_library
+            && model.library_check_active()
+            && model.unhidden_count() > 0
+        {
+            if needle.is_empty() {
+                format!(
+                    "{} match; all are already in the library and hidden",
+                    grouped(model.library_hidden)
+                )
+            } else {
+                "title matched but every row is already in the library and hidden".to_owned()
+            }
+        } else if let Some(season) = season.filter(|_| model.season_hidden > 0) {
+            format!(
+                "{} match; none are season {season} — t shows every season",
+                grouped(model.season_hidden)
+            )
+        } else if !needle.is_empty() {
+            format!("no rows match title “{}”", terminal_text(needle))
+        } else {
+            "No rows to display under the current filters.".to_owned()
+        }
+    } else {
+        "No rows to display under the current filters.".to_owned()
+    };
+    lines.extend([Line::styled(reason, MUTED), Line::default()]);
+    if filters.protocol_filter != ProtocolFilter::Any {
+        let next = cycle_next(filters.protocol_filter, &PROTOCOL_CYCLE);
+        let verb = if next == ProtocolFilter::Any {
+            "widen"
+        } else {
+            "cycle"
+        };
+        lines.push(Line::raw(format!("p   {verb} protocol (→ {next})")));
+    }
+    lines.push(Line::raw("f   raise max size · lower min seeders"));
+    if filters.hide_in_library {
+        lines.push(Line::raw("l   hide in-lib: off"));
+    }
+    if filters.hide_suspect && model.suspect_hidden > 0 {
+        lines.push(Line::raw("x   show suspect releases"));
+    }
+    if filters.english_only && model.foreign_total > 0 {
+        lines.push(Line::raw("e   show foreign-language releases"));
+    }
+    if filters.season_only && season.is_some() {
+        lines.push(Line::raw("t   show every season"));
+    }
+    lines.push(Line::raw("/   edit the query"));
+    lines
+}
+
+pub fn error_text(error: &str, can_restore: bool) -> Vec<Line<'static>> {
+    vec![
+        Line::styled(format!("✗ {}", terminal_text(error)), ERROR),
+        Line::default(),
+        Line::styled(
+            if can_restore {
+                "r retry · / edit query · Esc back to previous results · q quit"
+            } else {
+                "r retry · / edit query · q quit"
+            },
+            MUTED,
+        ),
+    ]
+}
