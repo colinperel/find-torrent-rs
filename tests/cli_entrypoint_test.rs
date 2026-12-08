@@ -39,6 +39,55 @@ fn help_and_version_keep_their_layout_and_never_read_settings() {
 }
 
 #[test]
+fn help_and_version_defer_unknown_options() {
+    let root = TempDir::new().unwrap();
+    for (args, flag) in [
+        (&["-Z", "-h"][..], "-h"),
+        (&["-Zh", "-h"], "-h"),
+        (&["--unknown=--help", "--version"], "--version"),
+        (&["-jZ", "--help", "--grab"], "--help"),
+        (&["-Z", "-i=--version", "-hn", "broken"], "-h"),
+    ] {
+        let result = run(&root, args);
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        assert!(result.stderr.is_empty(), "{args:?}: {result:?}");
+        assert_eq!(result.stdout, run(&root, &[flag]).stdout, "{args:?}");
+    }
+}
+
+#[test]
+fn only_syntax_and_actions_before_help_or_version_can_block_them() {
+    let root = TempDir::new().unwrap();
+    for (args, flag) in [
+        (&["-g1", "-ht"][..], "-h"),
+        (&["--version", "-g1", "-t"], "--version"),
+        (&["-g1", "-g2", "--help"], "--help"),
+        (&["-g1", "--json", "--help"], "--help"),
+    ] {
+        let result = run(&root, args);
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        assert!(result.stderr.is_empty(), "{args:?}: {result:?}");
+        assert_eq!(result.stdout, run(&root, &[flag]).stdout, "{args:?}");
+    }
+    for (args, diagnostic) in [
+        (&["-g1", "-t", "-h"][..], "--grab-top"),
+        (&["-g1", "-th"], "--grab-top"),
+        (&["-g1", "-tZ", "--version"], "--grab-top"),
+        (&["--list-only", "--grab=", "--version"], "--list-only"),
+        (&["-n", "-Z", "-h"], "--show"),
+        (&["-Z", "--kind", "broken", "--help"], "--kind"),
+        (&["-Z", "--", "--help"], "-Z"),
+    ] {
+        let result = run(&root, args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {result:?}");
+        assert!(result.stdout.is_empty(), "{args:?}: {result:?}");
+        let text = String::from_utf8(result.stderr).unwrap();
+        assert!(text.contains(diagnostic), "{args:?}: {text}");
+        assert!(!text.contains("PROWLARR_CONFIG_XML"), "{args:?}: {text}");
+    }
+}
+
+#[test]
 fn malformed_cli_is_diagnosed_before_config_without_ansi_from_argv() {
     let root = TempDir::new().unwrap();
     let result = run(&root, &["sample", "--protocol", "\x1b[5mnot-a-protocol"]);

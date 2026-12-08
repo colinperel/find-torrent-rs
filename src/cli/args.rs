@@ -270,59 +270,101 @@ fn cli_words(command: &Command, args: impl IntoIterator<Item = OsString>) -> Vec
             words.push(arg);
         }
     }
-    // clap runs help as soon as it sees it; argparse checks the arity of the
-    // entire short bundle first. Feed clap just the offending option when a
-    // bundle fails that check, keeping earlier argv (including early exits).
-    if let Some((index, replacement)) = words
-        .iter()
-        .enumerate()
-        .skip(1)
-        .take_while(|(_, word)| *word != "--")
-        .find_map(|(i, word)| {
-            malformed_help_bundle(command, word, words.get(i + 1))
-                .map(|replacement| (i, replacement))
-        })
-    {
-        words.truncate(index);
-        words.push(replacement.into());
-    }
     words
 }
 
-fn malformed_help_bundle(
-    command: &Command,
-    word: &OsString,
-    next: Option<&OsString>,
-) -> Option<String> {
-    let word = word.to_string_lossy();
-    let mut tail = word.strip_prefix('-')?;
-    if tail.starts_with('-') {
-        return None;
-    }
-    let mut has_help = false;
-    while let Some(short) = tail.chars().next() {
-        // An unknown short ends argparse's scan, so -hZ still prints help.
-        let arg = command
-            .get_arguments()
-            .find(|a| a.get_short() == Some(short))?;
-        tail = &tail[short.len_utf8()..];
-        has_help |= matches!(arg.get_action(), ArgAction::Help);
-        if arg.get_action().takes_values() {
-            // The rest of the bundle is a value, not more short options. A
-            // separate value must be a word (numeric-prefix words are already
-            // protected above), not another option or the -- separator.
-            let has_next_value =
-                next.is_some_and(|word| word == "-" || !word.as_encoded_bytes().starts_with(b"-"));
-            return (has_help && tail.is_empty() && !has_next_value).then(|| format!("-{short}"));
+/// Project only the known actions before the first help/version action. Unlike
+/// clap, argparse defers unknown words until ordinary parsing finishes, checks
+/// a whole bundle's arity before running its actions, and checks conflicts as
+/// actions run. Let clap validate the projected prefix without the exit flag.
+fn early_exit_prefix(command: &Command, words: &[OsString]) -> Option<(Vec<OsString>, OsString)> {
+    let mut input = words.iter();
+    let mut prefix = vec![input.next()?.clone()];
+    let mut input = input.peekable();
+    let mut arity_error_end = None;
+    while let Some(word) = input.next() {
+        if word == "--" {
+            break;
         }
-        if tail.starts_with(['=', '-']) {
-            // Use the long spelling: clap rejects attached values on long
-            // switches before acting on them, even for --help itself.
-            let value = tail.strip_prefix('=').unwrap_or(tail);
-            return arg
-                .get_long()
-                .filter(|_| has_help)
-                .map(|long| format!("--{long}={value}"));
+        let text = word.to_string_lossy();
+        let Some(mut tail) = text.strip_prefix('-') else {
+            continue;
+        };
+        let is_long = tail.starts_with('-');
+        if is_long {
+            tail = &tail[1..];
+        }
+        let start = prefix.len();
+        let mut exit = None;
+        while let Some(short) = tail.chars().next() {
+            let (arg, attached, spelling) = if is_long {
+                let (name, value) = tail
+                    .split_once('=')
+                    .map_or((tail, None), |(name, value)| (name, Some(value)));
+                (
+                    command.get_arguments().find(|a| a.get_long() == Some(name)),
+                    value,
+                    word.clone(),
+                )
+            } else {
+                tail = &tail[short.len_utf8()..];
+                (
+                    command
+                        .get_arguments()
+                        .find(|a| a.get_short() == Some(short)),
+                    (!tail.is_empty()).then_some(tail),
+                    OsString::from(format!("-{short}")),
+                )
+            };
+            // Unknown short tails end the bundle but don't discard the known
+            // actions already found (e.g. an exit before the unknown short).
+            let Some(arg) = arg else { break };
+            let action = arg.get_action();
+            if exit.is_none() && matches!(action, ArgAction::Help | ArgAction::Version) {
+                exit = Some(spelling.clone());
+            }
+            // Check a separate value *before* removing unknowns or later
+            // actions; neither an option nor the separator can supply one.
+            let takes_value = action.takes_values();
+            let separate = (takes_value && attached.is_none())
+                .then(|| input.next_if(|s| *s == "-" || !s.as_encoded_bytes().starts_with(b"-")))
+                .flatten();
+            let unexpected =
+                attached.filter(|s| !takes_value && (is_long || s.starts_with(['=', '-'])));
+            if unexpected.is_some() || (takes_value && attached.is_none() && separate.is_none()) {
+                prefix.truncate(start);
+                // Use the long spelling for an unwanted attached value: clap
+                // checks it before acting on the switch, even for help.
+                prefix.push(match (is_long, unexpected, arg.get_long()) {
+                    (false, Some(value), Some(long)) => {
+                        format!("--{long}={}", value.strip_prefix('=').unwrap_or(value)).into()
+                    }
+                    _ => spelling,
+                });
+                arity_error_end.get_or_insert(prefix.len());
+                break;
+            }
+            if takes_value {
+                if exit.is_none() {
+                    // Keep the original spelling and bytes of attached values.
+                    prefix.truncate(start);
+                    prefix.push(word.clone());
+                    prefix.extend(separate.cloned());
+                }
+                break;
+            }
+            if exit.is_none() {
+                prefix.push(spelling);
+            }
+            if is_long {
+                break;
+            }
+        }
+        if let Some(exit) = exit {
+            if let Some(end) = arity_error_end {
+                prefix.truncate(end);
+            }
+            return Some((prefix, exit));
         }
     }
     None
@@ -338,7 +380,12 @@ where
     let mut command = command();
     command.build();
     let words = cli_words(&command, args.into_iter().map(Into::into));
-    let mut matches = command.try_get_matches_from_mut(words)?;
+    let mut matches = if let Some((prefix, exit)) = early_exit_prefix(&command, &words) {
+        command.try_get_matches_from_mut(prefix)?;
+        command.try_get_matches_from_mut([words[0].clone(), exit])
+    } else {
+        command.try_get_matches_from_mut(words)
+    }?;
     // argparse consumes one contiguous run of positional search terms. Don't
     // silently search for a different title after an intervening option.
     if let Some(indices) = matches.indices_of("query") {
