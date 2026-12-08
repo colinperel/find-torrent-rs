@@ -370,14 +370,18 @@ impl Harness {
     }
 
     /// The screen as text rows, dialogs over a blank main screen.
-    pub fn screen(&mut self) -> Vec<String> {
+    pub fn buffer(&mut self) -> ratatui::buffer::Buffer {
         let backend = ratatui::backend::TestBackend::new(self.cx.width, self.cx.height);
         let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
         let cx = self.cx;
         terminal
             .draw(|frame| self.workflows.render(frame, &cx))
             .expect("draw");
-        let buffer = terminal.backend().buffer().clone();
+        terminal.backend().buffer().clone()
+    }
+
+    pub fn screen(&mut self) -> Vec<String> {
+        let buffer = self.buffer();
         (0..buffer.area.height)
             .map(|y| {
                 let mut row = String::new();

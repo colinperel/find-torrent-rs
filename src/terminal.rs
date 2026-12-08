@@ -16,11 +16,11 @@
 //! `is_dumb_terminal`, color-system detection), `table.py`
 //! (`_calculate_column_widths`, `_collapse_widths`, `_measure_column`,
 //! `_get_padding_width`, `_get_cells` padding, `_render`), `_ratio.py`
-//! (`ratio_distribute`, `ratio_reduce`), `_wrap.py` (`words`,
-//! `divide_line`), `cells.py` (`set_cell_size`, `chop_cells`), `text.py`
-//! (`Text.wrap`, `truncate`, `rstrip_end`, `__rich_measure__`),
+//! (`ratio_distribute`, `ratio_reduce`), `cells.py` (`set_cell_size`),
+//! `text.py` (`Text.wrap`, `truncate`, `rstrip_end`, `__rich_measure__`),
 //! `containers.py` (`Lines.justify`), `measure.py` (`Measurement`), and
-//! `padding.py`. The "dots" spinner frames and interval come from Rich's
+//! `padding.py`; line breaking (`divide_line`, `chop_cells`, the crop) is
+//! shared from `formatting::wrap`, which carries its own notice. The "dots" spinner frames and interval come from Rich's
 //! `_spinners.py`, which takes them from cli-spinners
 //! (<https://github.com/sindresorhus/cli-spinners>), Copyright (c) Sindre
 //! Sorhus, MIT License; see `third_party/licenses/cli-spinners-MIT.txt`.
@@ -32,8 +32,8 @@
 //! arithmetic; and console widths capped at `MAX_CONSOLE_WIDTH`.
 
 use crate::formatting::{
-    SeedTier, cell_len, cell_spans, confirmation_summary, ellipsize, ellipsize_middle, grouped,
-    human_age, human_size, measure_cells, printable, seed_tier, shared_target_omissions,
+    SeedTier, cell_len, confirmation_summary, crop_cells, divide_line, ellipsize, ellipsize_middle,
+    grouped, human_age, human_size, measure_cells, printable, seed_tier, shared_target_omissions,
     terminal_lines, terminal_text,
 };
 use crate::library::LibraryScan;
@@ -1243,21 +1243,11 @@ fn set_cell_size(text: &Text, total: isize) -> Text {
             .extend(std::iter::repeat_n((' ', PLAIN), total - measured));
         return out;
     }
-    let mut used = 0;
-    let mut end = 0;
-    for (next, cells) in cell_spans(text.0.iter().map(|&(c, _)| c)) {
-        if used + cells > total {
-            break;
-        }
-        used += cells;
-        end = next;
-    }
+    let chars: Vec<char> = text.0.iter().map(|&(c, _)| c).collect();
+    let (end, pad) = crop_cells(&chars, total);
     let mut out = Text(text.0[..end].to_vec(), text.1);
-    if used < total {
-        let style = text.0.get(end).map_or(PLAIN, |&(_, style)| style);
-        out.0
-            .extend(std::iter::repeat_n((' ', style), total - used));
-    }
+    let style = text.0.get(end).map_or(PLAIN, |&(_, style)| style);
+    out.0.extend(std::iter::repeat_n((' ', style), pad));
     out
 }
 
@@ -1292,81 +1282,6 @@ fn truncate(text: &mut Text, width: isize, overflow: Overflow, pad: bool) {
         text.0
             .extend(std::iter::repeat_n((' ', PLAIN), (width - length) as usize));
     }
-}
-
-/// Rich's `divide_line`: character offsets at which to break `chars` so each
-/// line fits `width`. Textual's `Content.wrap` wraps with it too.
-pub(crate) fn divide_line(chars: &[char], width: isize, fold: bool) -> Vec<usize> {
-    let mut breaks = Vec::new();
-    let mut offset: isize = 0;
-    let mut position = 0;
-    let cells = |s: &[char]| measure_cells(s.iter().copied()) as isize;
-    while position < chars.len() {
-        let mut start = position;
-        let mut end = position;
-        while end < chars.len() && chars[end].is_whitespace() {
-            end += 1;
-        }
-        if end == chars.len() {
-            break;
-        }
-        while end < chars.len() && !chars[end].is_whitespace() {
-            end += 1;
-        }
-        let stem = end;
-        while end < chars.len() && chars[end].is_whitespace() {
-            end += 1;
-        }
-        position = end;
-        let word = &chars[start..end];
-        let word_length = cells(&chars[start..stem]);
-        if width - offset >= word_length {
-            offset += cells(word);
-        } else if word_length > width {
-            if fold {
-                let folded = chop_cells(word, width.max(1) as usize);
-                let last = folded.len().saturating_sub(1);
-                for (index, line) in folded.iter().enumerate() {
-                    if start > 0 {
-                        breaks.push(start);
-                    }
-                    if index == last {
-                        offset = cells(line);
-                    } else {
-                        start += line.len();
-                    }
-                }
-            } else {
-                if start > 0 {
-                    breaks.push(start);
-                }
-                offset = cells(word);
-            }
-        } else if offset > 0 && start > 0 {
-            breaks.push(start);
-            offset = cells(word);
-        }
-    }
-    breaks
-}
-
-fn chop_cells(word: &[char], width: usize) -> Vec<&[char]> {
-    let mut lines = Vec::new();
-    let (mut start, mut used) = (0, 0);
-    let mut index = 0;
-    for (end, cells) in cell_spans(word.iter().copied()) {
-        if used + cells > width {
-            lines.push(&word[start..index]);
-            start = index;
-            used = 0;
-        }
-        used += cells;
-        index = end;
-    }
-    if used != 0 {
-        lines.push(&word[start..]);
-    }
-    lines
 }
 
 fn wrap(

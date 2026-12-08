@@ -569,6 +569,25 @@ fn widget_text_wraps_as_textual_content() {
             &["日本", "語の", "テキ", "スト", "abc"],
         ),
         ("xxxxxxx yyy", 7, &["xxxxxxx", "yyy"]),
+        // R3: whole graphemes, from `Content(text).wrap(width)` too. A wide
+        // grapheme straddling the edge becomes a space.
+        ("👩\u{200d}💻!", 2, &["👩\u{200d}💻", "!"]),
+        ("♥\u{fe0f}", 1, &[" "]),
+        ("♥\u{fe0f}x", 2, &["♥\u{fe0f}", "x"]),
+        (
+            "♥\u{fe0f}♥\u{fe0f} ok",
+            3,
+            &["♥\u{fe0f}", "♥\u{fe0f}", "ok"],
+        ),
+        ("日本語", 1, &[" ", " ", " "]),
+        ("a日本", 2, &["a", "日", "本"]),
+        ("e\u{301}x", 1, &["e\u{301}", "x"]),
+        ("ab👩\u{200d}💻", 3, &["ab", "👩\u{200d}💻"]),
+        ("ab 日本語", 3, &["ab", "日", "本", "語"]),
+        ("x日", 2, &["x", "日"]),
+        ("日 ", 1, &[" ", " "]),
+        ("ab  ", 2, &["ab"]),
+        ("ab   cd", 3, &["ab", "cd"]),
     ];
     for &(text, width, expected) in cases {
         let lines: Vec<String> =
@@ -577,6 +596,109 @@ fn widget_text_wraps_as_textual_content() {
                 .map(plain)
                 .collect();
         assert_eq!(lines, expected, "{text:?} at {width}");
+    }
+}
+
+// R3: wrapping keeps each span's style, and a straddling glyph's space
+// takes that glyph's style.
+#[test]
+fn widget_text_wrapping_keeps_span_styles() {
+    use ratatui::style::{Style, Stylize};
+    use ratatui::text::{Line, Span};
+    let bold = Style::new().bold();
+    let line = Line::from(vec![Span::raw("ab "), Span::styled("cd日", bold)]).italic();
+    let wrapped = chrome::wrap_content(&line, 3);
+    let parts: Vec<Vec<(String, Style)>> = wrapped
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| (s.content.to_string(), s.style))
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            vec![("ab".to_owned(), Style::new())],
+            vec![("cd".to_owned(), bold)],
+            vec![("日".to_owned(), bold)],
+        ]
+    );
+    assert!(wrapped.iter().all(|l| l.style == Style::new().italic()));
+    let straddle = chrome::wrap_content(&Line::from(Span::styled("日", bold)), 1);
+    assert_eq!(straddle[0].spans, [Span::styled(" ", bold)]);
+}
+
+/// The history list's cells as the terminal shows them: each glyph once,
+/// the cells a wide glyph covers skipped.
+fn list_cells(h: &mut Harness, x: u16, y: u16, width: u16, height: u16) -> Vec<String> {
+    let buffer = h.buffer();
+    (y..y + height)
+        .map(|row| {
+            let mut text = String::new();
+            let mut column = x;
+            while column < x + width {
+                let symbol = buffer[(column, row)].symbol();
+                text.push_str(symbol);
+                column += u16::try_from(unicode_width::UnicodeWidthStr::width(symbol).max(1))
+                    .expect("glyph width");
+            }
+            text
+        })
+        .collect()
+}
+
+// R3 / oracle pilot (`/tmp/ft-m4w-pilot/uniwrap.py`: Textual 7.5's
+// compositor strips cropped to the list region): wide glyphs, VS16 hearts and
+// accents fold by cells exactly as the oracle draws them.
+#[tokio::test]
+async fn history_draws_wide_glyphs_as_the_oracle() {
+    let fake = Fake::start().await;
+    let entries = [
+        format!("a{}", "日".repeat(20)),
+        format!("{} end", "♥\u{fe0f}".repeat(20)),
+        "x 日本語テキスト wide".to_owned(),
+        format!("Q{}", "é".repeat(40)),
+    ];
+    let hearts = |n| "♥\u{fe0f}".repeat(n);
+    // (screen width, list region x/y/width/rows, rows the oracle draws)
+    let cases = [
+        (
+            40,
+            (6, 10, 28, 7),
+            vec![
+                format!("Q{}", "é".repeat(27)),
+                format!("{:<28}", "é".repeat(13)),
+                format!("x 日本語テキスト wide{}", " ".repeat(7)),
+                hearts(14),
+                format!("{} end{}", hearts(6), " ".repeat(12)),
+                format!("a{} ", "日".repeat(13)),
+                format!("{}{}", "日".repeat(7), " ".repeat(14)),
+            ],
+        ),
+        (
+            30,
+            (5, 8, 20, 11),
+            vec![
+                format!("Q{}", "é".repeat(19)),
+                "é".repeat(20),
+                format!("é{}", " ".repeat(19)),
+                "x 日本語テキスト    ".to_owned(),
+                format!("wide{}", " ".repeat(16)),
+                hearts(10),
+                hearts(10),
+                format!(" end{}", " ".repeat(16)),
+                format!("a{} ", "日".repeat(9)),
+                "日".repeat(10),
+                format!("日{}", " ".repeat(18)),
+            ],
+        ),
+    ];
+    for (width, (x, y, w, rows), expected) in cases {
+        let mut h = Harness::new(&fake, false, width, 24);
+        h.workflows.open_history(&entries, "");
+        assert_eq!(list_cells(&mut h, x, y, w, rows), expected, "{width}×24");
     }
 }
 

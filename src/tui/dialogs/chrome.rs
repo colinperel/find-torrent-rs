@@ -4,13 +4,13 @@ use crossterm::event::KeyCode;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
+    style::Style,
     symbols::border,
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Borders, Clear, Widget},
 };
 
-use crate::formatting::cell_len;
-use crate::terminal::divide_line;
+use crate::formatting::content_lines;
 use crate::tui::presentation::MUTED;
 
 /// `n%` of `total` cells, rounded down like the oracle's percentage sizes.
@@ -221,70 +221,35 @@ impl Sheet {
 }
 
 /// Text wrapped as a Textual widget (a `Static`, an `OptionList` prompt)
-/// wraps it, `Content.wrap`: Rich's `divide_line` at whitespace, folding a
-/// word wider than the line by cells, and every line but a paragraph's last
-/// loses its trailing whitespace. Unlike [`wrap_text`] (release text and the
-/// oracle's own dialog wrapping), a long word never breaks at `.`.
+/// wraps it, `Content.wrap` (see [`content_lines`]): unlike [`wrap_text`]
+/// (release text and the oracle's own dialog wrapping), a long word never
+/// breaks at `.`. Span styles are kept; a wide glyph straddling the edge
+/// becomes a space in its style.
 ///
 /// [`wrap_text`]: crate::tui::presentation::wrap_text
 pub(crate) fn wrap_content(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
-    let width = width.max(1);
-    let text: Vec<char> = line
+    let styled: Vec<(char, Style)> = line
         .spans
         .iter()
-        .flat_map(|span| span.content.chars())
+        .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
         .collect();
-    let mut lines = Vec::new();
-    let mut origin = 0;
-    for paragraph in text.split(|&c| c == '\n') {
-        let limit = isize::try_from(width).unwrap_or(isize::MAX);
-        let breaks = divide_line(paragraph, limit, true);
-        let bounds: Vec<usize> = std::iter::once(0)
-            .chain(breaks)
-            .chain(std::iter::once(paragraph.len()))
-            .collect();
-        let last = bounds.len() - 2;
-        for (index, pair) in bounds.windows(2).enumerate() {
-            let (start, mut end) = (pair[0], pair[1]);
-            if index < last {
-                while end > start && paragraph[end - 1].is_whitespace() {
-                    end -= 1;
+    let chars: Vec<char> = styled.iter().map(|&(c, _)| c).collect();
+    content_lines(&chars, width)
+        .into_iter()
+        .map(|(range, pad)| {
+            let pad_style = styled.get(range.end).map_or(Style::new(), |&(_, s)| s);
+            let cells = styled[range]
+                .iter()
+                .copied()
+                .chain((0..pad).map(|_| (' ', pad_style)));
+            let mut spans: Vec<Span<'static>> = Vec::new();
+            for (c, style) in cells {
+                match spans.last_mut() {
+                    Some(last) if last.style == style => last.content.to_mut().push(c),
+                    _ => spans.push(Span::styled(c.to_string(), style)),
                 }
             }
-            // Crop to the width (a trailing run of spaces on the last line).
-            let mut cells = 0;
-            let mut cropped = start;
-            for &c in &paragraph[start..end] {
-                cells += cell_len(c.encode_utf8(&mut [0; 4]));
-                if cells > width {
-                    break;
-                }
-                cropped += 1;
-            }
-            lines.push(char_slice(line, origin + start..origin + cropped));
-        }
-        origin += paragraph.len() + 1;
-    }
-    lines
-}
-
-/// The characters `range` of `line`, keeping each span's style.
-fn char_slice(line: &Line<'_>, range: std::ops::Range<usize>) -> Line<'static> {
-    let mut at = 0;
-    let mut spans = Vec::new();
-    for span in &line.spans {
-        let len = span.content.chars().count();
-        let (from, to) = (range.start.max(at), range.end.min(at + len));
-        if from < to {
-            let text: String = span
-                .content
-                .chars()
-                .skip(from - at)
-                .take(to - from)
-                .collect();
-            spans.push(ratatui::text::Span::styled(text, span.style));
-        }
-        at += len;
-    }
-    Line::from(spans).style(line.style)
+            Line::from(spans).style(line.style)
+        })
+        .collect()
 }

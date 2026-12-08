@@ -494,131 +494,388 @@ fn overflow_focus_is_a_tab_stop_only_while_it_can_scroll() {
     );
 }
 
-/// What a key on the wire is. Each row: the bytes a terminal sends,
-/// crossterm 0.29's decoding of them (recorded through a real PTY in raw
-/// mode with bracketed paste, as the app runs), the key Textual 7.5's
-/// `XTermParser` names for the same bytes, and the logical key every TUI
-/// binding then matches. `None` means "exactly what crossterm decoded".
-/// (bytes, crossterm code, crossterm modifiers, Textual key, logical key).
-type WireKey = (
-    &'static str,
-    KeyCode,
-    KeyModifiers,
-    &'static str,
-    Option<(KeyCode, KeyModifiers)>,
-);
+/// Raw key encodings as the app receives them. Each row: the bytes, the
+/// event crossterm 0.29 decodes from them (read through a real PTY in raw
+/// mode by a separate one-event reader), and the key Textual 7.5's
+/// `XTermParser` names for the same bytes (`text` when it does not parse
+/// them and types the characters). Rows cover lowercase, capital and
+/// alternate-key (`CSI l:U;m u`) encodings under every modifier set, plus
+/// the legacy encodings. Repeat and release events are excluded.
+type WireKey = (&'static str, KeyCode, KeyModifiers, &'static str);
 
 const WIRE: &[WireKey] = {
-    const NONE: KeyModifiers = KeyModifiers::NONE;
-    const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
-    const CTRL: KeyModifiers = KeyModifiers::CONTROL;
-    const ALT: KeyModifiers = KeyModifiers::ALT;
-    const SUPER: KeyModifiers = KeyModifiers::SUPER;
+    const N: KeyModifiers = KeyModifiers::NONE;
+    const S: KeyModifiers = KeyModifiers::SHIFT;
+    const C: KeyModifiers = KeyModifiers::CONTROL;
+    const A: KeyModifiers = KeyModifiers::ALT;
+    const W: KeyModifiers = KeyModifiers::SUPER;
+    const CS: KeyModifiers = C.union(S);
+    const AS: KeyModifiers = A.union(S);
+    const AC: KeyModifiers = A.union(C);
+    const SW: KeyModifiers = S.union(W);
     &[
-        ("y", Char('y'), NONE, "y", None),
-        ("Y", Char('Y'), SHIFT, "Y", Some((Char('Y'), NONE))),
-        ("D", Char('D'), SHIFT, "D", Some((Char('D'), NONE))),
-        ("é", Char('é'), NONE, "é", None),
-        (" ", Char(' '), NONE, "space", None),
-        ("?", Char('?'), NONE, "question_mark", None),
-        ("\x1b[121;2u", Char('y'), SHIFT, "shift+y", None),
-        ("\x1b[100;2u", Char('d'), SHIFT, "shift+d", None),
-        ("\x1b[113;2u", Char('q'), SHIFT, "shift+q", None),
-        ("\x1b[32;2u", Char(' '), SHIFT, "shift+space", None),
-        ("\x1b[63;2u", Char('?'), SHIFT, "shift+question_mark", None),
-        ("\x1b[121;5u", Char('y'), CTRL, "ctrl+y", None),
-        (
-            "\x1b[81;5u",
-            Char('Q'),
-            CTRL,
-            "ctrl+q",
-            Some((Char('q'), CTRL)),
-        ),
-        (
-            "\x1b[97;6u",
-            Char('a'),
-            CTRL.union(SHIFT),
-            "ctrl+shift+a",
-            None,
-        ),
-        (
-            "\x1b[107;6u",
-            Char('k'),
-            CTRL.union(SHIFT),
-            "ctrl+shift+k",
-            None,
-        ),
-        ("\x1b[121;3u", Char('y'), ALT, "alt+y", None),
-        ("\x1b[121;9u", Char('y'), SUPER, "super+y", None),
-        ("\x1b[99;9u", Char('c'), SUPER, "super+c", None),
-        ("\x1bq", Char('q'), ALT, "alt+q", None),
-        ("\x1bQ", Char('Q'), SHIFT.union(ALT), "alt+shift+q", None),
-        ("\x11", Char('q'), CTRL, "ctrl+q", None),
-        ("\x03", Char('c'), CTRL, "ctrl+c", None),
-        ("\x12", Char('r'), CTRL, "ctrl+r", None),
-        ("\n", Char('j'), CTRL, "ctrl+j", None),
-        (
-            "\x08",
-            Char('h'),
-            CTRL,
-            "backspace",
-            Some((Backspace, NONE)),
-        ),
-        ("\x7f", Backspace, NONE, "backspace", None),
-        ("\x1b[127;2u", Backspace, SHIFT, "shift+backspace", None),
-        ("\t", Tab, NONE, "tab", None),
-        ("\x1b[Z", BackTab, SHIFT, "shift+tab", Some((BackTab, NONE))),
-        (
-            "\x1b[9;2u",
-            BackTab,
-            SHIFT,
-            "shift+tab",
-            Some((BackTab, NONE)),
-        ),
-        ("\r", Enter, NONE, "enter", None),
-        ("\x1b[13;2u", Enter, SHIFT, "shift+enter", None),
-        ("\x1b[13;3u", Enter, ALT, "alt+enter", None),
-        ("\x1b", Esc, NONE, "escape", None),
-        ("\x1b[27;2u", Esc, SHIFT, "shift+escape", None),
-        ("\x1b[3~", Delete, NONE, "delete", None),
-        ("\x1b[3;2~", Delete, SHIFT, "shift+delete", None),
-        ("\x1b[1;2D", Left, SHIFT, "shift+left", None),
-        (
-            "\x1b[1;6D",
-            Left,
-            CTRL.union(SHIFT),
-            "ctrl+shift+left",
-            None,
-        ),
-        ("\x1b[1;2H", Home, SHIFT, "shift+home", None),
-        ("\x1b[6;2~", PageDown, SHIFT, "shift+pagedown", None),
-        // Crossterm cannot tell these legacy encodings from their CSI-u
-        // twins, so the modifier crossterm reports stays: a conservative
-        // no-op where Textual drops Alt before a non-alphanumeric key
-        // (`ESC CR` is `enter` there), and a nonstandard `CSI 89;2u`
-        // (kitty encodes the unshifted codepoint) reads as legacy `Y`.
-        ("\x1b\r", Enter, ALT, "enter", None),
-        ("\x1b?", Char('?'), ALT, "question_mark", None),
-        (
-            "\x1b[89;2u",
-            Char('Y'),
-            SHIFT,
-            "shift+y",
-            Some((Char('Y'), NONE)),
-        ),
+        ("\t", Tab, N, "tab"),
+        ("\x1b[Z", BackTab, S, "shift+tab"),
+        ("\x1b[9;2u", BackTab, S, "shift+tab"),
+        ("\x1b[9u", Tab, N, "tab"),
+        ("\r", Enter, N, "enter"),
+        ("\x1b[13u", Enter, N, "enter"),
+        ("\x1b", Esc, N, "escape"),
+        ("\x1b[27u", Esc, N, "escape"),
+        ("\x1b[3~", Delete, N, "delete"),
+        ("\x1b[3;2~", Delete, S, "shift+delete"),
+        ("\x7f", Backspace, N, "backspace"),
+        ("\x08", Char('h'), C, "backspace"),
+        ("\x1b[127;2u", Backspace, S, "shift+backspace"),
+        ("\x1b[104;5u", Char('h'), C, "ctrl+h"),
+        ("\x1b[1;2D", Left, S, "shift+left"),
+        ("\x1b[1;6D", Left, CS, "ctrl+shift+left"),
+        ("\x1b[1;2H", Home, S, "shift+home"),
+        ("\x1b[6;2~", PageDown, S, "shift+pagedown"),
+        ("\x03", Char('c'), C, "ctrl+c"),
+        ("\x12", Char('r'), C, "ctrl+r"),
+        ("\x0e", Char('n'), C, "ctrl+n"),
+        ("\x10", Char('p'), C, "ctrl+p"),
+        ("\n", Char('j'), C, "ctrl+j"),
+        (" ", Char(' '), N, "space"),
+        ("\x1b[32;2u", Char(' '), S, "shift+space"),
+        ("é", Char('é'), N, "é"),
+        ("\x0b", Char('k'), C, "ctrl+k"),
+        ("\x01", Char('a'), C, "ctrl+a"),
+        ("\x1b[97;5u", Char('a'), C, "ctrl+a"),
+        ("\x1b[97;6u", Char('a'), CS, "ctrl+shift+a"),
+        ("\x1b[65;6u", Char('A'), CS, "ctrl+shift+a"),
+        ("\x1b[107;6u", Char('k'), CS, "ctrl+shift+k"),
+        ("\x1b[75;6u", Char('K'), CS, "ctrl+shift+k"),
+        ("\x1b[99;9u", Char('c'), W, "super+c"),
+        ("\x1b[67;9u", Char('C'), W, "super+c"),
+        ("\x1b[99:67;10u", Char('C'), W, "text"),
+        ("\x1b[99;10u", Char('c'), SW, "shift+super+c"),
+        ("y", Char('y'), N, "y"),
+        ("Y", Char('Y'), S, "Y"),
+        ("\x1by", Char('y'), A, "alt+y"),
+        ("\x1bY", Char('Y'), AS, "alt+shift+y"),
+        ("\x19", Char('y'), C, "ctrl+y"),
+        ("\x1b[121u", Char('y'), N, "y"),
+        ("\x1b[89u", Char('Y'), N, "y"),
+        ("\x1b[121:89u", Char('y'), N, "text"),
+        ("\x1b[121;2u", Char('y'), S, "shift+y"),
+        ("\x1b[89;2u", Char('Y'), S, "shift+y"),
+        ("\x1b[121:89;2u", Char('Y'), N, "text"),
+        ("\x1b[121;3u", Char('y'), A, "alt+y"),
+        ("\x1b[89;3u", Char('Y'), A, "alt+y"),
+        ("\x1b[121:89;3u", Char('y'), A, "text"),
+        ("\x1b[121;4u", Char('y'), AS, "alt+shift+y"),
+        ("\x1b[89;4u", Char('Y'), AS, "alt+shift+y"),
+        ("\x1b[121:89;4u", Char('Y'), A, "text"),
+        ("\x1b[121;5u", Char('y'), C, "ctrl+y"),
+        ("\x1b[89;5u", Char('Y'), C, "ctrl+y"),
+        ("\x1b[121:89;5u", Char('y'), C, "text"),
+        ("\x1b[121;6u", Char('y'), CS, "ctrl+shift+y"),
+        ("\x1b[89;6u", Char('Y'), CS, "ctrl+shift+y"),
+        ("\x1b[121:89;6u", Char('Y'), C, "text"),
+        ("\x1b[121;7u", Char('y'), AC, "alt+ctrl+y"),
+        ("\x1b[89;7u", Char('Y'), AC, "alt+ctrl+y"),
+        ("\x1b[121:89;7u", Char('y'), AC, "text"),
+        ("\x1b[121;9u", Char('y'), W, "super+y"),
+        ("\x1b[89;9u", Char('Y'), W, "super+y"),
+        ("\x1b[121:89;9u", Char('y'), W, "text"),
+        ("\x1b[121;10u", Char('y'), SW, "shift+super+y"),
+        ("\x1b[89;10u", Char('Y'), SW, "shift+super+y"),
+        ("\x1b[121:89;10u", Char('Y'), W, "text"),
+        ("n", Char('n'), N, "n"),
+        ("N", Char('N'), S, "N"),
+        ("\x1bn", Char('n'), A, "alt+n"),
+        ("\x1bN", Char('N'), AS, "alt+shift+n"),
+        ("\x1b[110u", Char('n'), N, "n"),
+        ("\x1b[78u", Char('N'), N, "n"),
+        ("\x1b[110:78u", Char('n'), N, "text"),
+        ("\x1b[110;2u", Char('n'), S, "shift+n"),
+        ("\x1b[78;2u", Char('N'), S, "shift+n"),
+        ("\x1b[110:78;2u", Char('N'), N, "text"),
+        ("\x1b[110;3u", Char('n'), A, "alt+n"),
+        ("\x1b[78;3u", Char('N'), A, "alt+n"),
+        ("\x1b[110:78;3u", Char('n'), A, "text"),
+        ("\x1b[110;4u", Char('n'), AS, "alt+shift+n"),
+        ("\x1b[78;4u", Char('N'), AS, "alt+shift+n"),
+        ("\x1b[110:78;4u", Char('N'), A, "text"),
+        ("\x1b[110;5u", Char('n'), C, "ctrl+n"),
+        ("\x1b[78;5u", Char('N'), C, "ctrl+n"),
+        ("\x1b[110:78;5u", Char('n'), C, "text"),
+        ("\x1b[110;6u", Char('n'), CS, "ctrl+shift+n"),
+        ("\x1b[78;6u", Char('N'), CS, "ctrl+shift+n"),
+        ("\x1b[110:78;6u", Char('N'), C, "text"),
+        ("\x1b[110;7u", Char('n'), AC, "alt+ctrl+n"),
+        ("\x1b[78;7u", Char('N'), AC, "alt+ctrl+n"),
+        ("\x1b[110:78;7u", Char('n'), AC, "text"),
+        ("\x1b[110;9u", Char('n'), W, "super+n"),
+        ("\x1b[78;9u", Char('N'), W, "super+n"),
+        ("\x1b[110:78;9u", Char('n'), W, "text"),
+        ("\x1b[110;10u", Char('n'), SW, "shift+super+n"),
+        ("\x1b[78;10u", Char('N'), SW, "shift+super+n"),
+        ("\x1b[110:78;10u", Char('N'), W, "text"),
+        ("q", Char('q'), N, "q"),
+        ("Q", Char('Q'), S, "Q"),
+        ("\x1bq", Char('q'), A, "alt+q"),
+        ("\x1bQ", Char('Q'), AS, "alt+shift+q"),
+        ("\x11", Char('q'), C, "ctrl+q"),
+        ("\x1b[113u", Char('q'), N, "q"),
+        ("\x1b[81u", Char('Q'), N, "q"),
+        ("\x1b[113:81u", Char('q'), N, "text"),
+        ("\x1b[113;2u", Char('q'), S, "shift+q"),
+        ("\x1b[81;2u", Char('Q'), S, "shift+q"),
+        ("\x1b[113:81;2u", Char('Q'), N, "text"),
+        ("\x1b[113;3u", Char('q'), A, "alt+q"),
+        ("\x1b[81;3u", Char('Q'), A, "alt+q"),
+        ("\x1b[113:81;3u", Char('q'), A, "text"),
+        ("\x1b[113;4u", Char('q'), AS, "alt+shift+q"),
+        ("\x1b[81;4u", Char('Q'), AS, "alt+shift+q"),
+        ("\x1b[113:81;4u", Char('Q'), A, "text"),
+        ("\x1b[113;5u", Char('q'), C, "ctrl+q"),
+        ("\x1b[81;5u", Char('Q'), C, "ctrl+q"),
+        ("\x1b[113:81;5u", Char('q'), C, "text"),
+        ("\x1b[113;6u", Char('q'), CS, "ctrl+shift+q"),
+        ("\x1b[81;6u", Char('Q'), CS, "ctrl+shift+q"),
+        ("\x1b[113:81;6u", Char('Q'), C, "text"),
+        ("\x1b[113;7u", Char('q'), AC, "alt+ctrl+q"),
+        ("\x1b[81;7u", Char('Q'), AC, "alt+ctrl+q"),
+        ("\x1b[113:81;7u", Char('q'), AC, "text"),
+        ("\x1b[113;9u", Char('q'), W, "super+q"),
+        ("\x1b[81;9u", Char('Q'), W, "super+q"),
+        ("\x1b[113:81;9u", Char('q'), W, "text"),
+        ("\x1b[113;10u", Char('q'), SW, "shift+super+q"),
+        ("\x1b[81;10u", Char('Q'), SW, "shift+super+q"),
+        ("\x1b[113:81;10u", Char('Q'), W, "text"),
+        ("d", Char('d'), N, "d"),
+        ("D", Char('D'), S, "D"),
+        ("\x1bd", Char('d'), A, "alt+d"),
+        ("\x1bD", Char('D'), AS, "alt+shift+d"),
+        ("\x04", Char('d'), C, "ctrl+d"),
+        ("\x1b[100u", Char('d'), N, "d"),
+        ("\x1b[68u", Char('D'), N, "d"),
+        ("\x1b[100:68u", Char('d'), N, "text"),
+        ("\x1b[100;2u", Char('d'), S, "shift+d"),
+        ("\x1b[68;2u", Char('D'), S, "shift+d"),
+        ("\x1b[100:68;2u", Char('D'), N, "text"),
+        ("\x1b[100;3u", Char('d'), A, "alt+d"),
+        ("\x1b[68;3u", Char('D'), A, "alt+d"),
+        ("\x1b[100:68;3u", Char('d'), A, "text"),
+        ("\x1b[100;4u", Char('d'), AS, "alt+shift+d"),
+        ("\x1b[68;4u", Char('D'), AS, "alt+shift+d"),
+        ("\x1b[100:68;4u", Char('D'), A, "text"),
+        ("\x1b[100;5u", Char('d'), C, "ctrl+d"),
+        ("\x1b[68;5u", Char('D'), C, "ctrl+d"),
+        ("\x1b[100:68;5u", Char('d'), C, "text"),
+        ("\x1b[100;6u", Char('d'), CS, "ctrl+shift+d"),
+        ("\x1b[68;6u", Char('D'), CS, "ctrl+shift+d"),
+        ("\x1b[100:68;6u", Char('D'), C, "text"),
+        ("\x1b[100;7u", Char('d'), AC, "alt+ctrl+d"),
+        ("\x1b[68;7u", Char('D'), AC, "alt+ctrl+d"),
+        ("\x1b[100:68;7u", Char('d'), AC, "text"),
+        ("\x1b[100;9u", Char('d'), W, "super+d"),
+        ("\x1b[68;9u", Char('D'), W, "super+d"),
+        ("\x1b[100:68;9u", Char('d'), W, "text"),
+        ("\x1b[100;10u", Char('d'), SW, "shift+super+d"),
+        ("\x1b[68;10u", Char('D'), SW, "shift+super+d"),
+        ("\x1b[100:68;10u", Char('D'), W, "text"),
+        ("\x1b[13;2u", Enter, S, "shift+enter"),
+        ("\x1b[13;3u", Enter, A, "alt+enter"),
+        ("\x1b[13;4u", Enter, AS, "alt+shift+enter"),
+        ("\x1b[13;5u", Enter, C, "ctrl+enter"),
+        ("\x1b[13;6u", Enter, CS, "ctrl+shift+enter"),
+        ("\x1b[13;7u", Enter, AC, "alt+ctrl+enter"),
+        ("\x1b[13;9u", Enter, W, "super+enter"),
+        ("\x1b[13;10u", Enter, SW, "shift+super+enter"),
+        ("\x1b[27;2u", Esc, S, "shift+escape"),
+        ("\x1b[27;3u", Esc, A, "alt+escape"),
+        ("\x1b[27;4u", Esc, AS, "alt+shift+escape"),
+        ("\x1b[27;5u", Esc, C, "ctrl+escape"),
+        ("\x1b[27;6u", Esc, CS, "ctrl+shift+escape"),
+        ("\x1b[27;7u", Esc, AC, "alt+ctrl+escape"),
+        ("\x1b[27;9u", Esc, W, "super+escape"),
+        ("\x1b[27;10u", Esc, SW, "shift+super+escape"),
+        ("\x1b[63;2u", Char('?'), S, "shift+question_mark"),
+        ("\x1b[63;3u", Char('?'), A, "alt+question_mark"),
+        ("\x1b[63;4u", Char('?'), AS, "alt+shift+question_mark"),
+        ("\x1b[63;5u", Char('?'), C, "ctrl+question_mark"),
+        ("\x1b[63;6u", Char('?'), CS, "ctrl+shift+question_mark"),
+        ("\x1b[63;7u", Char('?'), AC, "alt+ctrl+question_mark"),
+        ("\x1b[63;9u", Char('?'), W, "super+question_mark"),
+        ("\x1b[63;10u", Char('?'), SW, "shift+super+question_mark"),
+        ("?", Char('?'), N, "question_mark"),
+        ("\x1b?", Char('?'), A, "question_mark"),
+        ("\x1b\r", Enter, A, "enter"),
+        ("\x1b[63u", Char('?'), N, "question_mark (no text)"),
+        ("\x1b[47:63;2u", Char('?'), N, "text"),
+        ("\x1b[97:65;6u", Char('A'), C, "text"),
+        ("\x1b[121::121u", Char('y'), N, "text"),
+        ("\x1b[121:89:121;2u", Char('Y'), N, "text"),
+        ("\x1b[121;1u", Char('y'), N, "y"),
+        ("\x1b[121;1:1u", Char('y'), N, "text"),
+        ("\x1b[121;1;121u", Char('y'), N, "text"),
+        ("\x1b[121;2;89u", Char('y'), S, "text"),
     ]
 };
 
-#[test]
-fn every_wire_key_has_one_logical_identity() {
-    for &(bytes, code, mods, textual, expected) in WIRE {
-        let logical = bindings::logical_key(&KeyEvent::new(code, mods));
-        assert_eq!(
-            logical,
-            Some(expected.unwrap_or((code, mods))),
-            "{bytes:?} (Textual {textual})"
-        );
+/// Where crossterm cannot tell apart what Textual distinguishes, as
+/// (bytes, logical key in Textual's naming, why). Everything else names
+/// Textual's key or is inert on our side. None of these reaches a lowercase
+/// binding from an encoding that carries Shift.
+const RESIDUALS: &[(&str, &str, &str)] = {
+    /// Decoded exactly as a legacy key, whose reading wins: `CSI 68;2u`
+    /// is legacy `D`, `CSI 104;5u` legacy ^H (Backspace), `CSI 63u` and the
+    /// alternate `CSI 47:63;2u` legacy `?` (typed in the editor, where
+    /// Textual types nothing for `CSI 63u`).
+    const LEGACY: &str = "legacy";
+    /// A bare or Ctrl/Super capital (`CSI 68u`, Textual's `d`; `CSI 81;5u`,
+    /// Textual's ctrl+q) is also how crossterm reports Shift's alternate
+    /// key (`CSI 100:68;2u`), so it stays the capital: conservative.
+    const CAPITAL: &str = "capital";
+    /// Fields crossterm reads and drops on an unshifted key (an alternate
+    /// without Shift, a base-layout key, an event type, associated text):
+    /// exactly the plain key's event, so it acts as that key.
+    const UNSHIFTED: &str = "unshifted";
+    /// ESC before `?` or CR: crossterm reports Alt, Textual drops the ESC;
+    /// the Alt chord stays inert: conservative.
+    const ALT: &str = "alt";
+    &[
+        ("\x1b[104;5u", "backspace", LEGACY),
+        ("\x1b[67;9u", "super+C", CAPITAL),
+        ("\x1b[89u", "Y", CAPITAL),
+        ("\x1b[121:89u", "y", UNSHIFTED),
+        ("\x1b[89;2u", "Y", LEGACY),
+        ("\x1b[121:89;2u", "Y", CAPITAL),
+        ("\x1b[78u", "N", CAPITAL),
+        ("\x1b[110:78u", "n", UNSHIFTED),
+        ("\x1b[78;2u", "N", LEGACY),
+        ("\x1b[110:78;2u", "N", CAPITAL),
+        ("\x1b[78;5u", "ctrl+N", CAPITAL),
+        ("\x1b[110:78;5u", "ctrl+n", UNSHIFTED),
+        ("\x1b[81u", "Q", CAPITAL),
+        ("\x1b[113:81u", "q", UNSHIFTED),
+        ("\x1b[81;2u", "Q", LEGACY),
+        ("\x1b[113:81;2u", "Q", CAPITAL),
+        ("\x1b[81;5u", "ctrl+Q", CAPITAL),
+        ("\x1b[113:81;5u", "ctrl+q", UNSHIFTED),
+        ("\x1b[68u", "D", CAPITAL),
+        ("\x1b[100:68u", "d", UNSHIFTED),
+        ("\x1b[68;2u", "D", LEGACY),
+        ("\x1b[100:68;2u", "D", CAPITAL),
+        ("\x1b[68;5u", "ctrl+D", CAPITAL),
+        ("\x1b[100:68;5u", "ctrl+d", UNSHIFTED),
+        ("\x1b?", "alt+question_mark", ALT),
+        ("\x1b\r", "alt+enter", ALT),
+        ("\x1b[63u", "question_mark", LEGACY),
+        ("\x1b[47:63;2u", "question_mark", LEGACY),
+        ("\x1b[121::121u", "y", UNSHIFTED),
+        ("\x1b[121:89:121;2u", "Y", CAPITAL),
+        ("\x1b[121;1:1u", "y", UNSHIFTED),
+        ("\x1b[121;1;121u", "y", UNSHIFTED),
+    ]
+};
+
+/// The logical key in Textual's naming (`alt+ctrl+shift+super+key`).
+fn textual_name((code, mods): (KeyCode, KeyModifiers)) -> String {
+    let key = match code {
+        Char(' ') => "space".to_owned(),
+        Char('?') => "question_mark".to_owned(),
+        Char(c) => c.to_string(),
+        BackTab => "tab".to_owned(),
+        Esc => "escape".to_owned(),
+        PageDown => "pagedown".to_owned(),
+        other => format!("{other:?}").to_lowercase(),
+    };
+    let mods = if code == BackTab {
+        mods | KeyModifiers::SHIFT
+    } else {
+        mods
+    };
+    let mut name = String::new();
+    for (flag, prefix) in [
+        (KeyModifiers::ALT, "alt+"),
+        (KeyModifiers::CONTROL, "ctrl+"),
+        (KeyModifiers::SHIFT, "shift+"),
+        (KeyModifiers::SUPER, "super+"),
+    ] {
+        if mods.contains(flag) {
+            name.push_str(prefix);
+        }
     }
+    name + &key
+}
+
+/// Whether any TUI binding or the editor acts on a key so named.
+fn bound(name: &str) -> bool {
+    name.chars().count() == 1
+        || name.starts_with("question_mark")
+        || [
+            "text",
+            "space",
+            "enter",
+            "escape",
+            "tab",
+            "shift+tab",
+            "backspace",
+            "delete",
+            "left",
+            "right",
+            "home",
+            "end",
+            "up",
+            "down",
+            "pageup",
+            "pagedown",
+            "shift+left",
+            "shift+right",
+            "shift+home",
+            "shift+end",
+            "ctrl+left",
+            "ctrl+right",
+            "ctrl+shift+left",
+            "ctrl+shift+right",
+            "ctrl+a",
+            "ctrl+e",
+            "ctrl+d",
+            "ctrl+w",
+            "ctrl+u",
+            "ctrl+f",
+            "ctrl+k",
+            "ctrl+x",
+            "ctrl+c",
+            "ctrl+v",
+            "ctrl+q",
+            "ctrl+r",
+            "ctrl+n",
+            "ctrl+p",
+            "ctrl+shift+a",
+            "super+c",
+        ]
+        .contains(&name)
+}
+
+fn logical((code, mods): (KeyCode, KeyModifiers)) -> (KeyCode, KeyModifiers) {
+    bindings::logical_key(&KeyEvent::new(code, mods)).expect("a press")
+}
+
+// R3: every recorded encoding either names Textual's key, is inert on both
+// sides, or is a listed residual; no residual goes stale.
+#[test]
+fn wire_keys_name_textual_keys_except_listed_residuals() {
+    let mut differ = Vec::new();
+    for &(bytes, code, mods, textual) in WIRE {
+        let ours = textual_name(logical((code, mods)));
+        // Textual leaves an encoding it cannot parse as typed characters;
+        // where ours is inert instead, that is no binding on our side.
+        let unparsed_inert = textual == "text" && !bound(&ours);
+        if ours != textual && (bound(&ours) || bound(textual)) && !unparsed_inert {
+            differ.push((bytes, ours));
+        }
+    }
+    let listed: Vec<(&str, String)> = RESIDUALS
+        .iter()
+        .map(|&(bytes, ours, _)| (bytes, ours.to_owned()))
+        .collect();
+    assert_eq!(differ, listed);
     let release = KeyEvent::new_with_kind_and_state(
         Char('y'),
         KeyModifiers::NONE,
@@ -626,12 +883,43 @@ fn every_wire_key_has_one_logical_identity() {
         KeyEventState::NONE,
     );
     assert_eq!(bindings::logical_key(&release), None);
-    let quits: Vec<&str> = WIRE
-        .iter()
-        .filter(|&&(_, code, mods, ..)| is_quit_shortcut(&KeyEvent::new(code, mods)))
-        .map(|&(_, _, _, textual, _)| textual)
-        .collect();
-    assert_eq!(quits, ["ctrl+q", "ctrl+q", "ctrl+c"], "only ^q and ^c quit");
+}
+
+/// Whether the bytes say Shift was held: a legacy capital (optionally after
+/// ESC), or a CSI-u modifier parameter with the Shift bit.
+fn carries_shift(bytes: &str) -> bool {
+    if let Some(body) = bytes
+        .strip_prefix("\x1b[")
+        .and_then(|b| b.strip_suffix('u'))
+    {
+        return body
+            .split(';')
+            .nth(1)
+            .and_then(|field| field.split(':').next()?.parse::<u8>().ok())
+            .is_some_and(|m| (m - 1) & 1 == 1);
+    }
+    let last = bytes.trim_start_matches('\x1b');
+    last.chars().count() == 1 && last.chars().all(char::is_uppercase)
+}
+
+// R3: no encoding carrying Shift, in lowercase, capital or alternate form,
+// reaches a lowercase letter binding (`y` confirms a grab, `d` starts one,
+// Ctrl+q quits) or a plain Enter or Esc.
+#[test]
+fn no_shifted_encoding_reaches_a_lowercase_binding() {
+    let mut shifted = 0;
+    for &(bytes, code, mods, textual) in WIRE {
+        if !carries_shift(bytes) {
+            continue;
+        }
+        shifted += 1;
+        let key = logical((code, mods));
+        let lowercase = matches!(key.0, Char(c) if c.is_lowercase())
+            && (key.1 - KeyModifiers::CONTROL).is_empty();
+        let plain = matches!(key, (Enter | Esc, m) if m.is_empty());
+        assert!(!lowercase && !plain, "{bytes:?} ({textual}) -> {key:?}");
+    }
+    assert_eq!(shifted, 81, "every shifted row is checked");
 }
 
 // R2: Textual `Input` binds an exact table; a chord it does not name
@@ -647,36 +935,8 @@ fn the_editor_takes_only_textual_input_chords() {
         Some((0, 2)),
         "selected on focus"
     );
-    for &(bytes, code, mods, textual, _) in WIRE {
-        let bound = matches!(
-            textual,
-            "y" | "Y"
-                | "D"
-                | "é"
-                | "space"
-                | "question_mark"
-                | "backspace"
-                | "delete"
-                | "shift+left"
-                | "ctrl+shift+left"
-                | "shift+home"
-                | "ctrl+shift+a"
-                | "enter"
-                | "escape"
-                | "tab"
-                | "shift+tab"
-                | "ctrl+q"
-                | "ctrl+c"
-                | "ctrl+r"
-                | "super+c"
-                | "ctrl+j"
-        );
-        // A logical unmodified character is text by design (legacy `Y`).
-        let text = matches!(
-            bindings::logical_key(&KeyEvent::new(code, mods)),
-            Some((Char(_), m)) if m.is_empty()
-        );
-        if bound || text {
+    for &(bytes, code, mods, textual) in WIRE {
+        if bound(&textual_name(logical((code, mods)))) {
             continue;
         }
         let mut probe = Main::new("et");
@@ -699,9 +959,15 @@ fn the_editor_takes_only_textual_input_chords() {
         assert_eq!(app.controls.query().selection, Some((0, 2)));
     }
     // The chords Textual does bind still work.
-    app.key(End);
-    app.modified(Char('a'), ctrl_shift);
-    assert_eq!(app.controls.query().selection, Some((0, 2)), "ctrl+shift+a");
+    for code in [Char('a'), Char('A')] {
+        app.key(End);
+        app.modified(code, ctrl_shift);
+        assert_eq!(
+            app.controls.query().selection,
+            Some((0, 2)),
+            "ctrl+shift+{code}"
+        );
+    }
     app.modified(Char('Y'), shift);
     assert_eq!(app.controls.query().value, "Y", "a legacy capital is text");
     app.modified(Char('h'), KeyModifiers::CONTROL);
@@ -714,9 +980,10 @@ fn the_editor_takes_only_textual_input_chords() {
     assert_eq!(app.controls.query().value, "c");
 }
 
-// R2: on the results, legacy `D` (D + Shift) opens the grab log, but an
-// explicitly shifted lowercase letter is neither `d` nor `D`; nor is
-// Ctrl+Shift+Q the quit shortcut.
+// R2/R3: on the results, legacy `D` (D + Shift) opens the grab log, but an
+// explicitly shifted lowercase letter is neither `d` nor `D`. A capital is
+// never its lowercase letter, so no encoding of Shift+d starts a grab and
+// Ctrl+Shift+q's alternate encoding is not the quit shortcut.
 #[test]
 fn results_bindings_take_the_exact_logical_key() {
     let mut app = Main::new("fixture");
@@ -725,35 +992,35 @@ fn results_bindings_take_the_exact_logical_key() {
         cx.real_rows = true;
         cx.has_grab_log = true;
     };
-    let press = |app: &mut Main, code, mods| app.event(Event::Key(KeyEvent::new(code, mods)), rows);
-    assert_eq!(press(&mut app, Char('d'), KeyModifiers::NONE), Action::Grab);
-    assert_eq!(
-        press(&mut app, Char('D'), KeyModifiers::SHIFT),
-        Action::GrabLog
-    );
-    for &(bytes, code, mods, textual, _) in WIRE {
-        if mods.is_empty() || matches!(textual, "D" | "Y" | "shift+y" | "shift+tab" | "backspace") {
-            continue;
-        }
-        let action = press(&mut app, code, mods);
-        let expected = match textual {
-            "ctrl+q" | "ctrl+c" => Action::Quit,
-            "ctrl+r" => {
-                assert!(matches!(action, Action::HistorySearch(_)), "{action:?}");
-                app.controls.focus_results(true);
-                continue;
-            }
-            _ => Action::Noop,
-        };
-        assert_eq!(action, expected, "{bytes:?} {textual}");
+    let mut press = |code, mods| {
+        let action = app.event(Event::Key(KeyEvent::new(code, mods)), rows);
         app.controls.focus_results(true);
+        action
+    };
+    let wire = |raw: &str| {
+        let &(_, code, mods, _) = WIRE.iter().find(|row| row.0 == raw).expect(raw);
+        (code, mods)
+    };
+    for (raw, expected) in [
+        ("d", Action::Grab),
+        ("\x1b[100u", Action::Grab),
+        ("D", Action::GrabLog),
+        ("\x1b[68;2u", Action::GrabLog),
+        ("\x1b[68u", Action::GrabLog),
+        ("\x1b[100:68;2u", Action::GrabLog),
+        ("\x1b[100;2u", Action::Noop),
+        ("\x11", Action::Quit),
+        ("\x1b[113;5u", Action::Quit),
+        ("\x1b[81;5u", Action::Noop),
+        ("\x1b[113:81;6u", Action::Noop),
+        ("\x1b[113;6u", Action::Noop),
+    ] {
+        let (code, mods) = wire(raw);
+        assert_eq!(press(code, mods), expected, "{raw:?}");
     }
-    assert_eq!(
-        press(
-            &mut app,
-            Char('q'),
-            KeyModifiers::CONTROL.union(KeyModifiers::SHIFT)
-        ),
-        Action::Noop
-    );
+    for &(bytes, code, mods, textual) in WIRE {
+        if !bound(&textual_name(logical((code, mods)))) {
+            assert_eq!(press(code, mods), Action::Noop, "{bytes:?} {textual}");
+        }
+    }
 }

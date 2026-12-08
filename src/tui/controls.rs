@@ -23,7 +23,8 @@ use bindings::Command;
 use choices::DropdownState;
 pub(crate) use input::Edit;
 
-pub use bindings::{is_quit_shortcut, logical_key};
+pub use bindings::is_quit_shortcut;
+pub(crate) use bindings::logical_key;
 
 pub const BROWSE_PROMPT: &str =
     "browse: pick categories (movies, tv, music, apps, games or ids) — Enter runs it";

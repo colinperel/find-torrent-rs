@@ -250,29 +250,39 @@ pub fn is_quit_shortcut(key: &KeyEvent) -> bool {
 }
 
 /// The key every binding in the TUI matches: crossterm's decoded code and
-/// modifiers, compared exactly, after the few rewrites that make a legacy
-/// terminal's bytes name the key Textual names (the controls tests' `WIRE`
-/// table pins crossterm's decoding against Textual's, byte for byte).
-/// `None` for a key release.
+/// modifiers, compared exactly, after the few rewrites that let a legacy
+/// terminal's bytes name the key Textual names. `None` for a key release.
+/// The controls tests' `WIRE` table pins each raw encoding's crossterm
+/// decoding, this key, and Textual's name for the same bytes.
 ///
-/// - A legacy uppercase letter (`D` arrives as `D` + Shift) is the key `D`;
-///   an explicitly shifted lowercase letter (kitty `CSI 100;2u`, `d` +
-///   Shift) stays Shift+d, which no binding names.
+/// - A legacy capital (`D` arrives as `D` + Shift) is the key `D`. An
+///   explicitly shifted lowercase letter (kitty `CSI 100;2u`, `d` + Shift)
+///   stays Shift+d, which no binding names.
 /// - Shift+Tab is BackTab, whichever way the terminal encodes it.
-/// - Ctrl with a letter is the lowercase chord (`CSI 81;5u` is Ctrl+q).
-/// - A legacy `\x08` (Ctrl+H) is Backspace.
+/// - A legacy `\x08` (`h` + Ctrl) is Backspace.
+/// - Ctrl+Shift with a capital is the lowercase chord (`CSI 65;6u` is
+///   Ctrl+Shift+a).
 ///
-/// Every other modifier stays: Alt+q is not `q`, Shift+Delete not Delete.
-pub fn logical_key(key: &KeyEvent) -> Option<(KeyCode, KeyModifiers)> {
+/// Every other modifier and case stays, so Alt+q is not `q` and Shift+Delete
+/// is not Delete. Crossterm decodes some encodings identically, and those
+/// cannot all match Textual: `D` + Shift is legacy `D` and also `CSI 68;2u`
+/// (Textual's shift+d); a bare capital is `CSI 68u` (Textual's `d`) and also
+/// the shifted alternate `CSI 100:68;2u`; Ctrl with a capital is `CSI 81;5u`
+/// (Textual's ctrl+q) and also Ctrl+Shift's alternate `CSI 113:81;6u`. The
+/// legacy reading wins where there is one, and a capital is never taken for
+/// its lowercase letter, so no shifted or ambiguous encoding reaches a
+/// lowercase binding such as `y` (confirm a grab) or Ctrl+q (quit).
+pub(crate) fn logical_key(key: &KeyEvent) -> Option<(KeyCode, KeyModifiers)> {
     if key.kind == KeyEventKind::Release {
         return None;
     }
     let (code, mods) = (key.code, key.modifiers);
+    let ctrl_shift = KeyModifiers::CONTROL.union(KeyModifiers::SHIFT);
     Some(match (code, mods) {
         (Char(c), KeyModifiers::SHIFT) if c.is_uppercase() => (code, KeyModifiers::NONE),
         (KeyCode::Tab | BackTab, KeyModifiers::SHIFT) => (BackTab, KeyModifiers::NONE),
-        (Char('h' | 'H'), KeyModifiers::CONTROL) => (Backspace, KeyModifiers::NONE),
-        (Char(c), KeyModifiers::CONTROL) => (Char(c.to_ascii_lowercase()), mods),
+        (Char('h'), KeyModifiers::CONTROL) => (Backspace, KeyModifiers::NONE),
+        (Char(c), m) if m == ctrl_shift && c.is_uppercase() => (Char(c.to_ascii_lowercase()), m),
         _ => (code, mods),
     })
 }

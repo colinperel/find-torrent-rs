@@ -9,6 +9,9 @@ use std::fmt;
 use std::sync::LazyLock;
 
 mod cell_table;
+mod wrap;
+
+pub(crate) use wrap::{content_lines, crop_cells, divide_line};
 
 const ZWJ: char = '\u{200d}';
 const VS16: char = '\u{fe0f}';
