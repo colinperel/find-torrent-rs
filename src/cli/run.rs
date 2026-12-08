@@ -10,7 +10,7 @@ use crate::models::{
     GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
 };
 use crate::results::{LaunchFilters, Overlays, filter_results, suspicion};
-use crate::terminal::{ConfirmationAction, DisplayRow, Listing, TerminalUi};
+use crate::terminal::{Activity, ConfirmationAction, DisplayRow, Listing, TerminalUi};
 use crate::titles::{Kind, release_kind, release_languages};
 
 use super::args::{Arguments, parse_args, parse_selection};
@@ -104,7 +104,7 @@ where
             }
         }
         Err(Failure::Io(e)) if e.kind() == io::ErrorKind::Interrupted => {
-            let _ = ui.message("Aborted.");
+            let _ = writeln!(io::stderr().lock(), "\nAborted.");
             130
         }
         Err(Failure::Io(_)) => {
@@ -125,7 +125,21 @@ async fn search(
     client: &ProwlarrClient,
     ui: &TerminalUi,
 ) -> Result<Found> {
-    let targets = search_targets(client, args.indexer.as_deref(), None).await?;
+    let activity = || {
+        if args.browse {
+            Activity::Browsing
+        } else {
+            Activity::Searching(&args.query)
+        }
+    };
+    let targets = ui
+        .spin(
+            args.indexer
+                .as_deref()
+                .map_or_else(activity, Activity::ResolvingIndexers),
+            search_targets(client, args.indexer.as_deref(), None),
+        )
+        .await?;
     if targets.skipped != 0 {
         ui.warning(&invalid_rows_note("indexer", targets.skipped))?;
     }
@@ -135,7 +149,8 @@ async fn search(
         categories: launch.categories.clone().unwrap_or_default(),
         timeout: None,
     };
-    let answers = search_all(client, &targets.rows, &request)
+    let answers = ui
+        .spin(activity(), search_all(client, &targets.rows, &request))
         .await
         .map_err(Failure::Operational)?;
     for answer in answers.failures() {
@@ -258,13 +273,13 @@ async fn run(
                 query: &args.query,
                 browse: args.browse,
                 launch,
-                prepared: &prepared,
+                results: &prepared,
                 matched_indexers: found.matched_indexers.as_deref(),
                 library: &library,
                 rows: &rows,
             })?;
             if let Some(status) = library.show_status(schedule.as_ref(), today, ui.width()) {
-                ui.message(&status)?;
+                ui.show_status(&status)?;
             }
             if rows.is_empty() {
                 return Ok(1);
@@ -357,12 +372,12 @@ async fn grab_releases(
             picks
         } else {
             if relist {
-                ui.relist(rows)?;
+                ui.render_selection_list(rows)?;
             }
             relist = true;
             let Some(spec) = ui.ask_selection(rows.len())? else {
                 if explicit {
-                    ui.message("Cancelled.")?;
+                    ui.cancelled()?;
                     return Ok(1);
                 }
                 return Ok(0);
@@ -395,7 +410,7 @@ async fn grab_releases(
                 relist = true;
             }
             ConfirmationAction::Cancel => {
-                ui.message("Cancelled.")?;
+                ui.cancelled()?;
                 return Ok(1);
             }
             ConfirmationAction::Proceed => break (selected.len(), plan),
@@ -413,7 +428,10 @@ async fn grab_releases(
     };
     for i in plan.send {
         let release = rows[i].release;
-        match client.grab(release).await {
+        match ui
+            .spin(Activity::Grabbing(i + 1), client.grab(release))
+            .await
+        {
             Ok(()) => {
                 summary.succeeded += 1;
                 ui.grab_succeeded(i + 1, release)?;
