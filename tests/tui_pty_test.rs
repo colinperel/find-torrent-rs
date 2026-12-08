@@ -1,0 +1,397 @@
+//! Product witnesses for the fullscreen binary, not a TestBackend harness.
+//! An optional FIND_TORRENT_TUI_PTY_BIN selects a separately built binary.
+#![cfg(all(unix, feature = "readline"))]
+
+#[path = "support/server.rs"]
+mod server;
+
+use axum::{
+    Json, Router, body::Bytes, extract::RawQuery, http::StatusCode, response::IntoResponse,
+    routing::get,
+};
+use nix::pty::{Winsize, openpty};
+use nix::sys::termios::{
+    LocalFlags, SetArg, SpecialCharacterIndices, Termios, tcgetattr, tcsetattr,
+};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::{FdFlags, fcntl_setfd};
+use serde_json::{Value, json};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use tokio::sync::Notify;
+
+const ROWS: NonZeroU16 = NonZeroU16::new(36).unwrap();
+const COLS: NonZeroU16 = NonZeroU16::new(120).unwrap();
+const DEADLINE: Duration = Duration::from_secs(5);
+const TICK: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 20_000_000,
+};
+const NO_WAIT: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 0,
+};
+const LEAVE_ALT: &str = "\x1b[?1049l";
+const CHILD_BIN: &str = "FIND_TORRENT_PTY_CHILD_BIN";
+const CHILD_QUERY: &str = "FIND_TORRENT_PTY_CHILD_QUERY";
+const TITLE: &str = "Witness.Film.2024.1080p.WEB-DL";
+const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
+const GUID: &str = "witness-target";
+static SPAWN: Mutex<()> = Mutex::new(());
+
+// Detach from the runner's controlling terminal without unsafe pre_exec.
+// stdin/stdout are the witness PTY; crossterm falls back to it for sizing.
+#[test]
+#[ignore = "exec trampoline for the PTY witnesses"]
+fn pty_child() {
+    let Some(binary) = std::env::var_os(CHILD_BIN) else {
+        return;
+    };
+    rustix::process::setsid().unwrap();
+    let mut command = Command::new(binary);
+    command
+        .arg("--tui")
+        .env_remove(CHILD_BIN)
+        .env_remove(CHILD_QUERY);
+    if let Some(query) = std::env::var_os(CHILD_QUERY) {
+        command.arg(query);
+    }
+    panic!("exec find-torrent: {}", command.exec());
+}
+
+struct Pty {
+    child: Child,
+    root: TempDir,
+    master: File,
+    slave: File,
+    initial: Termios,
+    parser: vt100::Parser,
+    output: Vec<u8>,
+}
+
+impl Pty {
+    fn start(url: &str, query: Option<&str>) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        fs::create_dir_all(config.join("find-torrent")).unwrap();
+        fs::write(
+            config.join("find-torrent/config.toml"),
+            "airdates = false\nhistory = false\n",
+        )
+        .unwrap();
+        let media = root.path().join("media");
+        let movies = media.join("Movies");
+        let tv = media.join("TV Shows");
+        fs::create_dir_all(&movies).unwrap();
+        fs::create_dir_all(&tv).unwrap();
+        let binary = std::env::var_os("FIND_TORRENT_TUI_PTY_BIN")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_find-torrent").into());
+        let binary = std::path::absolute(binary).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .current_dir(root.path())
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", config)
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("FIND_TORRENT_MOVIES_DIR", movies)
+            .env("FIND_TORRENT_TV_DIR", tv)
+            .env("FIND_TORRENT_TVMAZE_URL", url)
+            .env("PROWLARR_URL", url)
+            .env("PROWLARR_API_KEY", "fixture-key")
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .env("SSH_CONNECTION", "fixture-session")
+            .env(CHILD_BIN, binary)
+            .args(["--exact", "pty_child", "--ignored", "--quiet"]);
+        if let Some(query) = query {
+            command.env(CHILD_QUERY, query);
+        }
+        let _spawn = SPAWN.lock().unwrap();
+        let size = Winsize {
+            ws_row: ROWS.get(),
+            ws_col: COLS.get(),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pair = openpty(Some(&size), None).unwrap();
+        for fd in [&pair.master, &pair.slave] {
+            fcntl_setfd(fd, FdFlags::CLOEXEC).unwrap();
+        }
+        let slave = File::from(pair.slave);
+        let mut initial = tcgetattr(&slave).unwrap();
+        // A non-default erase byte must survive the session as well as the flags.
+        let erase = &mut initial.control_chars[SpecialCharacterIndices::VERASE as usize];
+        *erase = if *erase == 0x08 { 0x7f } else { 0x08 };
+        tcsetattr(&slave, SetArg::TCSANOW, &initial).unwrap();
+        let initial = tcgetattr(&slave).unwrap();
+        let child = command
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(File::create(root.path().join("stderr")).unwrap())
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            root,
+            master: pair.master.into(),
+            slave,
+            initial,
+            parser: vt100::Parser::new(ROWS, COLS, 0),
+            output: Vec::new(),
+        }
+    }
+
+    fn send(&mut self, keys: &str) {
+        self.master.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn pump(&mut self, timeout: &Timespec) -> bool {
+        let mut fds = [PollFd::new(&self.master, PollFlags::IN)];
+        match poll(&mut fds, Some(timeout)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => return false,
+            Ok(_) => assert!(fds[0].revents().contains(PollFlags::IN)),
+            Err(err) => panic!("PTY poll: {err}"),
+        }
+        let mut buf = [0; 8192];
+        let n = self.master.read(&mut buf).unwrap();
+        assert!(
+            n != 0 && self.output.len() + n < 512 * 1024,
+            "PTY output limit or EOF"
+        );
+        self.parser.process(&buf[..n]);
+        self.output.extend_from_slice(&buf[..n]);
+        true
+    }
+
+    fn until(&mut self, state: &str, ready: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let screen = self.parser.screen();
+            if screen.alternate_screen() && ready(&screen.contents().to_lowercase()) {
+                return;
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                while self.pump(&NO_WAIT) {}
+                panic!(
+                    "child exited {status} waiting for {state}: {}",
+                    self.diagnostic()
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {state}: {}",
+                self.diagnostic()
+            );
+            self.pump(&TICK);
+        }
+    }
+
+    fn diagnostic(&self) -> String {
+        format!(
+            "screen:\n{}\nstderr:\n{}",
+            self.parser.screen().contents(),
+            fs::read_to_string(self.root.path().join("stderr")).unwrap_or_default()
+        )
+    }
+
+    fn assert_terminal_owned(&self) {
+        let cooked = LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG;
+        assert!(self.initial.local_flags.contains(cooked));
+        assert!(
+            !tcgetattr(&self.slave)
+                .unwrap()
+                .local_flags
+                .intersects(cooked)
+        );
+        assert!(self.parser.screen().alternate_screen());
+        assert!(self.parser.screen().bracketed_paste());
+    }
+
+    fn quit(mut self) -> String {
+        self.send("q");
+        let deadline = Instant::now() + DEADLINE;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "quit did not exit: {}",
+                self.diagnostic()
+            );
+            self.pump(&TICK);
+        };
+        while self.pump(&NO_WAIT) {}
+        assert!(status.success(), "exit {status}: {}", self.diagnostic());
+        let screen = self.parser.screen();
+        assert!(!screen.alternate_screen() && !screen.bracketed_paste() && !screen.hide_cursor());
+        assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
+        let output = String::from_utf8_lossy(&self.output);
+        assert!(!output.contains("\x1b]52;"), "unexpected clipboard escape");
+        output
+            .rsplit_once(LEAVE_ALT)
+            .expect("missing alternate-screen teardown")
+            .1
+            .to_lowercase()
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[derive(Default)]
+struct Requests {
+    searches: Mutex<Vec<String>>,
+    grabs: Mutex<Vec<Bytes>>,
+    fail: Notify,
+}
+
+async fn fixture() -> (server::Server, Arc<Requests>) {
+    let requests = Arc::new(Requests::default());
+    let searches = requests.clone();
+    let grabs = requests.clone();
+    let router = Router::new()
+        .route(
+            "/api/v1/indexer",
+            get(|| async { Json(json!([{"id": 1, "name": "Witness", "enable": true}])) }),
+        )
+        .route(
+            "/api/v1/search",
+            get(move |RawQuery(query): RawQuery| async move {
+                let query = url::form_urlencoded::parse(query.as_deref().unwrap_or("").as_bytes())
+                    .find_map(|(key, value)| (key == "query").then(|| value.into_owned()))
+                    .unwrap_or_default();
+                let n = {
+                    let mut recorded = searches.searches.lock().unwrap();
+                    recorded.push(query.clone());
+                    recorded.len()
+                };
+                match (query.as_str(), n) {
+                    ("failure", 1) => {
+                        searches.fail.notified().await;
+                        StatusCode::BAD_GATEWAY.into_response()
+                    }
+                    ("failure", _) => std::future::pending().await,
+                    ("success", _) => Json(json!([{
+                        "title": TITLE, "indexer": "Witness", "indexerId": 1,
+                        "guid": GUID, "protocol": "torrent", "seeders": 42,
+                        "size": 3221225472_u64, "infoHash": HASH,
+                        "magnetUrl": format!("magnet:?xt=urn:btih:{HASH}"),
+                    }]))
+                    .into_response(),
+                    _ => StatusCode::BAD_REQUEST.into_response(),
+                }
+            })
+            .post(move |body: Bytes| async move {
+                grabs.grabs.lock().unwrap().push(body);
+                StatusCode::NO_CONTENT
+            }),
+        );
+    (server::Server::start(router).await, requests)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn splash_search_failure_and_quit_without_waiting_for_retry() {
+    let (server, requests) = fixture().await;
+    let mut tui = Pty::start(&server.url, None);
+    tui.until("idle splash", |screen| screen.contains("prowlarr ok"));
+    tui.assert_terminal_owned();
+    assert!(requests.searches.lock().unwrap().is_empty());
+    tui.send("failure\r");
+    tui.until("search in progress", |screen| screen.contains("searching"));
+    requests.fail.notify_one();
+    tui.until("failed search", |screen| {
+        screen.contains("search failed") && screen.contains("502")
+    });
+    tui.send("r");
+    // The second handler never answers: receipt plus the live UI proves there
+    // is a request to abandon, rather than a race with starting the worker.
+    tui.until("retry pending at tracker", |screen| {
+        screen.contains("searching")
+            && !screen.contains("search failed")
+            && requests.searches.lock().unwrap().len() == 2
+    });
+    tui.quit();
+    assert_eq!(*requests.searches.lock().unwrap(), ["failure", "failure"]);
+    assert!(requests.grabs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn paste_is_text_and_only_explicit_confirmation_grabs() {
+    let (server, requests) = fixture().await;
+    let mut tui = Pty::start(&server.url, Some("success"));
+    // The compact table separates the film name from its quality tokens.
+    let results = |screen: &str| {
+        screen.contains("witness.film.2024")
+            && screen.contains("1 of 1")
+            && screen.contains("d grab")
+    };
+    tui.until("successful result row", results);
+    tui.assert_terminal_owned();
+
+    // Make copy eligible before moving focus. The fixture never supplies a
+    // tracker page to open, and the private PTY never handles clipboard OSCs.
+    tui.send("\r");
+    tui.until("release details", |screen| screen.contains(HASH));
+    tui.send("/q\x1b[200~dDco?yq\n\x1b[201~");
+    tui.until("typing and paste edited the query", |screen| {
+        screen.contains("qddco?yq")
+            && !screen.contains("keyboard shortcuts")
+            && !screen.contains("grab 1 release?")
+            && !screen.contains("session grab log")
+    });
+    assert!(tui.parser.screen().contents().contains("qdDco?yq"));
+    assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
+    assert!(requests.grabs.lock().unwrap().is_empty());
+    tui.send("\x1b");
+    tui.until("focus returned to results", results);
+    tui.send("?");
+    tui.until("help", |screen| screen.contains("keyboard shortcuts"));
+    tui.send("\x1b");
+    tui.until("help dismissed", |screen| {
+        results(screen) && !screen.contains("keyboard shortcuts")
+    });
+
+    let title = TITLE.to_lowercase();
+    let confirming = |screen: &str| {
+        screen.contains("grab 1 release?") && screen.contains("n cancel") && screen.contains(&title)
+    };
+    tui.send("d");
+    tui.until("confirmation", confirming);
+    tui.send("\r");
+    tui.until("Enter cancelled confirmation", |screen| {
+        results(screen) && !confirming(screen)
+    });
+    assert!(requests.grabs.lock().unwrap().is_empty());
+    tui.send("d");
+    tui.until("confirmation reopened", confirming);
+    tui.send("y");
+    tui.until("grab finished", |screen| {
+        results(screen) && screen.contains("1 grabbed")
+    });
+    let report = tui.quit();
+    assert!(
+        report.contains("1 grabbed") && report.contains("0 failed"),
+        "missing stdout grab report after teardown: {report:?}"
+    );
+    let grabs = requests.grabs.lock().unwrap();
+    assert_eq!(grabs.len(), 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&grabs[0]).unwrap(),
+        json!({"guid": GUID, "indexerId": 1})
+    );
+    assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
+}
