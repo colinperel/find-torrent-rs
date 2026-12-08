@@ -388,7 +388,7 @@ pub fn hdr_rank(labels: &QualityLabels) -> u8 {
 
 /// Flags a known byte size below 8 GiB for 2160p or 2 GiB for 1080p.
 /// Missing sizes, other resolutions, and episode-shaped releases are exempt.
-pub fn implausible_movie_size(title: &str, size: Option<u64>) -> bool {
+pub fn implausible_movie_size(title: &str, size: Option<&crate::models::Magnitude>) -> bool {
     let Some(size) = size else { return false };
     let normalized = parsed_title(title).replace('_', " ");
     let floor_gib = match quality_label(&normalized, &QUALITY_GROUPS[0]) {
@@ -396,7 +396,7 @@ pub fn implausible_movie_size(title: &str, size: Option<u64>) -> bool {
         Some("1080p") => 2,
         _ => return false,
     };
-    size < (floor_gib << 30) && !has_episode_marker(title)
+    size < &(floor_gib << 30).into() && !has_episode_marker(title)
 }
 
 pattern!(UPSCALE_PATTERN: fancy_regex = concat!(

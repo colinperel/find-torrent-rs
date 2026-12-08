@@ -112,12 +112,12 @@ fn release(
         title: title.into(),
         indexer: indexer.into(),
         protocol,
-        seeders,
-        size_bytes: size,
+        seeders: seeders.map(Into::into),
+        size_bytes: size.map(Into::into),
         published: age_days.map(|days| Utc::now() - Duration::days(days)),
         info_hash: info_hash.map(Into::into),
         guid: grabbable.then(|| "g".into()),
-        indexer_id: Some(1),
+        indexer_id: Some(1.into()),
         leechers: None,
         files: None,
         category: None,
@@ -286,9 +286,9 @@ fn summary_reports_counts_hidden_rows_and_every_active_filter() {
             resolution: Some(["1080p".into(), "2160p".into()].into()),
             english_only: Some(true),
             hide_suspect: Some(false),
-            max_size_bytes: Some(4_831_838_208),
-            categories: Some(vec![5000, 2000]),
-            min_seeders: Some(1234),
+            max_size_bytes: Some(4_831_838_208.into()),
+            categories: Some(vec![5000.into(), 2000.into()]),
+            min_seeders: Some(1234.into()),
             ..Default::default()
         },
         false,
@@ -303,12 +303,12 @@ fn summary_reports_counts_hidden_rows_and_every_active_filter() {
     );
     let indexers = [
         IndexerRef {
-            indexer_id: 1,
+            indexer_id: 1.into(),
             name: "Alpha".into(),
             enabled: true,
         },
         IndexerRef {
-            indexer_id: 2,
+            indexer_id: 2.into(),
             name: "Beta\x1b[31m".into(),
             enabled: true,
         },
@@ -345,7 +345,7 @@ fn summary_reports_counts_hidden_rows_and_every_active_filter() {
     let h = plain(60, false, false);
     let browse = self::launch(
         ConfigDefaults {
-            categories: Some(vec![2000]),
+            categories: Some(vec![2000.into()]),
             protocol_filter: Some(ProtocolFilter::Usenet),
             ..Default::default()
         },
@@ -799,9 +799,9 @@ fn styled_output_matches_the_reference() {
             resolution: Some(["1080p".into(), "2160p".into()].into()),
             english_only: Some(true),
             hide_suspect: Some(false),
-            max_size_bytes: Some(4_831_838_208),
-            categories: Some(vec![5000, 2000]),
-            min_seeders: Some(1234),
+            max_size_bytes: Some(4_831_838_208.into()),
+            categories: Some(vec![5000.into(), 2000.into()]),
+            min_seeders: Some(1234.into()),
             ..Default::default()
         },
         false,
@@ -809,14 +809,14 @@ fn styled_output_matches_the_reference() {
     );
     let browse = launch(
         ConfigDefaults {
-            categories: Some(vec![2000]),
+            categories: Some(vec![2000.into()]),
             ..Default::default()
         },
         true,
         None,
     );
     let indexers = [IndexerRef {
-        indexer_id: 1,
+        indexer_id: 1.into(),
         name: "Alpha".into(),
         enabled: true,
     }];

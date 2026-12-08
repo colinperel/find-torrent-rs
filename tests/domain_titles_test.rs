@@ -1859,6 +1859,13 @@ fn quality_ranking_inputs_distinguish_hdr_and_movie_size() {
         ("Ranked.2012.BluRay.XviD", Some(gib), false),
         ("Ranked.2012.2160p.REMUX.DV.HDR.HEVC", None, false),
     ] {
-        assert_eq!(implausible_movie_size(title, size), expected, "{title}");
+        assert_eq!(
+            implausible_movie_size(
+                title,
+                size.map(find_torrent::models::Magnitude::from).as_ref()
+            ),
+            expected,
+            "{title}"
+        );
     }
 }

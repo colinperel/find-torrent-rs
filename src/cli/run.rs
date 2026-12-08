@@ -151,7 +151,7 @@ async fn search(
     }
     let request = SearchRequest {
         query: args.query.clone(),
-        limit: args.limit,
+        limit: args.limit.clone(),
         categories: launch.categories.clone().unwrap_or_default(),
         timeout: None,
     };
@@ -252,8 +252,12 @@ async fn run(
             ..Default::default()
         },
     );
+    let show = args
+        .show
+        .as_ref()
+        .map_or(20, |cap| cap.capped_len(prepared.kept.len()));
     let rows: Vec<_> = prepared
-        .displayed(args.show.unwrap_or(20))
+        .displayed(show)
         .iter()
         .map(|&i| {
             let release = &found.releases[i];

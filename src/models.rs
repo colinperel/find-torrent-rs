@@ -1,5 +1,6 @@
 //! Validated domain records and shared option parsers.
-use crate::python::{python_int, python_repr, python_strip};
+pub use crate::magnitude::Magnitude;
+use crate::python::{DECIMAL_PRECISION, python_int_text, python_repr, python_strip};
 use crate::titles::casefold;
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use data_encoding::{BASE32_NOPAD, HEXLOWER};
@@ -12,7 +13,7 @@ use std::sync::LazyLock;
 use url::form_urlencoded;
 
 pub const DEFAULT_MIN_SEEDERS: u64 = 5;
-pub const DEFAULT_SEARCH_LIMIT: usize = 400;
+pub const DEFAULT_SEARCH_LIMIT: u64 = 400;
 pub const DEFAULT_PROWLARR_URL: &str = "http://127.0.0.1:9696/";
 pub const DEFAULT_TVMAZE_URL: &str = "https://api.tvmaze.com/";
 pub const RESOLUTIONS: [&str; 4] = ["2160p", "1080p", "720p", "SD"];
@@ -75,24 +76,25 @@ pub fn parse_resolution(value: &str) -> Result<BTreeSet<String>, String> {
         })
         .collect()
 }
-pub fn nonnegative_int(value: &str) -> Result<u64, String> {
-    match python_int(value) {
-        None => Err("must be an integer".into()),
-        Some((true, n)) if n != Some(0) => Err("cannot be negative".into()),
-        Some((_, n)) => n.ok_or_else(|| format!("must be {} or less", u64::MAX)),
+fn magnitude_argument(value: &str, positive: bool) -> Result<Magnitude, String> {
+    let digits = python_int_text(value).ok_or("must be an integer")?;
+    if positive && (digits == "0" || digits.starts_with('-')) {
+        return Err("must be 1 or greater".into());
     }
-}
-pub fn positive_int(value: &str) -> Result<usize, String> {
-    match python_int(value) {
-        None => Err("must be an integer".into()),
-        Some((true, _) | (false, Some(0))) => Err("must be 1 or greater".into()),
-        Some((false, n)) => n
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| format!("must be {} or less", usize::MAX)),
+    if digits.starts_with('-') {
+        return Err("cannot be negative".into());
     }
+    Magnitude::from_ascii(&digits).ok_or_else(|| "must be an integer".into())
 }
 
-pub fn size_to_bytes(s: &str) -> Result<u64, String> {
+pub fn nonnegative_int(value: &str) -> Result<Magnitude, String> {
+    magnitude_argument(value, false)
+}
+pub fn positive_int(value: &str) -> Result<Magnitude, String> {
+    magnitude_argument(value, true)
+}
+
+pub fn size_to_bytes(s: &str) -> Result<Magnitude, String> {
     // ASCII classes, matched after Python's strip and casefold.
     static SIZE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\A([0-9]+)(?:\.([0-9]+))?[\t\n\x0B\x0C\r ]*([a-z]*)\z")
@@ -120,37 +122,40 @@ pub fn size_to_bytes(s: &str) -> Result<u64, String> {
 
 /// `Decimal(number) * unit` rounded half-even to Python's default 28
 /// significant digits, then the ceiling in bytes.
-fn decimal_size(integer: &str, fraction: &str, unit: u64) -> Result<u64, String> {
-    const PRECISION: usize = 28;
+fn decimal_size(integer: &str, fraction: &str, unit: u64) -> Result<Magnitude, String> {
+    fn increment(digits: &mut Vec<u8>) {
+        let nines = digits.iter().take_while(|&&d| d == 9).count();
+        digits[..nines].fill(0);
+        match digits.get_mut(nines) {
+            Some(d) => *d += 1,
+            None => digits.push(1),
+        }
+    }
+
     // The exact product's coefficient, least significant digit first.
     let mut digits = Vec::new();
     let mut carry = 0;
     for b in integer.bytes().chain(fraction.bytes()).rev() {
         let n = u64::from(b - b'0') * unit + carry;
-        digits.push(n % 10);
+        digits.push((n % 10) as u8);
         carry = n / 10;
     }
     while carry > 0 {
-        digits.push(carry % 10);
+        digits.push((carry % 10) as u8);
         carry /= 10;
     }
     while digits.last() == Some(&0) {
         digits.pop();
     }
     let mut dropped = 0;
-    if digits.len() > PRECISION {
-        dropped = digits.len() - PRECISION;
+    if digits.len() > DECIMAL_PRECISION {
+        dropped = digits.len() - DECIMAL_PRECISION;
         let half = digits[dropped - 1];
         let sticky = digits[..dropped - 1].iter().any(|&d| d != 0);
         let round_up = half > 5 || (half == 5 && (sticky || digits[dropped] % 2 == 1));
         digits.drain(..dropped);
         if round_up {
-            let nines = digits.iter().take_while(|&&d| d == 9).count();
-            digits[..nines].fill(0);
-            match digits.get_mut(nines) {
-                Some(d) => *d += 1,
-                None => digits.push(1),
-            }
+            increment(&mut digits);
         }
     }
     // Split the rounded value at the decimal point.
@@ -161,12 +166,19 @@ fn decimal_size(integer: &str, fraction: &str, unit: u64) -> Result<u64, String>
     if whole.iter().all(|&d| d == 0) {
         return Err("must be a positive size of at least one byte".into());
     }
-    std::iter::repeat_n(0, zeros)
-        .chain(whole.iter().copied())
+    // Apply the ceiling to the remaining integral coefficient before expanding
+    // the common trailing zeros (any fractional part means there are none).
+    digits.drain(..point);
+    if partial {
+        increment(&mut digits);
+    }
+    let decimal: String = digits
+        .into_iter()
         .rev()
-        .try_fold(0u64, |n, d| n.checked_mul(10)?.checked_add(d))
-        .and_then(|n| n.checked_add(u64::from(partial)))
-        .ok_or_else(|| format!("must be {} bytes or less", u64::MAX))
+        .map(|digit| char::from(b'0' + digit))
+        .chain(std::iter::repeat_n('0', zeros))
+        .collect();
+    Magnitude::from_ascii(&decimal).ok_or_else(|| "invalid size".into())
 }
 
 pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, String> {
@@ -178,12 +190,12 @@ pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, S
     }
 }
 
-pub fn category_ids(s: &str) -> Result<Vec<u64>, String> {
+pub fn category_ids(s: &str) -> Result<Vec<Magnitude>, String> {
     let mut result = Vec::new();
     for part in split_nonempty_csv(s, "category list")? {
         let id=match casefold(part).as_str(){
-            "console"|"games"=>1000,"movie"|"movies"=>2000,"audio"|"music"=>3000,
-            "apps"|"pc"|"software"=>4000,"tv"=>5000,"xxx"=>6000,"book"|"books"=>7000,"other"=>8000,
+            "console"|"games"=>1000.into(),"movie"|"movies"=>2000.into(),"audio"|"music"=>3000.into(),
+            "apps"|"pc"|"software"=>4000.into(),"tv"=>5000.into(),"xxx"=>6000.into(),"book"|"books"=>7000.into(),"other"=>8000.into(),
             _=> nonnegative_int(part).map_err(|err| match err.as_str() {
                 "cannot be negative" => "category ids cannot be negative".to_owned(),
                 "must be an integer" => format!("{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx", python_repr(part)),
@@ -199,8 +211,8 @@ pub fn category_ids(s: &str) -> Result<Vec<u64>, String> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigDefaults {
-    pub min_seeders: Option<u64>,
-    pub max_size_bytes: Option<u64>,
+    pub min_seeders: Option<Magnitude>,
+    pub max_size_bytes: Option<Magnitude>,
     pub resolution: Option<BTreeSet<String>>,
     pub protocol_filter: Option<ProtocolFilter>,
     pub sort_order: Option<SortOrder>,
@@ -208,7 +220,7 @@ pub struct ConfigDefaults {
     pub hide_suspect: Option<bool>,
     pub hide_in_library: Option<bool>,
     pub season_only: Option<bool>,
-    pub categories: Option<Vec<u64>>,
+    pub categories: Option<Vec<Magnitude>>,
 }
 
 #[derive(Clone)]
@@ -231,14 +243,14 @@ pub struct Release {
     pub title: String,
     pub indexer: String,
     pub protocol: ReleaseProtocol,
-    pub seeders: Option<u64>,
-    pub size_bytes: Option<u64>,
+    pub seeders: Option<Magnitude>,
+    pub size_bytes: Option<Magnitude>,
     pub published: Option<DateTime<Utc>>,
     pub info_hash: Option<String>,
     pub guid: Option<String>,
-    pub indexer_id: Option<u64>,
-    pub leechers: Option<u64>,
-    pub files: Option<u64>,
+    pub indexer_id: Option<Magnitude>,
+    pub leechers: Option<Magnitude>,
+    pub files: Option<Magnitude>,
     pub category: Option<String>,
     pub magnet_url: Option<String>,
     pub download_url: Option<String>,
@@ -259,12 +271,12 @@ impl fmt::Debug for Release {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum ContentKey {
     Hash(String),
-    Listing(ReleaseProtocol, u64, String, String, BTreeSet<String>),
+    Listing(ReleaseProtocol, Magnitude, String, String, BTreeSet<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexerRef {
-    pub indexer_id: u64,
+    pub indexer_id: Magnitude,
     pub name: String,
     pub enabled: bool,
 }
@@ -326,9 +338,12 @@ fn magnet_hashes(value: Option<&str>) -> Vec<String> {
         .collect()
 }
 impl Release {
+    /// Validate a parsed row. For untrusted bytes, decode the JSON with
+    /// [`crate::wire_json::from_slice`] to preserve numeric token types.
     pub fn from_payload(v: &Value) -> Option<Self> {
         let text = |k: &str| wire_text(&v[k]).map(str::to_owned);
-        let positive = |k: &str| v[k].as_u64().filter(|n| *n > 0);
+        let count = |k: &str| Magnitude::from_json(&v[k]);
+        let positive = |k: &str| count(k).filter(|n| !n.is_zero());
         let (guid, magnet_url, download_url, info_hash) = (
             text("guid"),
             text("magnetUrl"),
@@ -354,10 +369,10 @@ impl Release {
             title: visible(&v["title"])?,
             indexer: text("indexer").unwrap_or_else(|| "?".into()),
             protocol,
-            seeders: v["seeders"].as_u64(),
+            seeders: count("seeders"),
             size_bytes: positive("size"),
             published: parse_datetime(&v["publishDate"]),
-            leechers: v["leechers"].as_u64(),
+            leechers: count("leechers"),
             files: positive("files"),
             category: v["categories"]
                 .as_array()
@@ -371,8 +386,8 @@ impl Release {
             info_url: text("infoUrl"),
         })
     }
-    pub fn grab_target(&self) -> Option<(u64, &str)> {
-        Some((self.indexer_id?, self.guid.as_deref()?))
+    pub fn grab_target(&self) -> Option<(&Magnitude, &str)> {
+        Some((self.indexer_id.as_ref()?, self.guid.as_deref()?))
     }
     pub fn can_grab(&self) -> bool {
         self.grab_target().is_some()
@@ -391,7 +406,7 @@ impl Release {
         let (id, guid) = self.grab_target()?;
         Some(ContentKey::Listing(
             self.protocol,
-            id,
+            id.clone(),
             guid.to_owned(),
             self.title.clone(),
             hashes,
@@ -444,13 +459,17 @@ fn parse_rows<T>(
     }
     Ok(ParsedRows { rows, skipped })
 }
+/// Validate a parsed search payload. Decode untrusted bytes with
+/// [`crate::wire_json::from_slice`] before calling this function.
 pub fn parse_search_payload(v: &Value) -> Result<ParsedRows<Release>, String> {
     parse_rows(v, "search", "release", Release::from_payload)
 }
+/// Validate a parsed indexer payload. Decode untrusted bytes with
+/// [`crate::wire_json::from_slice`] before calling this function.
 pub fn parse_indexer_payload(v: &Value) -> Result<ParsedRows<IndexerRef>, String> {
     parse_rows(v, "indexer", "indexer", |v| {
         Some(IndexerRef {
-            indexer_id: v["id"].as_u64().filter(|n| *n > 0)?,
+            indexer_id: Magnitude::from_json(&v["id"]).filter(|n| !n.is_zero())?,
             name: visible(&v["name"])?,
             enabled: v["enable"].as_bool()?,
         })

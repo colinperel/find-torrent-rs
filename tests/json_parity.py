@@ -21,8 +21,15 @@ assert Path(cli.__file__).resolve() == Path(sys.argv[1]) / 'src/find_torrent/cli
 raise SystemExit(cli.main(sys.argv[2:]))
 """
 
+WIDE_LIMIT = ("--limit", str(2**128 + 1), "--categories", f"movies,{2**64},{2**128 + 1}", "--show", str(2**128 + 1))
+WIDE_CASE = ("wide-numbers", "--sort", "largest", *WIDE_LIMIT)
+WIDE_FILTERED = ("wide-numbers", "--sort", "seeders", "--min-seeders", str(2**128 + 2), "--max-size", f"{10**40}B")
+
 CASES = [
     ("movie",),
+    WIDE_CASE,
+    WIDE_FILTERED,
+    ("wide-numbers", "--sort", "seeders"),
     ("movie", "--protocol", "any", "-s", "0"),
     ("movie", "--protocol", "usenet"),
     ("movie", "--max-size", "900M", "--sort", "smallest"),
@@ -131,6 +138,12 @@ def compare(rust, oracle, root):
         assert any(r["libraryMatch"] for r in seen[("tvfixture", "--show", "30")])
         assert {r["suspect"] for r in seen[("VisionQuest S01E05", "--show", "30")]} >= {"archive", "unaired", None}
         assert [r["title"] for r in seen[("usable-duplicate", "--sort", "seeders")]] == ["Distinct", "Usable"]
+        largest, smaller, floating = seen[WIDE_CASE]
+        assert (largest["title"], largest["size"], largest["seeders"], largest["canGrab"]) == ("Larger", 10**40 + 1, 2**128 + 1, True)
+        assert (smaller["title"], smaller["size"], smaller["seeders"], smaller["canGrab"]) == ("Smaller", 10**40, 2**128 + 2, True)
+        assert (floating["title"], floating["size"], floating["seeders"], floating["canGrab"]) == ("Floating", None, None, False)
+        assert [r["title"] for r in seen[WIDE_FILTERED]] == ["Smaller"]
+        assert [r["title"] for r in seen[("wide-numbers", "--sort", "seeders")]] == ["Smaller", "Larger", "Floating"]
         assert seen[("--browse", "-c", "movies")]
         assert all(row["seeders"] is None for row in seen[("movie", "--min-seeders", "999999")])
         assert seen[("movie", "--protocol", "usenet", "--max-size", "1B")] == []

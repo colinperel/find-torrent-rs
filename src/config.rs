@@ -12,12 +12,12 @@ use std::sync::LazyLock;
 use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use icu_properties::{CodePointMapData, props::GeneralCategory};
 use regex::bytes::Regex;
-use toml::{Table, Value};
+use toml::de::{DeInteger, DeTable, DeValue};
 use url::{Host, Url};
 
 use crate::models::{
-    ConfigDefaults, DEFAULT_PROWLARR_URL, DEFAULT_TVMAZE_URL, Settings, category_ids,
-    parse_resolution, size_to_bytes,
+    ConfigDefaults, DEFAULT_PROWLARR_URL, DEFAULT_TVMAZE_URL, Magnitude, Settings, category_ids,
+    nonnegative_int, parse_resolution, size_to_bytes,
 };
 
 mod xml_codecs;
@@ -332,25 +332,29 @@ struct UserConfig {
 
 fn load_toml(path: &Path, env: &Environment<'_>) -> Result<UserConfig> {
     let file = open_config(path, "config.toml")?;
+    let bytes;
     let mut config = if let Some(file) = &file {
-        let bytes = read_config(file, "config.toml")?;
+        bytes = read_config(file, "config.toml")?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| error("cannot parse config.toml: expected UTF-8"))?;
-        toml::from_str::<Table>(text).map_err(|err| {
-            // TOML errors can contain the entire source line, including api_key.
-            let location = err
-                .span()
-                .and_then(|span| text.get(..span.start))
-                .map_or_else(String::new, |prefix| {
-                    format!(
-                        " at line {}",
-                        1 + prefix.bytes().filter(|&b| b == b'\n').count()
-                    )
-                });
-            error(format!("cannot parse config.toml{location}"))
-        })?
+        // Read the parser's checked scalar text before conversion to i64.
+        DeTable::parse(text)
+            .map_err(|err| {
+                // TOML errors can contain the entire source line, including api_key.
+                let location = err
+                    .span()
+                    .and_then(|span| text.get(..span.start))
+                    .map_or_else(String::new, |prefix| {
+                        format!(
+                            " at line {}",
+                            1 + prefix.bytes().filter(|&b| b == b'\n').count()
+                        )
+                    });
+                error(format!("cannot parse config.toml{location}"))
+            })?
+            .into_inner()
     } else {
-        Table::new()
+        DeTable::new()
     };
 
     let history = take(&mut config, "", "history", "a boolean", |v| v.as_bool())?.unwrap_or(true);
@@ -408,35 +412,39 @@ fn private_mode(_: &File) -> Result<()> {
 }
 
 // Inspect TOML types explicitly: never coerce a string, number, or boolean.
-fn take<T>(
-    table: &mut Table,
+fn take<'i, T>(
+    table: &mut DeTable<'i>,
     prefix: &str,
     key: &str,
     expected: &str,
-    parse: impl FnOnce(Value) -> Option<T>,
+    parse: impl FnOnce(DeValue<'i>) -> Option<T>,
 ) -> Result<Option<T>> {
     table
         .remove(key)
-        .map(|v| parse(v).ok_or_else(|| error(format!("{prefix}{key}: expected {expected}"))))
+        .map(|v| {
+            parse(v.into_inner())
+                .ok_or_else(|| error(format!("{prefix}{key}: expected {expected}")))
+        })
         .transpose()
 }
 
-fn take_table(table: &mut Table, key: &str) -> Result<Table> {
+fn take_table<'i>(table: &mut DeTable<'i>, key: &str) -> Result<DeTable<'i>> {
     Ok(take(table, "", key, "a table", |v| match v {
-        Value::Table(table) => Some(table),
+        DeValue::Table(table) => Some(table),
         _ => None,
     })?
     .unwrap_or_default())
 }
 
-fn take_text(table: &mut Table, prefix: &str, key: &str) -> Result<Option<String>> {
+fn take_text(table: &mut DeTable<'_>, prefix: &str, key: &str) -> Result<Option<String>> {
     take(table, prefix, key, "a string", |v| {
         v.as_str().map(|s| s.trim().to_owned())
     })
 }
 
-fn reject_unknown(table: &Table, prefix: &str) -> Result<()> {
+fn reject_unknown(table: &DeTable<'_>, prefix: &str) -> Result<()> {
     if let Some(key) = table.keys().next() {
+        let key = key.get_ref().as_ref();
         // Only show ordinary key names, not arbitrary quoted text.
         let key = if !key.is_empty()
             && key.len() <= 64
@@ -451,7 +459,15 @@ fn reject_unknown(table: &Table, prefix: &str) -> Result<()> {
     Ok(())
 }
 
-fn take_list(table: &mut Table, key: &str, integers: bool) -> Result<Option<String>> {
+fn toml_magnitude(integer: &DeInteger<'_>) -> Option<Magnitude> {
+    if integer.radix() == 10 {
+        nonnegative_int(integer.as_str()).ok()
+    } else {
+        Magnitude::from_radix(integer.as_str(), integer.radix())
+    }
+}
+
+fn take_list(table: &mut DeTable<'_>, key: &str, integers: bool) -> Result<Option<String>> {
     take(
         table,
         "defaults.",
@@ -462,12 +478,14 @@ fn take_list(table: &mut Table, key: &str, integers: bool) -> Result<Option<Stri
             "a string or array of strings"
         },
         |v| match v {
-            Value::String(text) => Some(text),
-            Value::Array(parts) => parts
+            DeValue::String(text) => Some(text.into_owned()),
+            DeValue::Array(parts) => parts
                 .into_iter()
-                .map(|part| match part {
-                    Value::String(text) => Some(text),
-                    Value::Integer(id) if integers => Some(id.to_string()),
+                .map(|part| match part.into_inner() {
+                    DeValue::String(text) => Some(text.into_owned()),
+                    DeValue::Integer(id) if integers => {
+                        toml_magnitude(&id).map(|id| id.to_string())
+                    }
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()
@@ -489,14 +507,17 @@ fn parse_option<T>(
         .transpose()
 }
 
-fn parse_defaults(mut table: Table) -> Result<ConfigDefaults> {
+fn parse_defaults(mut table: DeTable<'_>) -> Result<ConfigDefaults> {
     let defaults = ConfigDefaults {
         min_seeders: take(
             &mut table,
             "defaults.",
             "min_seeders",
             "a nonnegative integer",
-            |v| u64::try_from(v.as_integer()?).ok(),
+            |v| match v {
+                DeValue::Integer(integer) => toml_magnitude(&integer),
+                _ => None,
+            },
         )?,
         max_size_bytes: parse_option(
             take_text(&mut table, "defaults.", "max_size")?,

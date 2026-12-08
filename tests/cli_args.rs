@@ -47,17 +47,17 @@ fn accepts_short_flags_before_and_after_trimmed_query_terms() {
     .unwrap();
     assert_eq!(args.query, "Film title");
     assert_eq!(args.indexer.as_deref(), Some("archive"));
-    assert_eq!(args.limit, 9);
-    assert_eq!(args.show, Some(20));
+    assert_eq!(args.limit, 9.into());
+    assert_eq!(args.show, Some(20.into()));
     assert_eq!(args.grab_spec.as_deref(), Some("1-3,7"));
     assert!(args.wants_grab() && args.assume_yes && args.remote && args.no_color);
     assert!(!args.browse && !args.tui && !args.grab_top && !args.json_output && !args.list_only);
     let launched = args.resolve_filters(&ConfigDefaults::default());
-    assert_eq!(launched.categories, Some(vec![2000, 5000]));
+    assert_eq!(launched.categories, Some(vec![2000.into(), 5000.into()]));
     assert!(launched.sort_explicit);
     let f = launched.filters;
-    assert_eq!(f.min_seeders, 0);
-    assert_eq!(f.max_size_bytes, Some(9 << 29));
+    assert_eq!(f.min_seeders, 0.into());
+    assert_eq!(f.max_size_bytes, Some((9u64 << 29).into()));
     assert_eq!(f.protocol_filter, ProtocolFilter::Any);
     assert_eq!(f.sort_order, SortOrder::Oldest);
     assert_eq!(f.resolution, ["1080p".into(), "SD".into()].into());
@@ -87,12 +87,12 @@ fn accepts_long_flags_and_action_modes() {
     .unwrap();
     assert!(args.browse && args.grab_top && args.wants_grab() && args.assume_yes && args.remote);
     assert!(args.query.is_empty());
-    assert_eq!(args.show, Some(3));
-    assert_eq!(args.min_seeders, Some(2));
-    assert_eq!(args.max_size_bytes, Some(8 << 30));
+    assert_eq!(args.show, Some(3.into()));
+    assert_eq!(args.min_seeders, Some(2.into()));
+    assert_eq!(args.max_size_bytes, Some((8u64 << 30).into()));
     assert_eq!(args.indexer.as_deref(), Some("index"));
     assert_eq!(args.protocol_filter, Some(ProtocolFilter::Usenet));
-    assert_eq!(args.categories, Some(vec![5000]));
+    assert_eq!(args.categories, Some(vec![5000.into()]));
     assert_eq!(
         parse(["film", "--grab", "1"]).unwrap().grab_spec.as_deref(),
         Some("1")
@@ -109,7 +109,7 @@ fn accepts_long_flags_and_action_modes() {
     );
     assert_eq!(
         parse(["film", "--show=1", "--show=2"]).unwrap().show,
-        Some(2)
+        Some(2.into())
     );
     let empty_grab = parse(["film", "--grab", "", "--yes"]).unwrap();
     assert!(empty_grab.wants_grab());
@@ -199,8 +199,8 @@ fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
 #[test]
 fn omitted_filters_use_config_but_explicit_launch_flags_win() {
     let config = ConfigDefaults {
-        min_seeders: Some(0),
-        max_size_bytes: Some(1),
+        min_seeders: Some(0.into()),
+        max_size_bytes: Some(1.into()),
         resolution: Some(["720p".into()].into()),
         protocol_filter: Some(ProtocolFilter::Usenet),
         sort_order: Some(SortOrder::Title),
@@ -208,15 +208,15 @@ fn omitted_filters_use_config_but_explicit_launch_flags_win() {
         hide_suspect: Some(true),
         hide_in_library: Some(false),
         season_only: Some(false),
-        categories: Some(vec![2000]),
+        categories: Some(vec![2000.into()]),
     };
     let args = parse(["film"]).unwrap();
-    assert_eq!(args.limit, 400);
+    assert_eq!(args.limit, 400.into());
     assert!(args.show.is_none());
     assert!(args.kind.is_none());
     let builtin = args.resolve_filters(&ConfigDefaults::default());
     assert_eq!(builtin.filters.sort_order, SortOrder::Quality);
-    assert_eq!(builtin.filters.min_seeders, 5);
+    assert_eq!(builtin.filters.min_seeders, 5.into());
     assert!(builtin.filters.prefer_english && !builtin.sort_explicit);
     assert!(!builtin.filters.english_only && builtin.filters.hide_suspect);
 
@@ -227,12 +227,12 @@ fn omitted_filters_use_config_but_explicit_launch_flags_win() {
             .english_only
     );
     let configured = tui.resolve_filters(&config);
-    assert_eq!(configured.categories, Some(vec![2000]));
+    assert_eq!(configured.categories, Some(vec![2000.into()]));
     assert!(configured.sort_explicit);
     assert!(!configured.hide_in_library && !configured.season_only);
     let f = configured.filters;
-    assert_eq!(f.min_seeders, 0);
-    assert_eq!(f.max_size_bytes, Some(1));
+    assert_eq!(f.min_seeders, 0.into());
+    assert_eq!(f.max_size_bytes, Some(1.into()));
     assert_eq!(f.resolution, ["720p".into()].into());
     assert_eq!(f.protocol_filter, ProtocolFilter::Usenet);
     assert_eq!(f.sort_order, SortOrder::Title);
@@ -260,13 +260,19 @@ fn omitted_filters_use_config_but_explicit_launch_flags_win() {
         args.resolve_filters(&config).filters,
         args.resolve_filters(&ConfigDefaults::default()).filters
     );
-    assert_eq!(args.resolve_filters(&config).categories, Some(vec![5000]));
+    assert_eq!(
+        args.resolve_filters(&config).categories,
+        Some(vec![5000.into()])
+    );
 
     // Even when the application's settings include categories, browse cannot
     // reach filter resolution without a category supplied on the command line.
     assert!(parse(["--browse"]).is_err());
     let browse = parse(["--browse", "-c", "tv"]).unwrap();
-    assert_eq!(browse.resolve_filters(&config).categories, Some(vec![5000]));
+    assert_eq!(
+        browse.resolve_filters(&config).categories,
+        Some(vec![5000.into()])
+    );
 }
 
 #[test]
@@ -378,7 +384,7 @@ fn negative_numbers_are_values_and_query_words_stay_together() {
     }
     assert_eq!(
         parse(["q", "--min-seeders", "-０"]).unwrap().min_seeders,
-        Some(0)
+        Some(0.into())
     );
     assert_eq!(
         parse(["-iFoo Bar", "q"]).unwrap().indexer.as_deref(),

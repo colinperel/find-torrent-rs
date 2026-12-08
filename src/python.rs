@@ -40,7 +40,6 @@ pub(crate) fn python_repr(s: &str) -> String {
 /// `sys.int_info.default_max_str_digits`, more than 4300 digits, leading
 /// zeros included, is not an integer.
 pub(crate) fn python_int_text(value: &str) -> Option<String> {
-    const MAX_STR_DIGITS: usize = 4300;
     let value = value.trim();
     let (negative, digits) = match value.strip_prefix('-') {
         Some(digits) => (true, digits),
@@ -56,7 +55,7 @@ pub(crate) fn python_int_text(value: &str) -> Option<String> {
         }
         let digit = decimal_digit(c)?;
         count += 1;
-        if count > MAX_STR_DIGITS {
+        if count > MAX_INT_DIGITS {
             return None;
         }
         if digit != 0 || !ascii.is_empty() {
@@ -73,15 +72,8 @@ pub(crate) fn python_int_text(value: &str) -> Option<String> {
         (false, false) => ascii,
     })
 }
-/// Python's `int(value)` as its sign (false for zero) and its magnitude,
-/// which is None beyond `u64`.
-pub(crate) fn python_int(value: &str) -> Option<(bool, Option<u64>)> {
-    let text = python_int_text(value)?;
-    Some(match text.strip_prefix('-') {
-        Some(magnitude) => (true, magnitude.parse().ok()),
-        None => (false, text.parse().ok()),
-    })
-}
+pub(crate) const MAX_INT_DIGITS: usize = 4300;
+pub(crate) const DECIMAL_PRECISION: usize = 28;
 
 #[cfg(test)]
 mod tests {

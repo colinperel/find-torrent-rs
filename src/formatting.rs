@@ -1,6 +1,8 @@
 //! Terminal-safe text, cell fitting, and shared display units.
-use crate::models::{Release, ReleaseProtocol};
+use crate::models::{Magnitude, Release, ReleaseProtocol};
+use crate::python::DECIMAL_PRECISION;
 use chrono::{DateTime, Utc};
+use num_bigint::BigUint;
 use regex::Regex;
 use std::cmp::Ordering;
 use std::sync::LazyLock;
@@ -35,9 +37,14 @@ fn unicode_version_index(value: Option<&str>) -> usize {
     let latest = cell_table::VERSIONS.len() - 1;
     // Python's int(), saturated: only the order against small versions matters.
     let part = |s: &str| {
-        crate::python::python_int(s).map(|(negative, n)| {
-            let n = n.map_or(i128::MAX, i128::from);
-            if negative { -n } else { n }
+        crate::python::python_int_text(s).map(|text| {
+            text.parse::<i128>().unwrap_or_else(|_| {
+                if text.starts_with('-') {
+                    i128::MIN
+                } else {
+                    i128::MAX
+                }
+            })
         })
     };
     let Some(parts) = value.and_then(|v| v.split('.').map(part).collect::<Option<Vec<_>>>()) else {
@@ -238,51 +245,82 @@ pub fn ellipsize_middle(value: &str, limit: usize) -> String {
     out.push_str(&value[start..]);
     out
 }
-fn rounded(n: u128, denominator: u128, places: u32) -> u128 {
-    let scaled = n * 10u128.pow(places);
-    let floor = scaled / denominator;
-    let rem = scaled % denominator;
-    floor + u128::from(rem * 2 > denominator || (rem * 2 == denominator && floor % 2 == 1))
+fn rounded(n: &BigUint, denominator: BigUint) -> BigUint {
+    let floor = n / &denominator;
+    let twice_rem = (n - &floor * &denominator) << 1;
+    let up = twice_rem > denominator || (twice_rem == denominator && floor.bit(0));
+    floor + u8::from(up)
 }
-fn fixed(n: u128, places: u32) -> String {
+fn fixed(n: BigUint, places: u32) -> String {
     if places == 0 {
         return n.to_string();
     }
-    let scale = 10u128.pow(places);
-    format!(
-        "{}.{:0width$}",
-        n / scale,
-        n % scale,
-        width = places as usize
-    )
+    let digits = format!("{:0width$}", n, width = places as usize + 1);
+    let (whole, fraction) = digits.split_at(digits.len() - places as usize);
+    format!("{whole}.{fraction}")
 }
-fn size(n: u128, compact: bool) -> String {
-    if n < if compact { 1000 } else { 1024 } {
+fn size(n: &BigUint, compact: bool) -> String {
+    if n < &BigUint::from(if compact { 1000u16 } else { 1024u16 }) {
         return format!("{n}{}B", if compact { "" } else { " " });
     }
+
+    // The oracle's quantize fails if the coefficient does not fit the
+    // Decimal context. In that case, keep human output short and approximate.
+    let scientific = || {
+        let digits = n.to_string();
+        format!(
+            "~{}.{}e+{} B",
+            &digits[..1],
+            &digits[1..3],
+            digits.len() - 1
+        )
+    };
+    let ten = BigUint::from(10u8);
+    let quantum_limit = ten.pow(DECIMAL_PRECISION as u32);
+    // Even KiB rounded to an integer cannot fit for these magnitudes. Avoid
+    // constructing large intermediate decimal powers just to fail quantize.
+    if n >= &(&quantum_limit << 10) {
+        return scientific();
+    }
+    let mut coefficient = n.clone();
+    let mut scale = 0;
     for (i, unit) in ["K", "M", "G", "T", "P"].into_iter().enumerate() {
-        let denom = 1u128 << (10 * (i + 1));
-        if compact {
-            for places in (0..=2).rev() {
-                let v = rounded(n, denom, places);
-                if v < 1000 || (i == 4 && places == 0) {
-                    return format!("{}{unit}", fixed(v, places));
-                }
+        // Divide by 1024, exactly, then apply Decimal's 28 significant digits
+        // before quantizing for display. Repeat on promotion, just as Python does.
+        coefficient *= 9_765_625u32;
+        scale += 10;
+        let dropped = coefficient
+            .to_string()
+            .len()
+            .saturating_sub(DECIMAL_PRECISION) as u32;
+        coefficient = rounded(&coefficient, ten.pow(dropped));
+        scale -= dropped as i32;
+        for places in (if compact { 0..=2 } else { 2..=2 }).rev() {
+            let shift = scale - places as i32;
+            let shown = if shift >= 0 {
+                rounded(&coefficient, ten.pow(shift as u32))
+            } else {
+                &coefficient * ten.pow(shift.unsigned_abs())
+            };
+            if shown >= quantum_limit {
+                return scientific();
             }
-        } else {
-            let v = rounded(n, denom, 2);
-            if v < 102400 || i == 4 {
-                return format!("{} {unit}iB", fixed(v, 2));
+            if compact {
+                if shown < 1000u16.into() || (i == 4 && places == 0) {
+                    return format!("{}{unit}", fixed(shown, places));
+                }
+            } else if shown < 102400u32.into() || i == 4 {
+                return format!("{} {unit}iB", fixed(shown, places));
             }
         }
     }
     unreachable!("last unit is unbounded")
 }
-pub fn human_size(n: Option<u64>) -> String {
-    n.map_or_else(|| "?".into(), |n| size(n.into(), false))
+pub fn human_size(n: Option<&Magnitude>) -> String {
+    n.map_or_else(|| "?".into(), |n| size(n.as_biguint(), false))
 }
-pub fn compact_size(n: Option<u64>) -> String {
-    n.map_or_else(|| "?".into(), |n| size(n.into(), true))
+pub fn compact_size(n: Option<&Magnitude>) -> String {
+    n.map_or_else(|| "?".into(), |n| size(n.as_biguint(), true))
 }
 pub fn human_age(published: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let Some(p) = published else {
@@ -302,7 +340,7 @@ pub fn human_age(published: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String
     };
     format!("{}{suffix}", (seconds as f64 / divisor) as u64)
 }
-pub fn grouped(n: u64) -> String {
+pub fn grouped(n: impl std::fmt::Display) -> String {
     let s = n.to_string();
     let mut output = String::new();
     for (i, c) in s.char_indices() {
@@ -320,11 +358,13 @@ pub enum SeedTier {
     Healthy,
     Weak,
 }
-pub fn seed_tier(seeders: u64) -> SeedTier {
-    match seeders {
-        100.. => SeedTier::Strong,
-        20.. => SeedTier::Healthy,
-        _ => SeedTier::Weak,
+pub fn seed_tier(seeders: &Magnitude) -> SeedTier {
+    if seeders >= &100.into() {
+        SeedTier::Strong
+    } else if seeders >= &20.into() {
+        SeedTier::Healthy
+    } else {
+        SeedTier::Weak
     }
 }
 pub fn shared_target_note(omitted: usize, kept: usize) -> String {
@@ -342,7 +382,7 @@ pub fn seeders_span(releases: &[&Release]) -> Option<String> {
     let mut counts = releases
         .iter()
         .filter(|r| r.protocol == ReleaseProtocol::Torrent)
-        .filter_map(|r| r.seeders);
+        .filter_map(|r| r.seeders.as_ref());
     let first = counts.next()?;
     let (lo, hi) = counts.fold((first, first), |(lo, hi), v| (lo.min(v), hi.max(v)));
     Some(if lo == hi {
@@ -359,10 +399,10 @@ pub fn confirmation_summary(releases: &[&Release]) -> String {
     )];
     if let Some(total) = releases
         .iter()
-        .map(|r| r.size_bytes.map(u128::from))
-        .sum::<Option<u128>>()
+        .map(|r| r.size_bytes.as_ref().map(Magnitude::as_biguint))
+        .sum::<Option<BigUint>>()
     {
-        parts.push(format!("{} total", size(total, false)))
+        parts.push(format!("{} total", size(&total, false)))
     }
     if let Some(span) = seeders_span(releases) {
         parts.push(format!("seeders {span}"))

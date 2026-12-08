@@ -1,7 +1,7 @@
 //! Shared CLI/TUI exclusion pipeline. Indices refer to the original response,
 //! so local sorts and filters never change which listing is selected.
 use crate::airdates::ShowSchedule;
-use crate::models::{ProtocolFilter, Release, ReleaseProtocol, SortOrder};
+use crate::models::{Magnitude, ProtocolFilter, Release, ReleaseProtocol, SortOrder};
 use crate::titles::{self, KindFilter};
 use chrono::{DateTime, NaiveDate};
 use std::cmp::Reverse;
@@ -45,7 +45,10 @@ fn quality_rank(r: &Release) -> [u8; 9] {
             .get(label("resolution"))
             .copied()
             .unwrap_or(0),
-        u8::from(!titles::implausible_movie_size(&r.title, r.size_bytes)),
+        u8::from(!titles::implausible_movie_size(
+            &r.title,
+            r.size_bytes.as_ref(),
+        )),
         u8::from(!titles::upscaled(&r.title)),
         titles::SOURCE_RANK
             .get(label("source"))
@@ -69,37 +72,48 @@ fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
             let r = &releases[i];
             Reverse((
                 quality_rank(r),
-                r.seeders,
+                r.seeders.as_ref(),
                 r.published.unwrap_or(DateTime::UNIX_EPOCH),
             ))
         }),
         SortOrder::Seeders => indices.sort_by_key(|&i| {
             let r = &releases[i];
-            Reverse((r.seeders, r.published.unwrap_or(DateTime::UNIX_EPOCH)))
+            Reverse((
+                r.seeders.as_ref(),
+                r.published.unwrap_or(DateTime::UNIX_EPOCH),
+            ))
         }),
         SortOrder::Newest => indices.sort_by_key(|&i| {
             let r = &releases[i];
-            Reverse((r.published, r.seeders))
+            Reverse((r.published, r.seeders.as_ref()))
         }),
         SortOrder::Oldest => indices.sort_by_key(|&i| {
             let r = &releases[i];
-            (r.published.is_none(), r.published, Reverse(r.seeders))
+            (
+                r.published.is_none(),
+                r.published,
+                Reverse(r.seeders.as_ref()),
+            )
         }),
         SortOrder::Largest => indices.sort_by_key(|&i| {
             let r = &releases[i];
             Reverse((
-                r.size_bytes,
-                r.seeders,
+                r.size_bytes.as_ref(),
+                r.seeders.as_ref(),
                 r.published.unwrap_or(DateTime::UNIX_EPOCH),
             ))
         }),
         SortOrder::Smallest => indices.sort_by_key(|&i| {
             let r = &releases[i];
-            (r.size_bytes.is_none(), r.size_bytes, Reverse(r.seeders))
+            (
+                r.size_bytes.is_none(),
+                r.size_bytes.as_ref(),
+                Reverse(r.seeders.as_ref()),
+            )
         }),
         SortOrder::Title => indices.sort_by_cached_key(|&i| {
             let r = &releases[i];
-            (titles::casefold(&r.title), Reverse(r.seeders))
+            (titles::casefold(&r.title), Reverse(r.seeders.as_ref()))
         }),
         SortOrder::Indexer => indices.sort_by_cached_key(|&i| {
             let r = &releases[i];
@@ -112,8 +126,8 @@ fn rank(indices: &mut [usize], releases: &[Release], order: SortOrder) {
 pub struct Filters {
     pub protocol_filter: ProtocolFilter,
     pub sort_order: SortOrder,
-    pub min_seeders: u64,
-    pub max_size_bytes: Option<u64>,
+    pub min_seeders: Magnitude,
+    pub max_size_bytes: Option<Magnitude>,
     pub prefer_english: bool,
     pub title_contains: String,
     pub season: Option<u32>,
@@ -127,7 +141,7 @@ impl Default for Filters {
         Self {
             protocol_filter: ProtocolFilter::Torrent,
             sort_order: SortOrder::Quality,
-            min_seeders: crate::models::DEFAULT_MIN_SEEDERS,
+            min_seeders: crate::models::DEFAULT_MIN_SEEDERS.into(),
             max_size_bytes: None,
             prefer_english: false,
             title_contains: String::new(),
@@ -145,7 +159,7 @@ impl Default for Filters {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchFilters {
     pub filters: Filters,
-    pub categories: Option<Vec<u64>>,
+    pub categories: Option<Vec<Magnitude>>,
     pub sort_explicit: bool,
     pub hide_in_library: bool,
     pub season_only: bool,
@@ -173,9 +187,15 @@ impl LaunchFilters {
                 prefer_english: sort.is_none() && !browse,
                 min_seeders: flags
                     .min_seeders
-                    .or(config.min_seeders)
-                    .unwrap_or(crate::models::DEFAULT_MIN_SEEDERS),
-                max_size_bytes: flags.max_size_bytes.or(config.max_size_bytes),
+                    .as_ref()
+                    .or(config.min_seeders.as_ref())
+                    .cloned()
+                    .unwrap_or_else(|| crate::models::DEFAULT_MIN_SEEDERS.into()),
+                max_size_bytes: flags
+                    .max_size_bytes
+                    .as_ref()
+                    .or(config.max_size_bytes.as_ref())
+                    .cloned(),
                 resolution: flags
                     .resolution
                     .as_ref()
@@ -335,11 +355,13 @@ pub fn filter_results(
     });
     c.exclude(Seeders, |i| {
         let r = &releases[i];
-        r.protocol == ReleaseProtocol::Torrent && r.seeders.is_some_and(|n| n < f.min_seeders)
+        r.protocol == ReleaseProtocol::Torrent
+            && r.seeders.as_ref().is_some_and(|n| n < &f.min_seeders)
     });
     c.exclude(Size, |i| {
         f.max_size_bytes
-            .is_some_and(|max| releases[i].size_bytes.is_none_or(|n| n > max))
+            .as_ref()
+            .is_some_and(|max| releases[i].size_bytes.as_ref().is_none_or(|n| n > max))
     });
     let filtered_count = c.rows.len();
     c.identify(releases);

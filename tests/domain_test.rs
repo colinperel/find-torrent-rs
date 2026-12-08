@@ -23,7 +23,7 @@ fn option_values_and_search_defaults() {
     ] {
         assert_eq!(
             (positive_int(text), nonnegative_int(text)),
-            (Ok(n), Ok(n as u64))
+            (Ok(n.into()), Ok(n.into()))
         );
     }
     for bad in ["_1", "1_", "1__0", "\x1c5", "- 5", "1\u{200b}"] {
@@ -40,7 +40,7 @@ fn option_values_and_search_defaults() {
         format!("-{zeros}"),
         zeros.replace("00", "0_0"),
     ] {
-        assert_eq!(nonnegative_int(&text), Ok(0));
+        assert_eq!(nonnegative_int(&text), Ok(0.into()));
     }
     for text in [format!("{zeros}0"), format!("+{zeros}0")] {
         assert_eq!(nonnegative_int(&text), Err("must be an integer".into()));
@@ -55,26 +55,25 @@ fn option_values_and_search_defaults() {
     assert_eq!(positive_int(huge), Err("must be 1 or greater".into()));
     assert_eq!(
         (nonnegative_int("-0"), positive_int("-0").is_err()),
-        (Ok(0), true)
+        (Ok(0.into()), true)
     );
-    assert_eq!(nonnegative_int("18446744073709551615"), Ok(u64::MAX));
-    let over = "18446744073709551616";
-    assert_eq!(
-        nonnegative_int(over),
-        Err("must be 18446744073709551615 or less".into())
-    );
-    assert_eq!(
-        category_ids(over),
-        Err("category id must be 18446744073709551615 or less".into())
-    );
+    assert_eq!(nonnegative_int("18446744073709551615"), Ok(u64::MAX.into()));
+    for over in [
+        "18446744073709551616",
+        "340282366920938463463374607431768211457",
+    ] {
+        let number = nonnegative_int(over).unwrap();
+        assert_eq!(number.to_string(), over);
+        assert_eq!(category_ids(over), Ok(vec![number]));
+    }
     for bad in ["0G", "0.5B", "1XB", "-1", "NaN", "5.", ".5", "B"] {
         assert!(size_to_bytes(bad).is_err(), "{bad}")
     }
-    assert_eq!(size_to_bytes("12"), Ok(12 << 30));
-    assert_eq!(size_to_bytes(" 4.5GB "), Ok(9 << 29));
-    assert_eq!(size_to_bytes("3.0000000000000000001B"), Ok(4));
-    assert_eq!(size_to_bytes("700M"), Ok(700 << 20));
-    assert_eq!(size_to_bytes("1024 KiB"), Ok(1 << 20));
+    assert_eq!(size_to_bytes("12"), Ok((12u64 << 30).into()));
+    assert_eq!(size_to_bytes(" 4.5GB "), Ok((9u64 << 29).into()));
+    assert_eq!(size_to_bytes("3.0000000000000000001B"), Ok(4.into()));
+    assert_eq!(size_to_bytes("700M"), Ok((700u64 << 20).into()));
+    assert_eq!(size_to_bytes("1024 KiB"), Ok((1u64 << 20).into()));
     // Decimal's 28-digit half-even product precedes the ceiling.
     for (text, bytes) in [
         ("0.99999999999999999999999999999B", 1),
@@ -85,12 +84,21 @@ fn option_values_and_search_defaults() {
         ("10\u{212a}", 10 << 10),
         ("\x1c4.5GB\x1c", 9 << 29),
     ] {
-        assert_eq!(size_to_bytes(text), Ok(bytes), "{text:?}");
+        assert_eq!(size_to_bytes(text), Ok(bytes.into()), "{text:?}");
     }
-    assert_eq!(
-        size_to_bytes("18446744073709551615.5b"),
-        Err("must be 18446744073709551615 bytes or less".into())
-    );
+    for (text, expected) in [
+        ("18446744073709551615.5b", "18446744073709551616"),
+        (
+            "340282366920938463463374607431768211457B",
+            "340282366920938463463374607400000000000",
+        ),
+        (
+            "99999999999999999999999999999B",
+            "100000000000000000000000000000",
+        ),
+    ] {
+        assert_eq!(size_to_bytes(text).unwrap().to_string(), expected);
+    }
     assert!(
         size_to_bytes("10 é")
             .unwrap_err()
@@ -98,7 +106,9 @@ fn option_values_and_search_defaults() {
     );
     assert_eq!(
         category_ids("MOVIE, movies, tv, 5000, software,0,xxx,games,audio,book,other"),
-        Ok(vec![2000, 5000, 4000, 0, 6000, 1000, 3000, 7000, 8000])
+        Ok([2000, 5000, 4000, 0, 6000, 1000, 3000, 7000, 8000]
+            .map(Magnitude::from)
+            .to_vec())
     );
     for bad in ["movies,", "wat", "-1"] {
         assert!(category_ids(bad).is_err())
@@ -108,7 +118,10 @@ fn option_values_and_search_defaults() {
     // Python strips str.isspace and casefolds before matching a name.
     assert_eq!("ſeeders".parse(), Ok(SortOrder::Seeders));
     assert_eq!("\x1cANY\u{2029}".parse(), Ok(ProtocolFilter::Any));
-    assert_eq!(category_ids("bookſ, \x1ctv"), Ok(vec![7000, 5000]));
+    assert_eq!(
+        category_ids("bookſ, \x1ctv"),
+        Ok(vec![7000.into(), 5000.into()])
+    );
     for (part, quoted) in [("\u{200b}tv", "'\\u200btv'"), ("it's", "\"it's\"")] {
         assert!(
             category_ids(part)
@@ -174,7 +187,12 @@ fn payload_distinguishes_empty_malformed_and_partial_rows() {
     let r = &r.rows[0];
     assert_eq!(r.title, "good");
     assert_eq!(
-        (r.seeders, r.size_bytes, r.indexer_id, r.published),
+        (
+            r.seeders.as_ref(),
+            r.size_bytes.as_ref(),
+            r.indexer_id.as_ref(),
+            r.published
+        ),
         (None, None, None, None)
     );
     let rows = parse_indexer_payload(
@@ -203,7 +221,7 @@ fn first_named_category_and_utc_boundaries() {
     ] {
         let r = release(json!({"title":"Fixture","categories":categories,"files":0,"leechers":12}));
         assert_eq!(r.category.as_deref(), name);
-        assert_eq!((r.files, r.leechers), (None, Some(12)));
+        assert_eq!((r.files, r.leechers), (None, Some(12.into())));
     }
     for date in ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"] {
         assert!(
@@ -297,7 +315,7 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
     );
     let magnet = format!("MAGNET:?xt=urn%3Abtih%3A{h}");
     let mirror = release(json!({"title":"Mirror","guid":magnet,"indexerId":2}));
-    assert_eq!(mirror.grab_target(), Some((2, magnet.as_str())));
+    assert_eq!(mirror.grab_target(), Some((&2.into(), magnet.as_str())));
     for (claims, same) in [
         (vec![b32], true),
         (vec![h.as_str(), h2.as_str()], false),
@@ -322,7 +340,7 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
             assert!(first.content_key() == mirror.content_key())
         }
     }
-    assert_eq!(base.grab_target(), Some((1, "listing")));
+    assert_eq!(base.grab_target(), Some((&1.into(), "listing")));
     let mut conflict = base.clone();
     conflict.magnet_url = Some(format!("magnet:?xt=urn:btih:{h2}"));
     let ck = conflict.content_key();
@@ -342,7 +360,7 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
             ..conflict.clone()
         },
         Release {
-            indexer_id: Some(3),
+            indexer_id: Some(3.into()),
             ..conflict.clone()
         },
         Release {
@@ -365,7 +383,7 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
     assert_eq!(keys.len(), 8);
     assert!(
         Release {
-            seeders: Some(99),
+            seeders: Some(99.into()),
             ..conflict.clone()
         }
         .content_key()
@@ -395,7 +413,7 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
     assert!(
         invalid.content_key()
             != Release {
-                indexer_id: Some(3),
+                indexer_id: Some(3.into()),
                 ..invalid.clone()
             }
             .content_key()
@@ -438,7 +456,7 @@ fn grab_targets_and_secret_free_projection() {
         json!({"title":"Film","guid":guid,"indexerId":2,"seeders":0,"protocol":"torrent","infoUrl":guid,"magnetUrl":guid,"downloadUrl":guid}),
     );
     assert!(!format!("{r:?}").contains("fixture-private-guid"));
-    assert_eq!(r.grab_target(), Some((2, guid)));
+    assert_eq!(r.grab_target(), Some((&2.into(), guid)));
     assert_eq!(
         r.as_json(
             3,
@@ -546,10 +564,14 @@ fn compact_sizes_promote_at_rounded_thresholds() {
         (9999 * mib / 10, "0.98G"),
         (1200 * gib, "1.17T"),
     ] {
-        assert_eq!(compact_size(Some(bytes)), want)
+        assert_eq!(compact_size(Some(&bytes.into())), want)
     }
-    assert_eq!(human_size(Some(gib - 1)), "1.00 GiB");
-    assert_eq!(human_size(Some(0)), "0 B");
+    assert_eq!(human_size(Some(&(gib - 1).into())), "1.00 GiB");
+    assert_eq!(human_size(Some(&0.into())), "0 B");
+    let wide = nonnegative_int("18446744073709551616").unwrap();
+    assert_eq!(human_size(Some(&wide)), "16384.00 PiB");
+    let enormous = nonnegative_int(&"9".repeat(4300)).unwrap();
+    assert_eq!(human_size(Some(&enormous)), "~9.99e+4299 B");
     assert_eq!(compact_size(None), "?");
     assert_eq!(
         terminal_text("é\x1b[31m\u{202e}X\n Y\u{e000}"),

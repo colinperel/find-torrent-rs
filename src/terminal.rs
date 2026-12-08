@@ -38,7 +38,7 @@ use crate::formatting::{
 };
 use crate::library::LibraryScan;
 use crate::models::{
-    GrabSummary, IndexerRef, ProtocolFilter, RESOLUTIONS, Release, ReleaseProtocol,
+    GrabSummary, IndexerRef, Magnitude, ProtocolFilter, RESOLUTIONS, Release, ReleaseProtocol,
 };
 use crate::results::{ExclusionReason, FilteredResults, LaunchFilters, Suspicion};
 use crate::titles::{KindFilter, casefold};
@@ -520,7 +520,7 @@ impl TerminalUi {
             .enumerate()
             .map(|(index, row)| {
                 let release = row.release;
-                let seeds = match (release.protocol, release.seeders) {
+                let seeds = match (release.protocol, release.seeders.as_ref()) {
                     (ReleaseProtocol::Torrent, Some(seeders)) => {
                         Text::styled(&grouped(seeders), seed_style(seeders))
                     }
@@ -539,7 +539,7 @@ impl TerminalUi {
                 }
                 cells.extend([
                     seeds,
-                    Text::styled(&human_size(release.size_bytes), CYAN),
+                    Text::styled(&human_size(release.size_bytes.as_ref()), CYAN),
                     Text::styled(&human_age(release.published, now), PLAIN),
                     Text::styled(&terminal_text(&release.indexer), PLAIN),
                 ]);
@@ -699,10 +699,10 @@ impl TerminalUi {
             filters.protocol_filter,
             ProtocolFilter::Torrent | ProtocolFilter::Any
         ) {
-            let floor = format!("torrent seeders ≥ {}", grouped(filters.min_seeders));
+            let floor = format!("torrent seeders ≥ {}", grouped(&filters.min_seeders));
             segment(&mut line, &floor, PLAIN, false);
         }
-        if let Some(max) = filters.max_size_bytes {
+        if let Some(max) = &filters.max_size_bytes {
             segment(
                 &mut line,
                 &format!("≤ {}", human_size(Some(max))),
@@ -736,7 +736,7 @@ impl TerminalUi {
         };
         segment(&mut line, suspect, PLAIN, false);
         if let Some(categories) = &listing.launch.categories {
-            let ids: Vec<_> = categories.iter().map(u64::to_string).collect();
+            let ids: Vec<_> = categories.iter().map(ToString::to_string).collect();
             segment(
                 &mut line,
                 &format!("categories {}", ids.join(",")),
@@ -770,9 +770,9 @@ impl TerminalUi {
             // The tail is sized per row so the title keeps every cell the
             // line can spare; the indexer cap keeps long names from wrapping.
             let mut tail = Text::styled(" · ", DIM);
-            tail.push(&human_size(release.size_bytes), CYAN);
+            tail.push(&human_size(release.size_bytes.as_ref()), CYAN);
             tail.push(" · ", DIM);
-            match (release.protocol, release.seeders) {
+            match (release.protocol, release.seeders.as_ref()) {
                 (ReleaseProtocol::Torrent, Some(seeders)) => {
                     tail.push(&format!("{} seeds", grouped(seeders)), seed_style(seeders));
                 }
@@ -843,7 +843,7 @@ impl TerminalUi {
                 BOLD,
             );
             let mut details = Text::default();
-            match (release.protocol, release.seeders) {
+            match (release.protocol, release.seeders.as_ref()) {
                 (ReleaseProtocol::Torrent, None) => details.push("? seeds", YELLOW),
                 (ReleaseProtocol::Torrent, Some(seeders)) => {
                     details.push(&format!("{} seeds", grouped(seeders)), GREEN)
@@ -852,7 +852,7 @@ impl TerminalUi {
                 (ReleaseProtocol::Unknown, _) => details.push("unknown protocol", YELLOW),
             };
             details.push(" · ", DIM);
-            details.push(&human_size(release.size_bytes), CYAN);
+            details.push(&human_size(release.size_bytes.as_ref()), CYAN);
             details.push(" · ", DIM);
             details.push(&human_age(release.published, now), PLAIN);
             details.push(" · ", DIM);
@@ -1024,7 +1024,7 @@ impl Activity<'_> {
     }
 }
 
-fn seed_style(seeders: u64) -> Style {
+fn seed_style(seeders: &Magnitude) -> Style {
     match seed_tier(seeders) {
         SeedTier::Strong => BOLD_GREEN,
         SeedTier::Healthy => GREEN,

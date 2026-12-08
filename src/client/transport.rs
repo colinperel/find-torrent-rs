@@ -102,7 +102,7 @@ pub(crate) async fn bounded_json(
     read_timeout: Option<Duration>,
 ) -> Result<serde_json::Value, BodyError> {
     let body = read_bounded(response, service, action, read_timeout).await?;
-    serde_json::from_slice(&body)
+    crate::wire_json::from_slice(&body)
         .map_err(|_| BodyError::Rejected(format!("{service} returned invalid JSON while {action}")))
 }
 

@@ -512,7 +512,7 @@ fn large_valid_configs_are_read_and_unreadable_toml_is_not_treated_as_missing() 
     let mut f = Fixture::new();
     let large = " ".repeat(1024 * 1024 + 1);
     f.write(format!("#{large}\n[defaults]\nmin_seeders = 7"));
-    assert_eq!(f.load(false).defaults.min_seeders, Some(7));
+    assert_eq!(f.load(false).defaults.min_seeders, Some(7.into()));
     let xml = f.xml(&format!(
         "<Config><!--{large}--><ApiKey>{XML_KEY}</ApiKey></Config>"
     ));
@@ -540,7 +540,7 @@ fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
             }
         }
         let s = f.load(false);
-        assert_eq!(s.defaults.min_seeders, Some(57));
+        assert_eq!(s.defaults.min_seeders, Some(57.into()));
         assert_eq!(
             s.history_path,
             Some(home.join(".local/state/find-torrent/history"))
@@ -747,8 +747,8 @@ fn both_toml_default_list_forms_expose_typed_values() {
         assert_eq!(
             f.load(false).defaults,
             ConfigDefaults {
-                min_seeders: Some(0),
-                max_size_bytes: Some(700 * 1024 * 1024),
+                min_seeders: Some(0.into()),
+                max_size_bytes: Some((700u64 * 1024 * 1024).into()),
                 resolution: Some(["1080p".into(), "SD".into()].into()),
                 protocol_filter: Some(ProtocolFilter::Usenet),
                 sort_order: Some(SortOrder::Title),
@@ -756,10 +756,40 @@ fn both_toml_default_list_forms_expose_typed_values() {
                 hide_suspect: Some(false),
                 hide_in_library: Some(false),
                 season_only: Some(false),
-                categories: Some(vec![5000, 2000]),
+                categories: Some(vec![5000.into(), 2000.into()]),
             }
         );
     }
+}
+
+#[test]
+fn toml_integer_defaults_keep_exact_decimal_and_radix_values() {
+    let f = Fixture::new();
+    f.write("[defaults]\nmin_seeders = +340_282366920938463463374607431768211457\ncategories = ['tv', 0x1_0000_0000_0000_0000_0000_0000_0000_0001, '340282366920938463463374607431768211457', 18446744073709551616]\nmax_size = '18446744073709551615.5B'");
+    let defaults = f.load(false).defaults;
+    assert_eq!(
+        defaults.min_seeders.unwrap().to_string(),
+        "340282366920938463463374607431768211457"
+    );
+    assert_eq!(
+        defaults.max_size_bytes.unwrap().to_string(),
+        "18446744073709551616"
+    );
+    assert_eq!(
+        defaults
+            .categories
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [
+            "5000",
+            "340282366920938463463374607431768211457",
+            "18446744073709551616"
+        ]
+    );
+    f.write(format!("[defaults]\nmin_seeders = {}", "9".repeat(4301)));
+    f.error(false, "defaults.min_seeders:");
 }
 
 #[test]
@@ -1017,7 +1047,7 @@ fn process_environment_fixture() {
     assert_eq!(path, xdg.join("find-torrent/config.toml"));
     let settings = find_torrent::config::load_settings(false, &HostDefaults::default()).unwrap();
     assert_eq!(settings.api_key, ENV_KEY);
-    assert_eq!(settings.defaults.min_seeders, Some(13));
+    assert_eq!(settings.defaults.min_seeders, Some(13.into()));
     assert!(!settings.history);
 }
 

@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use find_torrent::client::*;
-use find_torrent::models::{IndexerRef, Release};
+use find_torrent::models::{IndexerRef, Release, nonnegative_int, plan_grabs};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
@@ -98,7 +98,7 @@ fn client(url: &Url) -> ProwlarrClient {
 
 fn indexer(id: u64, name: &str) -> IndexerRef {
     IndexerRef {
-        indexer_id: id,
+        indexer_id: id.into(),
         name: name.into(),
         enabled: true,
     }
@@ -115,7 +115,7 @@ fn release(guid: &str) -> Release {
 fn request(query: &str) -> SearchRequest {
     SearchRequest {
         query: query.into(),
-        limit: 10,
+        limit: 10.into(),
         ..SearchRequest::default()
     }
 }
@@ -174,7 +174,13 @@ async fn requests_carry_the_exact_shape_and_a_per_request_key() {
     // A URL base without a trailing slash still prefixes every endpoint.
     let prowlarr = client(&url.join("intake").unwrap());
     let found = prowlarr
-        .search("a b&c", 7, &[3], &[2000, 5000], None)
+        .search(
+            "a b&c",
+            &7.into(),
+            &[3.into()],
+            &[2000.into(), 5000.into()],
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(found.rows[0].title, "Fictional");
@@ -182,7 +188,10 @@ async fn requests_carry_the_exact_shape_and_a_per_request_key() {
         prowlarr.indexers(None).await.unwrap().rows,
         [indexer(3, "YTS")]
     );
-    let browse = prowlarr.search("", 400, &[], &[], None).await.unwrap();
+    let browse = prowlarr
+        .search("", &400.into(), &[], &[], None)
+        .await
+        .unwrap();
     assert_eq!(browse.rows.len(), 1);
 
     let key = Some(KEY.to_owned());
@@ -203,6 +212,141 @@ async fn requests_carry_the_exact_shape_and_a_per_request_key() {
         ]
     );
     assert!(!format!("{prowlarr:?}").contains(KEY));
+}
+
+#[tokio::test]
+async fn wide_indexer_ids_and_release_counts_survive_get_json_and_grab() {
+    const WIDE: &str = "340282366920938463463374607431768211457";
+    const NEXT: &str = "340282366920938463463374607431768211458";
+    const SPOOF: &str = r#"{"\u0024serde_json::private::Number":"77"}"#;
+    let query_log = Arc::new(Mutex::new(Vec::new()));
+    let posts = Arc::new(Mutex::new(Vec::new()));
+    let indexers = get(|| async {
+        format!(
+            r#"[{{"id":{WIDE},"name":"Valid","enable":true}},{{"id":{SPOOF},"name":"Invalid","enable":true}}]"#
+        )
+    });
+    let query_log_for_server = query_log.clone();
+    let search = get(move |RawQuery(query): RawQuery| async move {
+        query_log_for_server.lock().unwrap().push(query.unwrap());
+        let mut rows = vec![
+            format!(
+                r#"{{"title":"Exact","guid":"sample","indexerId":{WIDE},"seeders":{WIDE},"size":{NEXT},"files":{NEXT},"leechers":{WIDE}}}"#
+            ),
+            format!(r#"{{"title":"Exact","guid":"sample","indexerId":{NEXT}}}"#),
+        ];
+        for token in ["5.0", "5e0", "1e309", "true", "-5", r#""5""#, SPOOF] {
+            rows.push(format!(r#"{{"title":"Malformed counts","guid":"sample","indexerId":{token},"seeders":{token},"size":{token},"files":{token},"leechers":{token}}}"#));
+        }
+        rows.push(r#"{"title":"Zero counts","indexerId":-0,"seeders":-0,"size":0,"files":0,"leechers":0}"#.into());
+        format!("[{}]", rows.join(","))
+    });
+    let posts_for_server = posts.clone();
+    let grab = post(move |body: Bytes| async move {
+        posts_for_server.lock().unwrap().push(body);
+        StatusCode::NO_CONTENT
+    });
+    let url = serve(
+        Router::new()
+            .route("/api/v1/indexer", indexers)
+            .route("/api/v1/search", search.merge(grab)),
+    )
+    .await;
+    let prowlarr = client(&url);
+    let discovery = prowlarr.indexers(None).await.unwrap();
+    assert_eq!(discovery.skipped, 1);
+    assert_eq!(discovery.rows[0].indexer_id.to_string(), WIDE);
+    let next = nonnegative_int(NEXT).unwrap();
+    let answers = search_all(
+        &prowlarr,
+        &discovery.rows,
+        &SearchRequest {
+            query: "synthetic".into(),
+            limit: next.clone(),
+            categories: vec![next.clone(), 5000.into()],
+            timeout: None,
+        },
+    )
+    .await
+    .unwrap();
+    let rows = &answers.answers[0].releases;
+    assert_eq!(
+        *query_log.lock().unwrap(),
+        [format!(
+            "query=synthetic&type=search&limit={NEXT}&indexerIds={WIDE}&categories={NEXT}&categories=5000"
+        )]
+    );
+    assert_eq!(rows.len(), 10);
+    let exact = &rows[0];
+    assert_eq!(exact.leechers.as_ref().unwrap().to_string(), WIDE);
+    assert_eq!(exact.files.as_ref(), Some(&next));
+    let projection = exact.as_json(1, None, None, &[], None);
+    assert_eq!(projection["seeders"].as_number().unwrap().as_str(), WIDE);
+    assert_eq!(projection["size"].as_number().unwrap().as_str(), NEXT);
+    assert_eq!(projection["canGrab"], true);
+    for row in &rows[2..9] {
+        assert_eq!(
+            (&row.seeders, &row.size_bytes, &row.leechers, &row.files),
+            (&None, &None, &None, &None)
+        );
+        assert!(!row.can_grab());
+    }
+    assert_eq!(rows[9].seeders, Some(0.into()));
+    assert_eq!(rows[9].leechers, Some(0.into()));
+    assert!(
+        rows[9].size_bytes.is_none() && rows[9].files.is_none() && rows[9].indexer_id.is_none()
+    );
+    assert!(exact.content_key() != rows[1].content_key());
+    let plan = plan_grabs([(0, exact), (1, &rows[1]), (2, exact)]);
+    assert_eq!(plan.send, [0, 1]);
+    assert_eq!(plan.shared, [(2, 0)]);
+    for i in plan.send {
+        prowlarr.grab(&rows[i]).await.unwrap();
+    }
+    let posted = posts
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|body| serde_json::from_slice::<Value>(body).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(posted.len(), 2);
+    for (post, id) in posted.iter().zip([WIDE, NEXT]) {
+        assert_eq!(post["indexerId"].as_number().unwrap().as_str(), id);
+        assert_eq!(post["guid"], "sample");
+        assert_eq!(post.as_object().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn json_integer_digit_limit_applies_even_to_discarded_fields() {
+    let search = get(|RawQuery(query): RawQuery| async move {
+        let digits = if query.unwrap().contains("query=within") {
+            4300
+        } else {
+            4301
+        };
+        let huge = "9".repeat(digits);
+        format!(
+            r#"[{{"title":"Fixture","seeders":{},"ignored":{{"nested":[-{huge}]}},"ignored":null}}]"#,
+            if digits == 4300 { huge.as_str() } else { "5" }
+        )
+    });
+    let url = serve(Router::new().route("/api/v1/search", search)).await;
+    let prowlarr = client(&url);
+    let valid = prowlarr
+        .search("within", &1.into(), &[], &[], None)
+        .await
+        .unwrap();
+    let projected = valid.rows[0].as_json(1, None, None, &[], None);
+    assert_eq!(
+        projected["seeders"].as_number().unwrap().as_str(),
+        "9".repeat(4300)
+    );
+    let denied = prowlarr
+        .search("excess", &1.into(), &[], &[], None)
+        .await
+        .unwrap_err();
+    assert_eq!(denied, "Prowlarr returned invalid JSON while searching");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -457,7 +601,10 @@ async fn search_failures_are_scrubbed_and_redirects_are_not_followed() {
             "unexpected search response: expected a JSON list",
         ),
     ] {
-        let error = prowlarr.search(mode, 10, &[], &[], None).await.unwrap_err();
+        let error = prowlarr
+            .search(mode, &10.into(), &[], &[], None)
+            .await
+            .unwrap_err();
         assert_eq!(error, expected, "{mode}");
         assert_scrubbed(&error);
     }
@@ -532,7 +679,7 @@ async fn a_request_that_may_have_been_sent_is_never_replayed() {
         error.message
     );
     let error = prowlarr
-        .search("lost", 10, &[], &[], None)
+        .search("lost", &10.into(), &[], &[], None)
         .await
         .unwrap_err();
     assert!(
@@ -555,8 +702,15 @@ async fn search_times_out_and_closes_on_stalled_headers_or_body() {
         let (listener, url) = loopback().await;
         let prowlarr = client(&url);
         let (result, ()) = tokio::time::timeout(PROMPT, async {
+            let limit = 10.into();
             tokio::join!(
-                prowlarr.search("stalled", 10, &[], &[], Some(Duration::from_millis(300))),
+                prowlarr.search(
+                    "stalled",
+                    &limit,
+                    &[],
+                    &[],
+                    Some(Duration::from_millis(300))
+                ),
                 held_open(listener, head, body),
             )
         })
@@ -604,9 +758,10 @@ async fn search_and_discovery_accept_bodies_that_keep_making_progress() {
     .await;
     let prowlarr = client(&url);
     let budget = Some(Duration::from_millis(500));
+    let limit = 10.into();
     let (result, targets) = tokio::time::timeout(PROMPT, async {
         tokio::join!(
-            prowlarr.search("trickle", 10, &[], &[], budget),
+            prowlarr.search("trickle", &limit, &[], &[], budget),
             search_targets(&prowlarr, None, budget),
         )
     })
@@ -642,20 +797,20 @@ async fn timeout_overrides_reuse_the_connection_from_discovery_and_search() {
     let discovery = Some(Duration::from_secs(5));
     tokio::time::timeout(PROMPT, async {
         let first = search_targets(&prowlarr, None, discovery).await.unwrap();
-        let id = first.rows[0].indexer_id;
+        let id = &first.rows[0].indexer_id;
         for budget in [
             None,
             Some(Duration::from_secs(1)),
             Some(REQUEST_TIMEOUT * 2),
         ] {
             let result = prowlarr
-                .search("reuse", 10, &[], &[], budget)
+                .search("reuse", &10.into(), &[], &[], budget)
                 .await
                 .unwrap();
             assert_eq!(result.rows[0].title, id.to_string());
         }
         let again = search_targets(&prowlarr, None, discovery).await.unwrap();
-        assert_eq!(again.rows[0].indexer_id, id);
+        assert_eq!(&again.rows[0].indexer_id, id);
     })
     .await
     .expect("discovery and search did not complete promptly");
@@ -716,8 +871,9 @@ async fn chunked_bodies_are_abandoned_at_the_wire_and_decoded_caps() {
         let (listener, url) = loopback().await;
         let prowlarr = client(&url);
         let (result, ()) = tokio::time::timeout(PROMPT, async {
+            let request_limit = 10.into();
             tokio::join!(
-                prowlarr.search("big", 10, &[], &[], None),
+                prowlarr.search("big", &request_limit, &[], &[], None),
                 held_open(listener, &head, &wire),
             )
         })
@@ -771,7 +927,8 @@ async fn gzip_bodies_decode_across_members_and_reject_damage() {
     ))
     .await;
     let prowlarr = client(&url);
-    let search = |mode: &'static str| prowlarr.search(mode, 10, &[], &[], None);
+    let limit = 10.into();
+    let search = |mode: &'static str| prowlarr.search(mode, &limit, &[], &[], None);
     for mode in ["multi", "identity"] {
         assert_eq!(
             search(mode).await.unwrap().rows[0].title,
@@ -942,7 +1099,7 @@ async fn cancelled_or_dropped_fan_outs_stop_queued_work() {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(first.indexer.indexer_id, 2);
+        assert_eq!(first.indexer.indexer_id, 2.into());
         if drop_stream {
             drop(answers);
         } else {
@@ -1074,7 +1231,7 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
     let mut hung = tokio::task::JoinSet::new();
     for _ in 0..MAX_CONNECTIONS {
         let searches = searches.clone();
-        hung.spawn(async move { searches.search("hang", 10, &[], &[], None).await });
+        hung.spawn(async move { searches.search("hang", &10.into(), &[], &[], None).await });
     }
     tokio::time::timeout(PROMPT, async {
         while parked.load(Ordering::SeqCst) < MAX_CONNECTIONS {
@@ -1087,7 +1244,13 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
     // A shorter per-request timeout also bounds the wait for a slot.
     let started = std::time::Instant::now();
     let short = searches
-        .search("short", 10, &[], &[], Some(Duration::from_millis(200)))
+        .search(
+            "short",
+            &10.into(),
+            &[],
+            &[],
+            Some(Duration::from_millis(200)),
+        )
         .await;
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(
@@ -1096,8 +1259,9 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
     );
 
     let release = release("guid");
+    let limit = 10.into();
     let (search, grab_same_pool, grab_own_pool) = tokio::join!(
-        searches.search("more", 10, &[], &[], None),
+        searches.search("more", &limit, &[], &[], None),
         searches.grab(&release),
         tokio::time::timeout(Duration::from_secs(2), grabs.grab(&release)),
     );
@@ -1148,7 +1312,7 @@ async fn a_host_reuses_only_twenty_idle_connections() {
             let prowlarr = prowlarr.clone();
             searches.spawn(async move {
                 prowlarr
-                    .search("q", 10, &[], &[], None)
+                    .search("q", &10.into(), &[], &[], None)
                     .await
                     .unwrap()
                     .rows

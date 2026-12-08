@@ -21,7 +21,8 @@ use url::Url;
 
 use crate::formatting::{ellipsize, printable};
 use crate::models::{
-    IndexerRef, ParsedRows, Release, invalid_rows_note, parse_indexer_payload, parse_search_payload,
+    IndexerRef, Magnitude, ParsedRows, Release, invalid_rows_note, parse_indexer_payload,
+    parse_search_payload,
 };
 use crate::titles::casefold;
 
@@ -158,9 +159,9 @@ impl ProwlarrClient {
     pub async fn search(
         &self,
         query: &str,
-        limit: usize,
-        indexer_ids: &[u64],
-        categories: &[u64],
+        limit: &Magnitude,
+        indexer_ids: &[Magnitude],
+        categories: &[Magnitude],
         timeout: Option<Duration>,
     ) -> Result<ParsedRows<Release>, String> {
         let mut url = self.endpoint(SEARCH_PATH);
@@ -467,8 +468,8 @@ fn quoted(value: &str) -> String {
 pub struct SearchRequest {
     pub query: String,
     /// Rows per indexer request.
-    pub limit: usize,
-    pub categories: Vec<u64>,
+    pub limit: Magnitude,
+    pub categories: Vec<Magnitude>,
     /// Read budget per indexer; [`REQUEST_TIMEOUT`] when `None`.
     /// Can also shorten connect and pool waits.
     pub timeout: Option<Duration>,
@@ -654,11 +655,10 @@ async fn search_worker(
             queue.pop_front()
         };
         let Some(indexer) = claimed else { return };
-        let ids = [indexer.indexer_id];
         let search = client.search(
             &request.query,
-            request.limit,
-            &ids,
+            &request.limit,
+            std::slice::from_ref(&indexer.indexer_id),
             &request.categories,
             request.timeout,
         );

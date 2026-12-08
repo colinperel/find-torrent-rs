@@ -10,7 +10,7 @@ fn list() -> Filters {
     Filters {
         protocol_filter: ProtocolFilter::Any,
         sort_order: SortOrder::Prowlarr,
-        min_seeders: 0,
+        min_seeders: 0.into(),
         ..Filters::default()
     }
 }
@@ -21,11 +21,11 @@ fn view(rows: &[Release], f: &Filters) -> FilteredResults {
 fn english_ranking_applies_only_when_requested() {
     let rows = [
         Release {
-            seeders: Some(10),
+            seeders: Some(10.into()),
             ..row("Fixture.2024.1080p.ENG-GRP")
         },
         Release {
-            seeders: Some(100),
+            seeders: Some(100.into()),
             ..row("Fixture.2024.2160p.MULTI-GRP")
         },
     ];
@@ -111,18 +111,18 @@ fn deduplication_uses_content_not_display_name() {
         let first = Release {
             guid: Some("shared-guid".into()),
             info_hash: hash1,
-            indexer_id: ids.0,
-            seeders: Some(10),
+            indexer_id: ids.0.map(Magnitude::from),
+            seeders: Some(10.into()),
             ..row("First Film")
         };
         let second = Release {
             info_hash: hash2,
-            indexer_id: ids.1,
-            seeders: Some(30),
+            indexer_id: ids.1.map(Magnitude::from),
+            seeders: Some(30.into()),
             ..first.clone()
         };
         let middle = Release {
-            seeders: Some(20),
+            seeders: Some(20.into()),
             ..row("Middle Film")
         };
         let r = view(
@@ -181,19 +181,19 @@ fn choose_eligible_mirror_at_its_own_rank() {
     assert_eq!(r.kept, [1]);
     assert_eq!(r.count(ExclusionReason::Library), 0);
     let better = Release {
-        seeders: Some(50),
+        seeders: Some(50.into()),
         indexer_id: None,
         info_hash: Some("AA".repeat(20)),
         ..row("Fixture Film")
     };
     let usable = Release {
-        seeders: Some(10),
-        indexer_id: Some(1),
+        seeders: Some(10.into()),
+        indexer_id: Some(1.into()),
         info_hash: Some("aa".repeat(20)),
         ..better.clone()
     };
     let distinct = Release {
-        seeders: Some(30),
+        seeders: Some(30.into()),
         guid: usable.guid.clone(),
         ..row("Other Film")
     };
@@ -332,8 +332,8 @@ fn quality_ranking_prioritizes_genuine_rips_with_plausible_movie_sizes() {
         ("Ranked.2012.720p.BluRay.H.264", 12, 4 * gib),
     ]
     .map(|(t, n, b)| Release {
-        seeders: Some(n),
-        size_bytes: Some(b),
+        seeders: Some(n.into()),
+        size_bytes: Some(b.into()),
         ..row(t)
     });
     let f = Filters {
@@ -379,8 +379,8 @@ fn upscales_lose_only_within_their_resolution() {
         ("Show.2012.2160p.WEB-DL.HDR.x265-UPSCALERS", 1),
     ]
     .map(|(t, n)| Release {
-        seeders: Some(n),
-        size_bytes: Some(20 << 30),
+        seeders: Some(n.into()),
+        size_bytes: Some((20u64 << 30).into()),
         ..row(t)
     });
     let r = view(
@@ -404,39 +404,44 @@ fn upscales_lose_only_within_their_resolution() {
 fn explicit_cli_defaults_win_over_configuration_even_at_builtin_values() {
     let empty = ConfigDefaults::default();
     let cfg = ConfigDefaults {
-        min_seeders: Some(0),
-        max_size_bytes: Some(1),
+        min_seeders: Some(0.into()),
+        max_size_bytes: Some(1.into()),
         resolution: Some(parse_resolution("720p").unwrap()),
         protocol_filter: Some(ProtocolFilter::Usenet),
         sort_order: Some(SortOrder::Title),
         english_only: Some(true),
         hide_suspect: Some(false),
-        categories: Some(vec![2000]),
+        categories: Some(vec![2000.into()]),
         ..empty.clone()
     };
     let res = LaunchFilters::resolve(&empty, &cfg, false, false, None);
     let f = &res.filters;
     assert_eq!(
         (
-            f.min_seeders,
-            f.max_size_bytes,
+            &f.min_seeders,
+            f.max_size_bytes.as_ref(),
             f.protocol_filter,
             f.sort_order
         ),
-        (0, Some(1), ProtocolFilter::Usenet, SortOrder::Title)
+        (
+            &0.into(),
+            Some(&1.into()),
+            ProtocolFilter::Usenet,
+            SortOrder::Title
+        )
     );
     assert!(res.sort_explicit && f.english_only && !f.hide_suspect);
     assert_eq!(Some(&f.resolution), cfg.resolution.as_ref());
-    assert_eq!(res.categories, Some(vec![2000]));
+    assert_eq!(res.categories, Some(vec![2000.into()]));
     let flags = ConfigDefaults {
-        min_seeders: Some(5),
-        max_size_bytes: Some(10 << 20),
+        min_seeders: Some(5.into()),
+        max_size_bytes: Some((10u64 << 20).into()),
         resolution: Some(parse_resolution("1080p").unwrap()),
         protocol_filter: Some(ProtocolFilter::Torrent),
         sort_order: Some(SortOrder::Quality),
         english_only: Some(true),
         hide_suspect: Some(false),
-        categories: Some(vec![5000]),
+        categories: Some(vec![5000.into()]),
         ..empty.clone()
     };
     assert_eq!(
@@ -505,20 +510,20 @@ fn unknown_sizes_and_seeders_are_not_zero() {
             ..row("a")
         },
         Release {
-            seeders: Some(0),
+            seeders: Some(0.into()),
             ..row("b")
         },
         Release {
             size_bytes: None,
             protocol: ReleaseProtocol::Usenet,
-            seeders: Some(0),
+            seeders: Some(0.into()),
             ..row("c")
         },
         row("d"),
     ];
     let f = Filters {
-        min_seeders: 5,
-        max_size_bytes: Some(2_000_000_000),
+        min_seeders: 5.into(),
+        max_size_bytes: Some(2_000_000_000.into()),
         ..list()
     };
     let r = view(&rows, &f);

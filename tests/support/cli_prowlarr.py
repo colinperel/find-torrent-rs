@@ -446,6 +446,19 @@ class H(BaseHTTPRequestHandler):
                      seeders="unknown"),
                 dict(RELEASES[0], title="Beyond displayed cap", infoHash="BEYOND"),
             ]).encode())
+        if wanted == "wide-numbers":
+            if ids != ["1"]:
+                return self._send(200, b"[]")
+            # Bypass fixture indexer filtering: exercise the returned grab IDs
+            # as well as preserving magnitudes in projections and rankings.
+            rows = [
+                dict(title="Smaller", seeders=2**128 + 2, size=10**40, indexerId=2**128 + 1),
+                dict(title="Larger", seeders=2**128 + 1, size=10**40 + 1, indexerId=2**128 + 2),
+                dict(title="Floating", seeders=5.0, size=5.0, indexerId=5.0),
+            ]
+            for row in rows:
+                row.update(protocol="torrent", guid="synthetic")
+            return self._send(200, json.dumps(rows).encode())
         if wanted == "usable-duplicate":
             body = json.dumps([
                 dict(RELEASES[0], title="Unusable", seeders=100, guid=None),

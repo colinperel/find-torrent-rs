@@ -12,15 +12,15 @@ use clap::{
 use crate::config::default_config_path;
 use crate::formatting::printable;
 use crate::models::{
-    ConfigDefaults, DEFAULT_SEARCH_LIMIT, ProtocolFilter, SortOrder, category_ids, nonnegative_int,
-    parse_resolution, positive_int, size_to_bytes, split_nonempty_csv,
+    ConfigDefaults, DEFAULT_SEARCH_LIMIT, Magnitude, ProtocolFilter, SortOrder, category_ids,
+    nonnegative_int, parse_resolution, positive_int, size_to_bytes, split_nonempty_csv,
 };
 use crate::python::{python_int_text, python_repr, python_strip};
 use crate::results::LaunchFilters;
 use crate::titles::KindFilter;
 
 // Treat a comma-separated category list as one clap value.
-type CategoryIds = Vec<u64>;
+type CategoryIds = Vec<Magnitude>;
 
 #[derive(Args, Debug, Clone)]
 pub struct Arguments {
@@ -32,21 +32,21 @@ pub struct Arguments {
     pub browse: bool,
 
     /// Maximum results to request from each indexer, independent of the displayed row cap.
-    #[arg(long, default_value_t = DEFAULT_SEARCH_LIMIT, value_parser = positive_int, allow_negative_numbers = true)]
-    pub limit: usize,
+    #[arg(long, default_value_t = Magnitude::from(DEFAULT_SEARCH_LIMIT), value_parser = positive_int, allow_negative_numbers = true)]
+    pub limit: Magnitude,
 
     /// Maximum filtered results to display (default: 20, or terminal height in --tui).
     #[arg(short = 'n', long, value_parser = positive_int, allow_negative_numbers = true)]
-    pub show: Option<usize>,
+    pub show: Option<Magnitude>,
 
     /// Exclude torrents below this seeder count (default: 5); unknown counts are exempt.
     #[arg(short = 's', long, value_parser = nonnegative_int, allow_negative_numbers = true)]
-    pub min_seeders: Option<u64>,
+    pub min_seeders: Option<Magnitude>,
 
     /// Exclude releases larger than this size or of unknown size. Bare numbers mean GiB;
     /// B/K/M/G/T and KiB/MiB/GiB/TiB suffixes use binary units (e.g. 700M or 4.5GiB).
     #[arg(short = 'S', long = "max-size", value_name = "SIZE", value_parser = size_to_bytes, allow_negative_numbers = true)]
-    pub max_size_bytes: Option<u64>,
+    pub max_size_bytes: Option<Magnitude>,
 
     /// Restrict the search to Prowlarr indexer names containing this text.
     #[arg(short, long, allow_negative_numbers = true)]
@@ -129,8 +129,8 @@ impl Arguments {
     pub fn resolve_filters(&self, config: &ConfigDefaults) -> LaunchFilters {
         LaunchFilters::resolve(
             &ConfigDefaults {
-                min_seeders: self.min_seeders,
-                max_size_bytes: self.max_size_bytes,
+                min_seeders: self.min_seeders.clone(),
+                max_size_bytes: self.max_size_bytes.clone(),
                 resolution: self.resolution.clone(),
                 protocol_filter: self.protocol_filter,
                 sort_order: self.sort_order,
