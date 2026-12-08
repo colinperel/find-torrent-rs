@@ -46,6 +46,8 @@ const ENDING: [c_int; 5] = [
 /// as the program relays them ([`Relay::Signal`]). A signal from the
 /// keyboard reaches the program and the child alike; this way it acts
 /// once, through the program, which always knows what ended its prompt.
+/// A stop is the program's alone: the child only restores the terminal
+/// for it.
 const IGNORED: [c_int; 6] = [
     libc::SIGINT,
     libc::SIGTERM,
@@ -90,9 +92,9 @@ struct State {
     /// Ending signals the program relayed that wait for an open paste to
     /// end.
     deferred: u64,
-    /// A Ctrl-Z the program relayed and has not withdrawn with a continue
-    /// since, not yet acted on; whether a paste held it back.
-    stop_request: Option<bool>,
+    /// A paste's end was read while editing, and the program has not yet
+    /// been asked whether a stop is pending ([`State::ask_at_boundary`]).
+    closed: bool,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -175,7 +177,7 @@ fn serve() -> io::Result<()> {
         prompt: prompt.clone(),
         editing: true,
         deferred: 0,
-        stop_request: None,
+        closed: false,
     };
     // Readline sized itself from standard input; use standard output's
     // window, where it draws. Nothing is drawn yet.
@@ -304,22 +306,22 @@ impl State {
         unsafe { libc::_exit(1) }
     }
 
-    /// Take the program's next byte: an ending signal, Ctrl-Z, or a
-    /// continue it relayed, which withdraws a Ctrl-Z not acted on yet (the
-    /// later of the two wins; an ending signal stays). Anything else, or
-    /// the socket's end, means the program is gone or broke the protocol,
-    /// so no answer can be delivered: that ends at once, even inside a
-    /// paste.
+    /// Take the program's next byte: an ending signal it relayed, or word
+    /// that a stop is pending for it, which is taken at once unless a
+    /// paste holds the terminal (its end then asks the program again).
+    /// Anything else, or the socket's end, means the program is gone or
+    /// broke the protocol, so no answer can be delivered: that ends at
+    /// once, even inside a paste.
     fn heed_program(&mut self) {
         match self.next_relay() {
             Some(Relay::Signal(signal)) if ENDING.contains(&signal) => {
                 self.deferred |= os::mask(&[signal]);
             }
             Some(Relay::Signal(libc::SIGTSTP)) => {
-                let held = self.holding() || self.stop_request == Some(true);
-                self.stop_request = Some(held);
+                if !self.in_paste() && !self.closed {
+                    self.stop(false);
+                }
             }
-            Some(Relay::Signal(libc::SIGCONT)) => self.stop_request = None,
             _ => self.end(None),
         }
         self.act_when_no_paste();
@@ -327,26 +329,49 @@ impl State {
 
     /// A paste is open, or being read to its end after Readline accepted a
     /// line.
-    fn holding(&self) -> bool {
+    fn in_paste(&self) -> bool {
         !self.editing || self.frames.open()
     }
 
-    /// Act on the relayed signals, unless a paste is open or being read to
-    /// its end after Readline accepted a line: the terminal then stays this
-    /// prompt's until the paste's end delimiter is read (or input is lost),
-    /// so none of the paste is left for whoever reads the terminal next,
-    /// however long that takes. An ending signal ends the prompt; Ctrl-Z
-    /// stops the job. Signals still waiting when Readline returns are the
-    /// program's: it has them too.
+    /// Act on the relayed ending signals, unless a paste is open or being
+    /// read to its end after Readline accepted a line: the terminal then
+    /// stays this prompt's until the paste's end delimiter is read (or
+    /// input is lost), so none of the paste is left for whoever reads the
+    /// terminal next, however long that takes. Signals still waiting when
+    /// Readline returns are the program's: it has them too.
     fn act_when_no_paste(&mut self) {
-        if self.holding() {
+        if self.in_paste() {
             return;
         }
         if let Some(signal) = ENDING.into_iter().find(|&s| os::is_set(self.deferred, s)) {
             self.end(Some(signal));
         }
-        if let Some(held) = self.stop_request.take() {
-            self.stop(held);
+    }
+
+    /// A paste's end was read while editing: before reading on, ask the
+    /// program whether a stop is pending, which a paste held back. If so,
+    /// stop now, and the line the paste interrupted is no answer. An ending
+    /// signal relayed meanwhile comes first, as one relayed during the
+    /// paste does.
+    fn ask_at_boundary(&mut self) {
+        self.tell(&Message::Boundary);
+        loop {
+            match self.next_relay() {
+                Some(Relay::Boundary(stop)) => {
+                    self.act_when_no_paste();
+                    if stop {
+                        self.stop(true);
+                    }
+                    return;
+                }
+                // Word of a stop sent before the program read the question,
+                // which its answer covers.
+                Some(Relay::Signal(libc::SIGTSTP)) => {}
+                Some(Relay::Signal(signal)) if ENDING.contains(&signal) => {
+                    self.deferred |= os::mask(&[signal]);
+                }
+                _ => self.end(None),
+            }
         }
     }
 
@@ -373,8 +398,8 @@ impl State {
         unsafe { libc::_exit(0) }
     }
 
-    /// Ctrl-Z, outside any paste: restore the terminal as Readline does
-    /// for a signal, have the program stop the job, and take the terminal
+    /// A stop, outside any paste: restore the terminal as Readline does
+    /// for a signal, have the program take the stop, and take the terminal
     /// back once it says the job continued. When a paste `held` the stop
     /// back, the line it interrupted is no longer answered
     /// ([`Frames::forfeit`]).
@@ -399,13 +424,13 @@ impl State {
     }
 
     /// Wait for [`Relay::Continue`] from the program, ending meanwhile as
-    /// an ending signal or the program's exit requires. Another Ctrl-Z
-    /// meanwhile is this same stop, and a continue is the one that ends it.
+    /// an ending signal or the program's exit requires. Word of a stop
+    /// meanwhile is this same stop.
     fn await_continue(&mut self) {
         loop {
             match self.next_relay() {
                 Some(Relay::Continue) => return,
-                Some(Relay::Signal(libc::SIGTSTP | libc::SIGCONT)) => {}
+                Some(Relay::Signal(libc::SIGTSTP)) => {}
                 Some(Relay::Signal(signal)) if ENDING.contains(&signal) => self.end(Some(signal)),
                 _ => self.end(None),
             }
@@ -479,6 +504,11 @@ impl State {
     fn next_byte(&mut self) -> u8 {
         loop {
             self.act_when_no_paste();
+            if self.closed {
+                self.closed = false;
+                self.ask_at_boundary();
+                continue;
+            }
             if self.editing {
                 self.sync_screen();
             }
@@ -523,12 +553,14 @@ impl State {
     }
 
     /// Track `byte`, about to be consumed, for pastes, telling the program
-    /// when one opens or closes.
+    /// when one opens or closes. A paste's end read while editing asks the
+    /// program about stops before the next byte is read.
     fn account(&mut self, byte: u8) {
         if self.frames.feed(byte) {
             let message = if self.frames.open() {
                 Message::FrameOpened
             } else {
+                self.closed = self.editing;
                 Message::FrameClosed
             };
             self.tell(&message);

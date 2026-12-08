@@ -1,7 +1,8 @@
 //! The program's side: start a prompt child, relay signals to it, and
 //! take its answer.
 
-use crate::os::{self, Handler, Wake};
+use crate::os::{self, Handler, StopNotice, Wake};
+use crate::standalone::{Ask, Holder, Stop};
 use crate::wire::{MAX_LINE, Message, Relay, Request};
 use std::ffi::c_int;
 use std::io::{self, Read};
@@ -23,9 +24,6 @@ const RELAYED: [c_int; 5] = [
     libc::SIGQUIT,
     libc::SIGALRM,
 ];
-/// Job control: a stop and a continue, which withdraws a stop the child
-/// has not acted on yet. The latest of the two received wins.
-const JOB_CONTROL: [c_int; 2] = [libc::SIGTSTP, libc::SIGCONT];
 /// Ending signals delivered again to this process after a prompt, in the
 /// order the kernel delivers pending signals (lowest number first). SIGINT
 /// is not: it makes the prompt return `Interrupted`.
@@ -43,10 +41,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Line editing for a standalone program; see the crate documentation.
+/// Line editing for a standalone program, made by [`crate::standalone`];
+/// see the crate documentation.
 pub struct Editor {
     program: PathBuf,
     session: Mutex<Session>,
+    holder: Holder,
 }
 
 #[derive(Default)]
@@ -58,22 +58,11 @@ struct Session {
 }
 
 impl Editor {
-    /// Line editing for the standalone program at `program`, whose `main`
-    /// calls [`crate::run_child_if_requested`] first.
-    ///
-    /// The caller declares that this process is that program and owns its
-    /// signal handling: while a prompt is open, [`Editor::read_line`]
-    /// replaces the dispositions of SIGINT, SIGTERM, SIGHUP, SIGQUIT,
-    /// SIGALRM, SIGTSTP, and SIGCONT (unless ignored), and restores the
-    /// previous ones before returning. A library has no business doing
-    /// that to its host, so only a program's `main` should create this.
-    /// Signal masks and SIGCHLD are left alone: the prompt's thread may
-    /// block any signal, and the prompt's own process is waited for only
-    /// once it has exited.
-    pub fn standalone(program: impl Into<PathBuf>) -> Self {
+    pub(crate) fn new(program: PathBuf, holder: Holder) -> Self {
         Self {
-            program: program.into(),
+            program,
             session: Mutex::new(Session::default()),
+            holder,
         }
     }
 
@@ -83,19 +72,28 @@ impl Editor {
     /// `terminal` names the terminal type for cursor movement (`None` for
     /// a dumb terminal); `paste` asks the terminal to mark pastes.
     ///
+    /// While the prompt is open, this replaces the dispositions of SIGINT,
+    /// SIGTERM, SIGHUP, SIGQUIT, and SIGALRM (unless ignored) and restores
+    /// them before returning; signal masks and SIGCHLD are left alone, and
+    /// the prompt's own process is waited for only once it has exited.
     /// SIGINT, from the keyboard or sent to this process, ends the prompt
     /// with `io::ErrorKind::Interrupted`. Inside a bracketed paste, this
     /// and every signal below wait until the paste's end delimiter is read,
-    /// so this returns with none of the paste left unread. What this process ignores, or
-    /// blocks on every thread, does not end the prompt: only signals it
-    /// receives are relayed to the prompt's process, which ignores all
-    /// others. SIGTERM, SIGHUP, SIGQUIT, or
-    /// SIGALRM sent to this process ends the prompt, restores the terminal,
-    /// and is sent to this process again under the previous disposition,
-    /// which by default ends it; if it returns, so does this, with
-    /// `Interrupted`. Ctrl-Z, or SIGTSTP sent to this process, restores the
-    /// terminal and stops this process under its previous disposition; once
-    /// continued, the prompt takes the terminal back.
+    /// so this returns with none of the paste left unread. What this
+    /// process ignores, or blocks on every thread, does not end the prompt:
+    /// only signals it receives are relayed to the prompt's process, which
+    /// ignores all others. SIGTERM, SIGHUP, SIGQUIT, or SIGALRM sent to
+    /// this process ends the prompt, restores the terminal, and is sent to
+    /// this process again under the previous disposition, which by default
+    /// ends it; if it returns, so does this, with `Interrupted`.
+    ///
+    /// Ctrl-Z, or SIGTSTP sent to this process, stays pending in the kernel
+    /// until the prompt has restored the terminal (and any paste has
+    /// ended); then the stop is let through under this process's own
+    /// disposition, on the thread [`crate::standalone`] keeps for it, and
+    /// once continued the prompt takes the terminal back. A SIGCONT before
+    /// then withdraws it, as the kernel does for any pending stop. A stop
+    /// this process blocks stays pending for it after the prompt.
     pub fn read_line(
         &self,
         prompt: &str,
@@ -113,7 +111,7 @@ impl Editor {
         .encode()?;
         let ended = {
             let _prompt = lock(&PROMPT);
-            run(&self.program, request, paste)?
+            run(&self.program, &self.holder, request, paste)?
         };
         if let Some(open) = ended.frame_open {
             session.frame_open = open;
@@ -126,14 +124,6 @@ impl Editor {
                 os::replay(signal);
                 ending = true;
             }
-        }
-        // A continue reaches a handler of this process's own late, once; a
-        // stop only if no continue came after it.
-        if os::is_set(ended.signals, libc::SIGCONT) {
-            os::replay(libc::SIGCONT);
-        }
-        if os::is_set(ended.signals, libc::SIGTSTP) && stop_is_latest() {
-            os::replay(libc::SIGTSTP);
         }
         if ending || os::is_set(ended.signals, libc::SIGINT) {
             return Err(interrupted());
@@ -164,19 +154,15 @@ impl Editor {
                     version & 0xff
                 ),
             )),
-            Some(Message::FrameOpened | Message::FrameClosed | Message::Stopping) | None => {
-                Err(io::Error::other(match ended.status {
-                    Some(status) => format!("the prompt ended without an answer ({status})"),
-                    None => "the prompt ended without an answer".to_owned(),
-                }))
-            }
+            Some(
+                Message::FrameOpened | Message::FrameClosed | Message::Stopping | Message::Boundary,
+            )
+            | None => Err(io::Error::other(match ended.status {
+                Some(status) => format!("the prompt ended without an answer ({status})"),
+                None => "the prompt ended without an answer".to_owned(),
+            })),
         }
     }
-}
-
-/// No continue was received after the last stop.
-fn stop_is_latest() -> bool {
-    os::received_at(libc::SIGTSTP) > os::received_at(libc::SIGCONT)
 }
 
 fn interrupted() -> io::Error {
@@ -221,15 +207,20 @@ struct Ended {
 /// Run one prompt child to its end. Messages are read while waiting, so a
 /// large answer never blocks the child. The child's exit is noticed when
 /// its socket closes, which needs no signal, so neither a signal mask nor
-/// SIGCHLD's disposition can strand the wait.
-fn run(program: &PathBuf, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
+/// SIGCHLD's disposition can strand the wait. Stops stay pending in the
+/// kernel meanwhile, and the holder lets one through only once the
+/// terminal is restored: when the child asks, or when it has ended.
+fn run(program: &PathBuf, holder: &Holder, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
     let (socket, theirs) = UnixStream::pair()?;
     socket.set_nonblocking(true)?;
     no_sigpipe(&socket)?;
     let wake = os::wake()?;
+    let notice = os::stop_notice()?;
+    notice.drain();
+    let _held = Held::new(holder)?;
     os::take_pending();
     let mut handlers = Vec::new();
-    for signal in RELAYED.into_iter().chain(JOB_CONTROL) {
+    for signal in RELAYED {
         if let Some(handler) = Handler::install(signal, true)? {
             handlers.push((signal, handler));
         }
@@ -266,9 +257,16 @@ fn run(program: &PathBuf, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
         reply: None,
         frame_open: None,
         stopping: false,
+        boundary: false,
         signals: 0,
         handlers,
+        holder,
+        notice,
+        watching: true,
+        asked: false,
     };
+    // A stop that came before the child's start is asked about at once.
+    supervisor.consider_stop();
     let status = supervisor.run(wake);
     let Supervisor {
         reply,
@@ -285,6 +283,8 @@ fn run(program: &PathBuf, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
         restore_terminal(&saved, paste);
     }
     drop(handlers);
+    // Leaving, `_held` gives the holder back the program's own mask, which
+    // lets a stop still pending through now, with the terminal restored.
     Ok(Ended {
         status,
         reply,
@@ -293,7 +293,23 @@ fn run(program: &PathBuf, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
     })
 }
 
-struct Supervisor {
+/// SIGTSTP held pending for the length of a prompt.
+struct Held<'a>(&'a Holder);
+
+impl<'a> Held<'a> {
+    fn new(holder: &'a Holder) -> io::Result<Self> {
+        holder.ask(Ask::Hold)?;
+        Ok(Self(holder))
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.ask(Ask::Release);
+    }
+}
+
+struct Supervisor<'a> {
     pid: libc::pid_t,
     socket: UnixStream,
     /// The request, then each relay, in order; the first `written` bytes
@@ -305,11 +321,22 @@ struct Supervisor {
     frame_open: Option<bool>,
     /// The child restored the terminal for Ctrl-Z.
     stopping: bool,
+    /// The child read a paste's end and asks whether to stop.
+    boundary: bool,
     signals: u64,
     handlers: Vec<(c_int, Handler)>,
+    holder: &'a Holder,
+    notice: &'static StopNotice,
+    /// Wake up for stops sent to this process: not once one turned out
+    /// to be this process's to keep (it blocks or ignores SIGTSTP).
+    watching: bool,
+    /// The child was told of a pending stop and has not stopped or asked
+    /// at a paste's end since; meanwhile the notice is not watched (a
+    /// signalfd stays readable while the stop is pending).
+    asked: bool,
 }
 
-impl Supervisor {
+impl Supervisor<'_> {
     fn run(&mut self, wake: &Wake) -> io::Result<Option<ExitStatus>> {
         loop {
             let pending = os::take_pending();
@@ -319,32 +346,34 @@ impl Supervisor {
                     self.relay(Relay::Signal(signal));
                 }
             }
-            // For SIGTSTP the child restores the terminal and asks this
-            // process to stop; a SIGCONT after it withdraws it. Both are
-            // passed on in the order they were last received.
-            let mut job_control: Vec<c_int> = JOB_CONTROL
-                .into_iter()
-                .filter(|&signal| os::is_set(pending, signal))
-                .collect();
-            job_control.sort_by_key(|&signal| os::received_at(signal));
-            for signal in job_control {
-                self.relay(Relay::Signal(signal));
-            }
-            let mut fds = [os::pollfd(wake.fd()), os::pollfd(self.socket.as_raw_fd())];
+            let mut fds = [
+                os::pollfd(wake.fd()),
+                os::pollfd(self.socket.as_raw_fd()),
+                os::pollfd(self.notice.fd()),
+            ];
             if self.written < self.outgoing.len() {
                 fds[1].events |= libc::POLLOUT;
             }
-            if !os::poll(&mut fds)? {
+            let watched = if self.watching && !self.asked { 3 } else { 2 };
+            if !os::poll(&mut fds[..watched])? {
                 continue;
             }
             if fds[0].revents != 0 {
                 wake.drain();
+            }
+            if fds[2].revents != 0 {
+                self.notice.drain();
+                self.consider_stop();
             }
             if fds[1].revents & libc::POLLOUT != 0 {
                 self.send();
             }
             if fds[1].revents & !libc::POLLOUT != 0 {
                 let open = self.receive();
+                if self.boundary {
+                    self.boundary = false;
+                    self.answer_boundary();
+                }
                 if self.stopping {
                     self.stopping = false;
                     self.stop_with_child();
@@ -354,6 +383,35 @@ impl Supervisor {
                 }
             }
         }
+    }
+
+    /// Whether a stop is pending for this process, as the holder sees it.
+    fn pending_stop(&mut self) -> Stop {
+        let stop = self.holder.ask(Ask::Pending).unwrap_or(Stop::None);
+        if matches!(stop, Stop::Held | Stop::Ignored) {
+            self.watching = false;
+        }
+        stop
+    }
+
+    /// A stop may have been sent: if one is pending and this process would
+    /// take it, tell the child, which restores the terminal and says so
+    /// unless a paste holds it; then its end asks again.
+    fn consider_stop(&mut self) {
+        if !self.asked && self.pending_stop() == Stop::Deliverable {
+            self.asked = true;
+            self.relay(Relay::Signal(libc::SIGTSTP));
+        }
+    }
+
+    /// The child read a paste's end: tell it whether a stop is pending now.
+    /// What came first, a stop or a continue, the kernel has settled.
+    fn answer_boundary(&mut self) {
+        let stop = self.pending_stop() == Stop::Deliverable;
+        if !stop {
+            self.asked = false;
+        }
+        self.relay(Relay::Boundary(stop));
     }
 
     /// The child's status, once its socket closed. It has exited or is
@@ -378,29 +436,13 @@ impl Supervisor {
         }
     }
 
-    /// The child restored the terminal for Ctrl-Z: stop this process as
-    /// SIGTSTP would (the shell sees the job stop), then, once continued,
-    /// tell the child to take the terminal back. Not if a continue was
-    /// received after the last Ctrl-Z: the stop was withdrawn. A Ctrl-Z
-    /// this process saw meanwhile is this same stop.
+    /// The child restored the terminal for Ctrl-Z: let the pending stop
+    /// through (the shell sees the job stop, or this process's own handler
+    /// runs), then, once continued, tell the child to take the terminal
+    /// back. A stop withdrawn meanwhile by a continue does nothing.
     fn stop_with_child(&mut self) {
-        if stop_is_latest() {
-            // This process's own dispositions are back for the stop, so the
-            // continue that ends it acts as it would have.
-            let handler = |signal| self.handlers.iter().find(|(s, _)| *s == signal);
-            let stop = || os::replay(libc::SIGTSTP);
-            let continued = || match handler(libc::SIGCONT) {
-                Some((_, handler)) => handler.suspended(stop),
-                None => stop(),
-            };
-            match handler(libc::SIGTSTP) {
-                Some((_, handler)) => handler.suspended(continued),
-                None => continued(),
-            }
-        }
-        let tstp = os::mask(&[libc::SIGTSTP]);
-        os::discard(tstp);
-        self.signals &= !tstp;
+        let _ = self.holder.ask(Ask::Deliver);
+        self.asked = false;
         self.relay(Relay::Continue);
     }
 
@@ -469,6 +511,7 @@ impl Supervisor {
                         Message::FrameOpened => self.frame_open = Some(true),
                         Message::FrameClosed => self.frame_open = Some(false),
                         Message::Stopping => self.stopping = true,
+                        Message::Boundary => self.boundary = true,
                         message => self.reply = Some(message),
                     }
                 }

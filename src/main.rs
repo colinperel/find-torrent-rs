@@ -4,21 +4,27 @@ fn main() {
     #[cfg(unix)]
     readline_ffi::run_child_if_requested();
     #[cfg(unix)]
-    install_readline();
+    with_readline(|| ());
 }
 
-/// This process is the find-torrent program: it owns its signal handling
-/// and edits prompts with GNU Readline in a child of its own binary.
+/// Run `program` as the find-torrent program, which owns its signal
+/// handling and edits prompts with GNU Readline in a child of its own
+/// binary. Called on the original thread before any other starts, as
+/// [`readline_ffi::standalone`] requires.
 #[cfg(unix)]
-fn install_readline() {
+fn with_readline<T: Send>(program: impl FnOnce() -> T + Send) -> T {
     use find_torrent::terminal::{Terminal, install_line_editor};
 
-    let Ok(program) = std::env::current_exe() else {
-        return;
+    let Ok(executable) = std::env::current_exe() else {
+        return program();
     };
-    let editor = readline_ffi::Editor::standalone(program);
-    install_line_editor(move |prompt: &str, terminal: &Terminal| {
-        let name = terminal.name.as_deref().filter(|_| terminal.escapes);
-        editor.read_line(prompt, name, terminal.escapes)
-    });
+    readline_ffi::standalone(executable, |editor| {
+        if let Some(editor) = editor {
+            install_line_editor(move |prompt: &str, terminal: &Terminal| {
+                let name = terminal.name.as_deref().filter(|_| terminal.escapes);
+                editor.read_line(prompt, name, terminal.escapes)
+            });
+        }
+        program()
+    })
 }

@@ -38,18 +38,22 @@
 //!   terminal. A signal the program relays meanwhile (an interrupt, an
 //!   ending signal, Ctrl-Z) waits until the paste's end delimiter is read,
 //!   however long that takes, so a paste without one holds the prompt.
-//!   A later SIGCONT withdraws a held Ctrl-Z; a stop a paste held back
-//!   forfeits the answer. Only lost input or the program's death cuts a
+//!   A SIGCONT before then withdraws a held stop, as the kernel does for
+//!   any pending one; a stop a paste held back forfeits the answer. Only lost input or the program's death cuts a
 //!   paste short; a prompt so ended leaves the next one inside it.
 //!   Readline never sees end of input or a read error: the child restores
 //!   the terminal and reports end of input itself.
 //! * **Signals.** The program alone decides what a signal does to its
-//!   prompt. In the program, [`Editor::read_line`] borrows the signal
-//!   dispositions for the length of the prompt, relays ending signals and
-//!   SIGTSTP to the child over the socket, stops when the child has
-//!   restored the terminal for a stop, and afterwards sends ending signals
-//!   to itself again under its own dispositions; see
-//!   [`Editor::standalone`]. The child ignores those signals from anywhere
+//!   prompt. In the program, [`Editor::read_line`] borrows the dispositions
+//!   of the ending signals for the length of the prompt, relays them to
+//!   the child over the socket, and afterwards sends them to itself again
+//!   under its own dispositions. Stops are never caught: [`standalone`]
+//!   keeps SIGTSTP blocked on every thread of the program but one, which
+//!   blocks it too while a prompt is open, so a stop stays pending in the
+//!   kernel, which withdraws it on SIGCONT. The program tells the child of
+//!   a pending stop, and lets it through on that thread once the child has
+//!   restored the terminal (after any paste's end). The child ignores
+//!   those signals from anywhere
 //!   else, so one from the keyboard, which reaches both processes, acts
 //!   once and never outlives its prompt; on a relay it runs the cleanup
 //!   Readline documents for applications that handle signals themselves.
@@ -67,10 +71,12 @@ mod child;
 mod editor;
 mod frame;
 mod os;
+mod standalone;
 mod sys;
 mod wire;
 
 pub use editor::Editor;
+pub use standalone::standalone;
 
 /// The argument that starts this binary as a prompt child.
 const CHILD_ARGUMENT: &str = "--find-torrent-readline-prompt-child";

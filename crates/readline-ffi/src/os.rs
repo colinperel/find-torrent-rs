@@ -1,10 +1,10 @@
-//! Signal dispositions, signal masks, the signal wake-up, and `errno`,
-//! shared by the program and its prompt child.
+//! Signal dispositions, signal masks, pending signals, the signal wake-ups,
+//! and `errno`, shared by the program and its prompt child.
 
 use std::ffi::c_int;
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::ptr;
 use std::sync::OnceLock;
@@ -27,18 +27,6 @@ impl Handler {
         }
         set(signal, record as extern "C" fn(c_int) as libc::sighandler_t)?;
         Ok(Some(Self { signal, previous }))
-    }
-
-    /// Run `body` with the previous disposition in place, then reinstall.
-    pub(crate) fn suspended<T>(&self, body: impl FnOnce() -> T) -> T {
-        // SAFETY: `previous` is a disposition sigaction returned.
-        unsafe { libc::sigaction(self.signal, &self.previous, ptr::null_mut()) };
-        let result = body();
-        let _ = set(
-            self.signal,
-            record as extern "C" fn(c_int) as libc::sighandler_t,
-        );
-        result
     }
 }
 
@@ -81,10 +69,6 @@ pub(crate) fn set(signal: c_int, handler: libc::sighandler_t) -> io::Result<()> 
 
 /// Signals received and not yet taken, one bit per number.
 static PENDING: AtomicU64 = AtomicU64::new(0);
-/// Counts signals received, so their order is known.
-static RECEIVED: AtomicU64 = AtomicU64::new(0);
-/// For each signal number, the count when it was last received.
-static LAST: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 /// The write end of [`wake`]'s socket pair, set once it exists and never
 /// closed, so a handler that loaded it writes to that socket and no other.
 static WAKE_WRITER: AtomicI32 = AtomicI32::new(-1);
@@ -93,12 +77,6 @@ static WAKE: OnceLock<Wake> = OnceLock::new();
 /// Records the signal and wakes the poll. Only async-signal-safe calls.
 extern "C" fn record(signal: c_int) {
     if let Ok(bit) = u32::try_from(signal) {
-        if let Some(last) = usize::try_from(bit).ok().and_then(|index| LAST.get(index)) {
-            last.store(
-                RECEIVED.fetch_add(1, Ordering::SeqCst) + 1,
-                Ordering::SeqCst,
-            );
-        }
         PENDING.fetch_or(1u64.checked_shl(bit).unwrap_or(0), Ordering::SeqCst);
     }
     let fd = WAKE_WRITER.load(Ordering::SeqCst);
@@ -112,23 +90,9 @@ extern "C" fn record(signal: c_int) {
     }
 }
 
-/// When `signal` was last received, as a count that only grows; 0 if
-/// never while handled here.
-pub(crate) fn received_at(signal: c_int) -> u64 {
-    usize::try_from(signal)
-        .ok()
-        .and_then(|index| LAST.get(index))
-        .map_or(0, |last| last.load(Ordering::SeqCst))
-}
-
 /// Take the signals recorded since the last call.
 pub(crate) fn take_pending() -> u64 {
     PENDING.swap(0, Ordering::SeqCst)
-}
-
-/// Forget the signals in `signals` recorded so far.
-pub(crate) fn discard(signals: u64) {
-    PENDING.fetch_and(!signals, Ordering::SeqCst);
 }
 
 /// The bits for `signals`.
@@ -206,10 +170,188 @@ fn change_mask(how: c_int, signals: &[c_int]) -> io::Result<libc::sigset_t> {
     Ok(previous)
 }
 
-fn set_mask(mask: &libc::sigset_t) {
+pub(crate) fn set_mask(mask: &libc::sigset_t) {
     // SAFETY: `mask` is a valid set; a null old set is allowed.
     unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask, ptr::null_mut()) };
 }
+
+/// This thread's signal mask.
+pub(crate) fn thread_mask() -> io::Result<libc::sigset_t> {
+    change_mask(libc::SIG_BLOCK, &[])
+}
+
+/// Block `signal` on this thread.
+pub(crate) fn block(signal: c_int) -> io::Result<()> {
+    change_mask(libc::SIG_BLOCK, &[signal]).map(|_| ())
+}
+
+/// Unblock `signal` on this thread, then block it again: one pending for
+/// this thread or its process is delivered in between, under the
+/// process's disposition, before this returns (a default stop returns
+/// once the process is continued).
+pub(crate) fn deliver(signal: c_int) -> io::Result<()> {
+    change_mask(libc::SIG_UNBLOCK, &[signal])?;
+    block(signal)
+}
+
+pub(crate) fn contains(set: &libc::sigset_t, signal: c_int) -> bool {
+    // SAFETY: `set` is a valid set.
+    unsafe { libc::sigismember(set, signal) == 1 }
+}
+
+/// `signal` is pending for this thread or its process: generated while
+/// blocked, and neither delivered nor withdrawn since. (A SIGCONT, whatever
+/// its disposition or mask, withdraws a pending stop.)
+pub(crate) fn is_pending(signal: c_int) -> bool {
+    let mut set = signal_set(&[]);
+    // SAFETY: `set` is a writable set.
+    let read = unsafe { libc::sigpending(&mut set) } == 0;
+    read && contains(&set, signal)
+}
+
+/// `signal` is ignored.
+pub(crate) fn is_ignored(signal: c_int) -> bool {
+    query(signal).is_ok_and(|action| action.sa_sigaction == libc::SIG_IGN)
+}
+
+/// How many threads this process has, where the system says.
+#[cfg(target_os = "linux")]
+pub(crate) fn thread_count() -> Option<usize> {
+    Some(std::fs::read_dir("/proc/self/task").ok()?.count())
+}
+
+/// How many threads this process has, where the system says.
+#[cfg(target_os = "macos")]
+pub(crate) fn thread_count() -> Option<usize> {
+    let mut info = MaybeUninit::<libc::proc_taskinfo>::zeroed();
+    let size = c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
+    // SAFETY: no arguments.
+    let pid = unsafe { libc::getpid() };
+    // SAFETY: `info` is a writable buffer of `size` bytes for this flavor.
+    let filled = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if filled != size {
+        return None;
+    }
+    // SAFETY: filled in above.
+    usize::try_from(unsafe { info.assume_init() }.pti_threadnum).ok()
+}
+
+/// Becomes readable when SIGTSTP is sent to this process, without taking
+/// the signal: while every thread blocks it, it stays pending for the
+/// kernel to deliver or withdraw. Only a reason to look again with
+/// [`is_pending`], never the answer.
+pub(crate) struct StopNotice {
+    fd: OwnedFd,
+}
+
+static STOP_NOTICE: OnceLock<StopNotice> = OnceLock::new();
+
+/// This process's stop notice, made on first use and kept for its life.
+pub(crate) fn stop_notice() -> io::Result<&'static StopNotice> {
+    if STOP_NOTICE.get().is_none() {
+        // Another thread may have made one first; then this one is closed.
+        let _ = STOP_NOTICE.set(StopNotice::new()?);
+    }
+    STOP_NOTICE
+        .get()
+        .ok_or_else(|| io::Error::other("no stop notice"))
+}
+
+impl StopNotice {
+    /// A signalfd, which is readable while SIGTSTP is pending for the
+    /// polling thread or its process and is never read.
+    #[cfg(target_os = "linux")]
+    fn new() -> io::Result<Self> {
+        let set = signal_set(&[libc::SIGTSTP]);
+        // SAFETY: `set` is a valid set; -1 asks for a new descriptor.
+        let fd = unsafe { libc::signalfd(-1, &set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            // SAFETY: a fresh descriptor owned by nothing else.
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        })
+    }
+
+    /// A kqueue watching SIGTSTP, which records every attempt to deliver
+    /// it, blocked or not, and takes nothing. A kqueue is not inherited
+    /// across `fork`.
+    #[cfg(target_os = "macos")]
+    fn new() -> io::Result<Self> {
+        // SAFETY: no arguments.
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let notice = Self {
+            // SAFETY: a fresh descriptor owned by nothing else.
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+        };
+        // SAFETY: all zeroes is a valid kevent; the fields used are set
+        // below.
+        let mut change: libc::kevent = unsafe { MaybeUninit::zeroed().assume_init() };
+        change.ident = libc::uintptr_t::try_from(libc::SIGTSTP).unwrap_or_default();
+        change.filter = libc::EVFILT_SIGNAL;
+        change.flags = libc::EV_ADD | libc::EV_CLEAR;
+        // SAFETY: one valid change, no events requested.
+        let status = unsafe {
+            libc::kevent(
+                notice.fd.as_raw_fd(),
+                &change,
+                1,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        };
+        if status < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(notice)
+    }
+
+    pub(crate) fn fd(&self) -> c_int {
+        self.fd.as_raw_fd()
+    }
+
+    /// Forget the attempts seen so far. A signalfd keeps no record of its
+    /// own: it stays readable exactly while the signal is pending.
+    pub(crate) fn drain(&self) {
+        #[cfg(target_os = "macos")]
+        {
+            let mut events = [MaybeUninit::<libc::kevent>::zeroed(); 4];
+            let now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `events` is a writable array of its length; a zero
+            // timeout does not wait.
+            while unsafe {
+                libc::kevent(
+                    self.fd.as_raw_fd(),
+                    ptr::null(),
+                    0,
+                    events.as_mut_ptr().cast(),
+                    4,
+                    &now,
+                )
+            } > 0
+            {}
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+compile_error!("readline-ffi's job control is written for Linux and macOS only");
 
 /// Run `body` with `signals` blocked on this thread; they stay pending
 /// until it returns.

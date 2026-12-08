@@ -51,11 +51,11 @@ child; the program's state is untouched.
   ends it), the terminal closes, or the program is killed. The end can go
   missing when Ctrl-C, Ctrl-\, or Ctrl-Z is pressed while part of a paste
   is still unread: the terminal driver discards unread input for those
-  keys (Readline does not set `NOFLSH`). A SIGCONT the program receives
-  before a held stop is carried out withdraws it, and a later Ctrl-Z
-  requests it again: the latest of the two wins, so a job told to
-  continue does not stop when the paste ends (a program that ignores
-  SIGCONT cannot see it, and its held stop stays). A stop held back by a
+  keys (Readline does not set `NOFLSH`). A held stop stays pending in the
+  kernel, so a SIGCONT the program receives before the paste ends
+  withdraws it (whatever the program does with SIGCONT), and a later
+  Ctrl-Z requests it again: a job told to continue does not stop when the
+  paste ends. A stop held back by a
   paste forfeits the prompt's answer: the line that paste interrupted
   never becomes one, and Enter after resuming ends the prompt without an
   answer. A stop once a paste has ended keeps the edit, as with typing
@@ -69,19 +69,35 @@ child; the program's state is untouched.
   indistinguishable from typing: a pasted line with a newline answers the
   prompt and can confirm a grab.
 - **Signals.** Only the standalone program takes signals over, and only
-  while a prompt is open (`Editor::standalone`); the library and its domain
-  and configuration code never touch signal dispositions, and a program's
-  own dispositions are restored afterwards; signal masks and SIGCHLD are
-  left alone. SIGINT, SIGTERM, SIGHUP, SIGQUIT, and SIGALRM sent to the
+  while a prompt is open; the library and its domain and configuration
+  code never touch signal dispositions, and a program's own dispositions
+  are restored afterwards; SIGCHLD is left alone. SIGINT, SIGTERM, SIGHUP,
+  SIGQUIT, and SIGALRM sent to the
   program, from the keyboard or not, are relayed to the child over the
   socket; the child restores the terminal and exits, and the program then
   returns `Interrupted` (SIGINT) or sends itself the same signal under its
   own disposition, which by default ends it, even when the prompting
   thread blocks that signal. Ctrl-Z, or SIGTSTP sent to the program alone,
   restores the terminal before the job stops and redraws the line when it
-  continues; meanwhile the program's own SIGCONT disposition is back, and
-  a SIGCONT it receives otherwise during a prompt reaches that disposition
-  once the prompt ends. The child ignores these signals unless the
+  continues. Neither SIGTSTP nor SIGCONT is ever caught, masked for this,
+  or sent again: `readline_ffi::standalone`, called first in `main` on the
+  original thread before any other starts, runs the program on a new
+  thread with SIGTSTP blocked, which every thread it starts inherits, and
+  keeps the original thread, with the mask and disposition it had, to
+  take stops. While a prompt is open that thread blocks SIGTSTP too, so a
+  stop stays pending in the kernel, and a SIGCONT withdraws it; the
+  program asks the kernel (`sigpending` on that thread) whether one is
+  pending when one is sent (woken by a kqueue `EVFILT_SIGNAL` on macOS
+  or a `signalfd` on Linux, neither of which takes the signal), when a
+  paste ends, and when the prompt ends, and lets it through by unblocking
+  it there, under the program's own disposition, once the terminal is
+  restored. A program that blocks SIGTSTP itself (on the original thread
+  when it calls `standalone`) keeps its stop pending until it unblocks
+  it, and one that ignores SIGTSTP is not stopped. The program's threads
+  must not unblock SIGTSTP, and a process they start inherits it blocked
+  (find-torrent starts none but the prompt child, which unblocks every
+  signal). Only Linux and macOS are supported. The
+  child ignores these signals unless the
   program relays them, so a keyboard signal, which reaches both
   processes, acts once and cannot reach the next prompt late; a signal
   the program ignores, or blocks on every thread, does not end its
@@ -130,7 +146,8 @@ reads the paste to its end.
 
 From libc: process, signal, terminal, and stream calls (`poll`, `read`,
 `write`, `send`, `close`, `fcntl`, `fstat`, `ioctl`, `sigaction`,
-`pthread_sigmask`, `sigismember`, `kill`, `raise`, `waitpid`,
+`pthread_sigmask`, `sigismember`, `sigpending`, `kill`, `raise`, `waitpid`,
+`kqueue` and `kevent` (macOS), `signalfd` (Linux), `proc_pidinfo` (macOS),
 `tcgetattr`, `tcsetattr`, `tcgetpgrp`, `getpgrp`, `setlocale`, `fflush`,
 `ferror`, `_exit`). The
 `vte` crate parses the terminal's escape sequences for paste tracking.

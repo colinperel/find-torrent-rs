@@ -3,9 +3,11 @@
 //! allocates more than the limits below for a malformed or hostile peer.
 //!
 //! The program writes one [`Request`], then a [`Relay`] byte for each
-//! signal it receives and, after each [`Message::Stopping`], once the job
-//! continues. The child answers with any number of frame and stop notices
-//! while the prompt is open, then exactly one final message.
+//! ending signal it receives, when a stop is pending, in answer to each
+//! [`Message::Boundary`], and, after each [`Message::Stopping`], once the
+//! job continues. The child answers with any number of frame, boundary,
+//! and stop notices while the prompt is open, then exactly one final
+//! message.
 
 use std::ffi::c_int;
 use std::io::{self, Read, Write};
@@ -23,21 +25,21 @@ pub(crate) const MAX_LINE: usize = 1024 * 1024;
 pub(crate) enum Relay {
     /// The job stopped for Ctrl-Z has continued.
     Continue,
-    /// The program received this signal.
+    /// The program received this ending signal, or (SIGTSTP) a stop is
+    /// pending for it.
     Signal(c_int),
+    /// The answer to [`Message::Boundary`]: whether a stop is pending now.
+    Boundary(bool),
 }
 
-/// The signals a [`Relay`] carries, with their bytes. SIGCONT is a
-/// continue the program received, which withdraws an earlier Ctrl-Z not yet
-/// acted on; it is not [`Relay::Continue`], the end of a stop.
-const RELAY_SIGNALS: [(u8, c_int); 7] = [
+/// The signals a [`Relay`] carries, with their bytes.
+const RELAY_SIGNALS: [(u8, c_int); 6] = [
     (b'i', libc::SIGINT),
     (b't', libc::SIGTERM),
     (b'h', libc::SIGHUP),
     (b'q', libc::SIGQUIT),
     (b'a', libc::SIGALRM),
     (b'z', libc::SIGTSTP),
-    (b'g', libc::SIGCONT),
 ];
 
 impl Relay {
@@ -45,6 +47,8 @@ impl Relay {
     pub(crate) fn byte(self) -> Option<u8> {
         match self {
             Self::Continue => Some(b'c'),
+            Self::Boundary(true) => Some(b's'),
+            Self::Boundary(false) => Some(b'g'),
             Self::Signal(signal) => RELAY_SIGNALS
                 .iter()
                 .find(|&&(_, s)| s == signal)
@@ -53,8 +57,11 @@ impl Relay {
     }
 
     pub(crate) fn from_byte(byte: u8) -> Option<Self> {
-        if byte == b'c' {
-            return Some(Self::Continue);
+        match byte {
+            b'c' => return Some(Self::Continue),
+            b's' => return Some(Self::Boundary(true)),
+            b'g' => return Some(Self::Boundary(false)),
+            _ => {}
         }
         RELAY_SIGNALS
             .iter()
@@ -152,6 +159,9 @@ pub(crate) enum Message {
     /// Ctrl-Z: the terminal is restored; stop the job, then send
     /// [`Relay::Continue`].
     Stopping,
+    /// A paste's end was just read: is a stop pending? The child waits for
+    /// [`Relay::Boundary`] before reading on.
+    Boundary,
     /// Final: the accepted line, after the terminal was restored and all
     /// output was written.
     Line(Vec<u8>),
@@ -175,6 +185,7 @@ impl Message {
             Self::FrameOpened => out.push(b'O'),
             Self::FrameClosed => out.push(b'C'),
             Self::Stopping => out.push(b'S'),
+            Self::Boundary => out.push(b'B'),
             Self::Line(line) => {
                 out.push(b'L');
                 put(&mut out, line);
@@ -206,6 +217,7 @@ impl Message {
             b'O' => Self::FrameOpened,
             b'C' => Self::FrameClosed,
             b'S' => Self::Stopping,
+            b'B' => Self::Boundary,
             b'L' => Self::Line(take(input, MAX_LINE)?),
             b'E' => Self::EndOfInput,
             b'R' => Self::Refused,
@@ -316,6 +328,7 @@ mod tests {
             Message::FrameOpened,
             Message::FrameClosed,
             Message::Stopping,
+            Message::Boundary,
             Message::Line(b"1,\n3".to_vec()),
             Message::Line(Vec::new()),
             Message::EndOfInput,
@@ -337,7 +350,11 @@ mod tests {
 
     #[test]
     fn relays_round_trip() {
-        let mut relays = vec![Relay::Continue];
+        let mut relays = vec![
+            Relay::Continue,
+            Relay::Boundary(true),
+            Relay::Boundary(false),
+        ];
         relays.extend(
             RELAY_SIGNALS
                 .iter()
