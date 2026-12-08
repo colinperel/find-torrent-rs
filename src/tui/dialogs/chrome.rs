@@ -9,6 +9,8 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Widget},
 };
 
+use crate::formatting::cell_len;
+use crate::terminal::divide_line;
 use crate::tui::presentation::MUTED;
 
 /// `n%` of `total` cells, rounded down like the oracle's percentage sizes.
@@ -216,4 +218,73 @@ impl Sheet {
             draw_scrollbar(buf, x, body_y, self.body_rows, self.body.len(), offset);
         }
     }
+}
+
+/// Text wrapped as a Textual widget (a `Static`, an `OptionList` prompt)
+/// wraps it, `Content.wrap`: Rich's `divide_line` at whitespace, folding a
+/// word wider than the line by cells, and every line but a paragraph's last
+/// loses its trailing whitespace. Unlike [`wrap_text`] (release text and the
+/// oracle's own dialog wrapping), a long word never breaks at `.`.
+///
+/// [`wrap_text`]: crate::tui::presentation::wrap_text
+pub(crate) fn wrap_content(line: &Line<'_>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let text: Vec<char> = line
+        .spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .collect();
+    let mut lines = Vec::new();
+    let mut origin = 0;
+    for paragraph in text.split(|&c| c == '\n') {
+        let limit = isize::try_from(width).unwrap_or(isize::MAX);
+        let breaks = divide_line(paragraph, limit, true);
+        let bounds: Vec<usize> = std::iter::once(0)
+            .chain(breaks)
+            .chain(std::iter::once(paragraph.len()))
+            .collect();
+        let last = bounds.len() - 2;
+        for (index, pair) in bounds.windows(2).enumerate() {
+            let (start, mut end) = (pair[0], pair[1]);
+            if index < last {
+                while end > start && paragraph[end - 1].is_whitespace() {
+                    end -= 1;
+                }
+            }
+            // Crop to the width (a trailing run of spaces on the last line).
+            let mut cells = 0;
+            let mut cropped = start;
+            for &c in &paragraph[start..end] {
+                cells += cell_len(c.encode_utf8(&mut [0; 4]));
+                if cells > width {
+                    break;
+                }
+                cropped += 1;
+            }
+            lines.push(char_slice(line, origin + start..origin + cropped));
+        }
+        origin += paragraph.len() + 1;
+    }
+    lines
+}
+
+/// The characters `range` of `line`, keeping each span's style.
+fn char_slice(line: &Line<'_>, range: std::ops::Range<usize>) -> Line<'static> {
+    let mut at = 0;
+    let mut spans = Vec::new();
+    for span in &line.spans {
+        let len = span.content.chars().count();
+        let (from, to) = (range.start.max(at), range.end.min(at + len));
+        if from < to {
+            let text: String = span
+                .content
+                .chars()
+                .skip(from - at)
+                .take(to - from)
+                .collect();
+            spans.push(ratatui::text::Span::styled(text, span.style));
+        }
+        at += len;
+    }
+    Line::from(spans).style(line.style)
 }

@@ -6,7 +6,6 @@ use crossterm::event::KeyCode;
 use ratatui::{buffer::Buffer, layout::Rect, style::Style, text::Line};
 
 use super::chrome::draw_scrollbar;
-
 /// The highlight and scroll position of a list of wrapped options.
 #[derive(Debug, Clone)]
 pub(crate) struct OptionList {
@@ -28,6 +27,12 @@ impl OptionList {
 
     pub(crate) fn highlighted(&self) -> Option<usize> {
         self.highlighted
+    }
+
+    /// The first rendered row in view.
+    #[cfg(test)]
+    pub(crate) fn offset(&self) -> usize {
+        self.offset
     }
 
     /// New options: scroll to the top and highlight `highlighted`.

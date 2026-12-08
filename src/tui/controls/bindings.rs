@@ -242,36 +242,39 @@ const REGION: &[Binding] = &[
 ];
 
 pub fn is_quit_shortcut(key: &KeyEvent) -> bool {
-    key_parts(key).is_some_and(|(code, mods)| {
+    logical_key(key).is_some_and(|(code, mods)| {
         QUIT_SHORTCUTS
             .iter()
             .any(|b| (b.code, b.mods) == (code, mods))
     })
 }
 
-pub(super) fn key_parts(key: &KeyEvent) -> Option<(KeyCode, KeyModifiers)> {
+/// The key every binding in the TUI matches: crossterm's decoded code and
+/// modifiers, compared exactly, after the few rewrites that make a legacy
+/// terminal's bytes name the key Textual names (the controls tests' `WIRE`
+/// table pins crossterm's decoding against Textual's, byte for byte).
+/// `None` for a key release.
+///
+/// - A legacy uppercase letter (`D` arrives as `D` + Shift) is the key `D`;
+///   an explicitly shifted lowercase letter (kitty `CSI 100;2u`, `d` +
+///   Shift) stays Shift+d, which no binding names.
+/// - Shift+Tab is BackTab, whichever way the terminal encodes it.
+/// - Ctrl with a letter is the lowercase chord (`CSI 81;5u` is Ctrl+q).
+/// - A legacy `\x08` (Ctrl+H) is Backspace.
+///
+/// Every other modifier stays: Alt+q is not `q`, Shift+Delete not Delete.
+pub fn logical_key(key: &KeyEvent) -> Option<(KeyCode, KeyModifiers)> {
     if key.kind == KeyEventKind::Release {
         return None;
     }
-    let (mut code, mut mods) = (key.code, key.modifiers);
-    if mods == KeyModifiers::SHIFT {
-        match code {
-            Char(c) => {
-                code = Char(c.to_ascii_uppercase());
-                mods = KeyModifiers::NONE;
-            }
-            KeyCode::Tab | BackTab => {
-                code = BackTab;
-                mods = KeyModifiers::NONE;
-            }
-            _ => {}
-        }
-    } else if mods == KeyModifiers::CONTROL
-        && let Char(c) = code
-    {
-        code = Char(c.to_ascii_lowercase());
-    }
-    Some((code, mods))
+    let (code, mods) = (key.code, key.modifiers);
+    Some(match (code, mods) {
+        (Char(c), KeyModifiers::SHIFT) if c.is_uppercase() => (code, KeyModifiers::NONE),
+        (KeyCode::Tab | BackTab, KeyModifiers::SHIFT) => (BackTab, KeyModifiers::NONE),
+        (Char('h' | 'H'), KeyModifiers::CONTROL) => (Backspace, KeyModifiers::NONE),
+        (Char(c), KeyModifiers::CONTROL) => (Char(c.to_ascii_lowercase()), mods),
+        _ => (code, mods),
+    })
 }
 
 impl Controls {

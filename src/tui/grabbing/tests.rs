@@ -413,9 +413,9 @@ async fn worker_done(batch: &GrabBatch) {
 }
 
 // R1: a finish still in the mailbox is not a finish. Until the foreground
-// applies A's `Finished`, A runs: no second batch starts, the quit guard
-// guards A, and a later batch's "wait, then quit" cannot be taken by A's
-// finish.
+// applies A's `Finished`, A runs: no second batch starts, and a later
+// batch's "wait, then quit" cannot be taken by A's finish. (Quitting
+// meanwhile needs no guard: see the test below.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
     let fake = Fake::start().await;
@@ -434,9 +434,6 @@ async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
         h.workflows.grabs().running(),
         "A runs until its finish is applied"
     );
-    assert!(h.workflows.quit_guarded().is_empty());
-    assert_eq!(top(&h), "guard", "quitting is guarded, not immediate");
-    h.press(&[key(KeyCode::Esc)]);
     assert_eq!(top(&h), "progress", "A's progress stays until its finish");
     // A misrouted confirmation starts nothing while A runs.
     h.workflows
@@ -507,4 +504,50 @@ async fn quit_now_after_the_batch_finished_under_the_guard_exits() {
     h.press(&[ch('q')]);
     assert_eq!(exits(&h), 1);
     assert_eq!(h.workflows.exit_code(), 0);
+}
+
+// R2 / oracle `quit_guarded`: `batch is None or batch.done` quits at once.
+// A batch its worker has finished needs no guard, even before the
+// foreground applies its `Finished` (the screen already shows the result);
+// it still runs for exclusion, so no second batch starts meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quitting_after_the_worker_finished_needs_no_guard() {
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
+    h.press(&[ch('y')]);
+    let a = h.workflows.grabs().batch().cloned().expect("batch A");
+    fake.wait_grabs(1).await;
+    fake.grab_permits.add_permits(1);
+    worker_done(&a).await;
+    assert!(
+        h.workflows.grabs().running(),
+        "A's finish is not applied yet"
+    );
+
+    // `q` from the progress dialog and the app's quit shortcut alike.
+    h.press(&[ch('q')]);
+    assert_eq!((top(&h), exits(&h)), ("progress", 1), "no guard: quit now");
+    assert!(matches!(&h.workflows.quit_guarded()[..], [Effect::Exit]));
+    assert_eq!(top(&h), "progress");
+    assert_eq!(h.workflows.exit_code(), 0, "the finished batch succeeded");
+
+    // A guard opened while the POST ran, answered after the worker
+    // finished: waiting has nothing left to wait for.
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows
+        .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
+    h.press(&[ch('y')]);
+    let a = h.workflows.grabs().batch().cloned().expect("batch A");
+    fake.wait_grabs(1).await;
+    assert!(h.workflows.quit_guarded().is_empty());
+    assert_eq!(top(&h), "guard");
+    fake.grab_permits.add_permits(1);
+    worker_done(&a).await;
+    h.press(&[key(KeyCode::Enter)]);
+    assert_eq!(exits(&h), 1, "wait, then quit: A is already done");
 }

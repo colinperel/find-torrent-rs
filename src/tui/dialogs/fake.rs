@@ -411,8 +411,16 @@ pub fn key(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
     crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
 }
 
+/// A typed character as crossterm decodes a legacy terminal's byte: a
+/// capital letter arrives with Shift.
 pub fn ch(c: char) -> crossterm::event::KeyEvent {
-    key(crossterm::event::KeyCode::Char(c))
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mods = if c.is_uppercase() {
+        KeyModifiers::SHIFT
+    } else {
+        KeyModifiers::NONE
+    };
+    KeyEvent::new(KeyCode::Char(c), mods)
 }
 
 pub fn ctrl(c: char) -> crossterm::event::KeyEvent {

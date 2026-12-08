@@ -36,6 +36,7 @@ use history::HistoryReply;
 use crate::client::ProwlarrClient;
 use crate::library::LibraryScan;
 use crate::models::{Magnitude, Release};
+use crate::tui::controls::logical_key;
 use crate::tui::grabbing::{GrabBatch, GrabController, GrabMsg, QuitChoice};
 use crate::tui::search::Spawn;
 use crate::tui::state::{ResultRow, SearchOutcome};
@@ -45,23 +46,18 @@ use crate::tui::up_next::{ScheduleDetails, UpNext, UpNextHost, UpNextMsg, UpNext
 const TOAST_SECONDS: u64 = 5;
 const HISTORY_EMPTY_SECONDS: u64 = 3;
 
-/// The key as a plain binding sees it. Textual names a modified key apart
-/// (`alt+q`, `ctrl+r`, `shift+enter`), so a binding for `q` or Enter takes
-/// only the unmodified key; Shift is part of a character's case (`D`) and
-/// of Shift+Tab, so it is allowed there and nowhere else.
+/// The key a plain binding (`y`, `q`, `D`, Enter, Shift+Tab) takes: the
+/// logical key with no modifiers left. Alt+q, Shift+y (an explicitly
+/// shifted lowercase letter), Ctrl+Enter and the like answer nothing.
 pub(crate) fn plain(key: &KeyEvent) -> Option<KeyCode> {
-    let shifted = matches!(key.code, KeyCode::Char(_) | KeyCode::BackTab);
-    let allowed = if shifted {
-        KeyModifiers::SHIFT
-    } else {
-        KeyModifiers::NONE
-    };
-    allowed.contains(key.modifiers).then_some(key.code)
+    logical_key(key)
+        .filter(|&(_, mods)| mods.is_empty())
+        .map(|(code, _)| code)
 }
 
 /// Exactly Ctrl+`c` (a lowercase letter).
 pub(crate) fn ctrl(key: &KeyEvent, c: char) -> bool {
-    key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char(c)
+    logical_key(key) == Some((KeyCode::Char(c), KeyModifiers::CONTROL))
 }
 
 /// The screen the dialogs are laid out on.

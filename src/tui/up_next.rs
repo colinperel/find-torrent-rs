@@ -30,7 +30,7 @@ use crate::library::{EpisodeProgress, LibraryScan, episode_progress};
 use crate::models::{Magnitude, category_ids};
 use crate::titles::EpisodeTarget;
 use crate::tui::dialogs::chrome::{
-    Scroll, Sheet, SheetSpec, centered, default_width, draw_lines, frame_box, percent,
+    Scroll, Sheet, SheetSpec, centered, default_width, draw_lines, frame_box, percent, wrap_content,
 };
 use crate::tui::dialogs::options::OptionList;
 use crate::tui::dialogs::{Mailbox, WorkflowMsg};
@@ -731,14 +731,14 @@ impl UpNext {
             height: rect.height.saturating_sub(2),
         };
         let cells = usize::from(content.width);
-        let status = wrap_text(&Line::raw(terminal_text(&self.status)), cells);
-        let hints = wrap_text(&Line::raw(HINTS), cells);
+        let status = wrap_content(&Line::raw(terminal_text(&self.status)), cells);
+        let hints = wrap_content(&Line::raw(HINTS), cells);
         let list_rows = usize::from(content.height).saturating_sub(1 + status.len() + hints.len());
         let wrap = |w: usize| -> Vec<Vec<Line<'static>>> {
             self.library
                 .rows
                 .iter()
-                .map(|row| wrap_text(&row.describe(), w.max(1)))
+                .map(|row| wrap_content(&row.describe(), w.max(1)))
                 .collect()
         };
         let mut options = wrap(cells);

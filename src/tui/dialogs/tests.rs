@@ -295,6 +295,17 @@ async fn modified_keys_do_not_trigger_plain_bindings() {
         ctrl('q'),
         alt(KeyCode::Char('D')),
         with(KeyCode::Char('?'), KeyModifiers::ALT),
+        // Explicitly shifted lowercase letters (kitty `CSI 121;2u` decodes
+        // to `y` + Shift): Textual's `shift+y`, not `y` and not `Y`.
+        with(KeyCode::Char('y'), KeyModifiers::SHIFT),
+        with(KeyCode::Char('n'), KeyModifiers::SHIFT),
+        with(KeyCode::Char('q'), KeyModifiers::SHIFT),
+        with(KeyCode::Char('d'), KeyModifiers::SHIFT),
+        with(KeyCode::Char('?'), KeyModifiers::SHIFT),
+        // Legacy `Q` (Q + Shift) is the key `Q`, which nothing binds.
+        with(KeyCode::Char('Q'), KeyModifiers::SHIFT),
+        with(KeyCode::Char('y'), KeyModifiers::SUPER),
+        with(KeyCode::Enter, KeyModifiers::SUPER),
     ];
     // Confirmation with the grab button focused.
     h.workflows
@@ -360,6 +371,20 @@ async fn the_history_filter_selects_its_text_when_focused() {
     let mut h = Harness::new(&fake, false, 80, 24);
     let entries = ["beta", "etc", "et al"].map(str::to_owned);
     h.workflows.open_history(&entries, "et");
+    // R2 / oracle: Textual's Input binds none of these chords, so the
+    // selected draft stays (and the next character still replaces it).
+    let ctrl_shift = KeyModifiers::CONTROL.union(KeyModifiers::SHIFT);
+    h.press(&[
+        with(KeyCode::Delete, KeyModifiers::SHIFT),
+        with(KeyCode::Char('k'), ctrl_shift),
+        with(KeyCode::Backspace, KeyModifiers::SHIFT),
+        with(KeyCode::Char('u'), ctrl_shift),
+        with(KeyCode::Char('w'), ctrl_shift),
+        with(KeyCode::Char('d'), ctrl_shift),
+        with(KeyCode::Char('x'), KeyModifiers::SHIFT),
+        alt(KeyCode::Char('x')),
+    ]);
+    assert_eq!(history(&h).filter(), "et");
     h.press(&[ch('a')]);
     assert_eq!(history(&h).filter(), "a");
     h.press(&[key(KeyCode::Esc)]);
@@ -490,6 +515,132 @@ async fn every_dialog_draws_at_tiny_sizes_and_repeats_its_frame() {
         assert_eq!(top_name(&h), name);
     }
     fake.grab_permits.add_permits(64);
+}
+
+// R2: Textual's `Content.wrap` (Rich `divide_line`), verbatim from the
+// oracle venv: `[c.plain for c in Content(text).wrap(width)]`. A long word
+// folds by cells, never at `.`, `-` or `_` as release text does.
+#[test]
+fn widget_text_wraps_as_textual_content() {
+    let y75 = "y".repeat(75);
+    let cases: &[(&str, usize, &[&str])] = &[
+        (
+            &format!("Q00 x.{y75}"),
+            59,
+            &["Q00", &format!("x.{}", "y".repeat(57)), &"y".repeat(18)],
+        ),
+        (
+            &format!("Q00 x.{y75}"),
+            75,
+            &["Q00", &format!("x.{}", "y".repeat(73)), "yy"],
+        ),
+        (
+            "Alpha.Beta.Gamma-Delta_Epsilon 2160p WEB-DL",
+            12,
+            &["Alpha.Beta.G", "amma-Delta_E", "psilon 2160p", "WEB-DL"],
+        ),
+        (
+            &"word  ".repeat(6),
+            10,
+            &["word  word", "word  word", "word  word"],
+        ),
+        ("ab cd", 2, &["ab", "cd"]),
+        ("a  b", 1, &["a", "b"]),
+        ("tail spaces    ", 6, &["tail", "spaces"]),
+        (
+            "Show · ready S01E04 · older gaps: S01E02 · upcoming S01E05 2026-12-10",
+            20,
+            &[
+                "Show · ready S01E04",
+                "· older gaps: S01E02",
+                "· upcoming S01E05",
+                "2026-12-10",
+            ],
+        ),
+        (
+            "line one\nline two is longer",
+            8,
+            &["line one", "line two", "is", "longer"],
+        ),
+        ("", 5, &[""]),
+        (
+            "日本語のテキスト abc",
+            5,
+            &["日本", "語の", "テキ", "スト", "abc"],
+        ),
+        ("xxxxxxx yyy", 7, &["xxxxxxx", "yyy"]),
+    ];
+    for &(text, width, expected) in cases {
+        let lines: Vec<String> =
+            chrome::wrap_content(&ratatui::text::Span::raw(text).into(), width)
+                .iter()
+                .map(plain)
+                .collect();
+        assert_eq!(lines, expected, "{text:?} at {width}");
+    }
+}
+
+/// The oracle pilot's history: `Q00`…`Q29`, each a space, `x.` and 75 `y`s.
+fn dotted() -> Vec<String> {
+    (0..30)
+        .map(|i| format!("Q{i:02} x.{}", "y".repeat(75)))
+        .collect()
+}
+
+/// (highlighted, first rendered row in view) after drawing.
+fn history_view(h: &mut Harness) -> (Option<usize>, usize) {
+    let _ = h.screen();
+    (history(h).highlighted(), history(h).list().offset())
+}
+
+// R2 / oracle pilot (Textual 7.5 `OptionList._move_page`, 80×24: a 12-row
+// list, 59 text cells, 3 rows per option): pages land on 4, 8, then 4.
+#[tokio::test]
+async fn history_pages_by_the_rows_textual_renders() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows.open_history(&dotted(), "");
+    h.press(&[key(KeyCode::Tab)]);
+    assert_eq!(history_view(&mut h), (Some(0), 0));
+    let mut trail = Vec::new();
+    for code in [KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageUp] {
+        h.press(&[key(code)]);
+        trail.push(history_view(&mut h));
+    }
+    assert_eq!(trail, [(Some(4), 3), (Some(8), 15), (Some(4), 12)]);
+}
+
+// R2 / oracle pilot: a resize keeps the scroll row (clamped), as Textual
+// does; the options rewrap at the new width.
+#[tokio::test]
+async fn history_keeps_its_scroll_row_across_a_resize() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 100, 24);
+    h.workflows.open_history(&dotted(), "");
+    h.press(&[key(KeyCode::Tab), key(KeyCode::End)]);
+    assert_eq!(history_view(&mut h), (Some(29), 78));
+    h.cx = ModalCx {
+        width: 80,
+        height: 24,
+    };
+    assert_eq!(history_view(&mut h), (Some(29), 78));
+    assert!(
+        h.text().contains("Q00"),
+        "the highlighted option still shows"
+    );
+    // From the third page at 80×24, a larger screen clamps the scroll row.
+    let mut h = Harness::new(&fake, false, 80, 24);
+    h.workflows.open_history(&dotted(), "");
+    h.press(&[key(KeyCode::Tab)]);
+    for _ in 0..3 {
+        h.press(&[key(KeyCode::PageDown)]);
+    }
+    assert_eq!(history_view(&mut h), (Some(12), 27));
+    h.cx = ModalCx {
+        width: 120,
+        height: 30,
+    };
+    assert_eq!(history_view(&mut h), (Some(12), 15));
 }
 
 /// The oracle's `help_keymap()` rendered by Rich at 92 columns.

@@ -23,7 +23,7 @@ use bindings::Command;
 use choices::DropdownState;
 pub(crate) use input::Edit;
 
-pub use bindings::is_quit_shortcut;
+pub use bindings::{is_quit_shortcut, logical_key};
 
 pub const BROWSE_PROMPT: &str =
     "browse: pick categories (movies, tv, music, apps, games or ids) — Enter runs it";
@@ -320,7 +320,7 @@ impl Controls {
             // never acts (including on a results row or open dropdown).
             Event::Paste(text) => self.edit(filters, history, |field, _| field.paste(&text)),
             Event::Key(key) => {
-                let Some((code, mods)) = bindings::key_parts(&key) else {
+                let Some((code, mods)) = bindings::logical_key(&key) else {
                     return Action::Noop;
                 };
                 let command = self
@@ -342,7 +342,7 @@ impl Controls {
                 }
                 // Input scope has no printable command bindings at all.
                 self.edit(filters, history, |field, clipboard| {
-                    field.key(code, key.modifiers, clipboard)
+                    field.key(code, mods, clipboard)
                 })
             }
             _ => Action::Noop,

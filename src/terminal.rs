@@ -1294,8 +1294,9 @@ fn truncate(text: &mut Text, width: isize, overflow: Overflow, pad: bool) {
     }
 }
 
-/// Character offsets at which to break `chars` so each line fits `width`.
-fn divide_line(chars: &[char], width: isize, fold: bool) -> Vec<usize> {
+/// Rich's `divide_line`: character offsets at which to break `chars` so each
+/// line fits `width`. Textual's `Content.wrap` wraps with it too.
+pub(crate) fn divide_line(chars: &[char], width: isize, fold: bool) -> Vec<usize> {
     let mut breaks = Vec::new();
     let mut offset: isize = 0;
     let mut position = 0;

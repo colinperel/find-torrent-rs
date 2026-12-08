@@ -8,14 +8,14 @@ use ratatui::{
     text::Line,
 };
 
-use super::chrome::{centered, default_width, draw_lines, frame_box, percent};
+use super::chrome::{centered, default_width, draw_lines, frame_box, percent, wrap_content};
 use super::options::OptionList;
 use crate::formatting::terminal_text;
 use crate::python::python_strip;
 use crate::titles::casefold;
-use crate::tui::controls::Edit;
+use crate::tui::controls::{Edit, logical_key};
 use crate::tui::layout::input_line;
-use crate::tui::presentation::{ACCENT, BOLD, MUTED, wrap_text};
+use crate::tui::presentation::{ACCENT, BOLD, MUTED};
 
 const PLACEHOLDER: &str = "filter history…";
 const EMPTY: &str = "no matching queries";
@@ -92,6 +92,11 @@ impl HistorySearch {
         self.list.highlighted()
     }
 
+    #[cfg(test)]
+    pub(super) fn list(&self) -> &OptionList {
+        &self.list
+    }
+
     pub fn filter(&self) -> &str {
         self.filter.value()
     }
@@ -123,7 +128,10 @@ impl HistorySearch {
         screen: Rect,
     ) -> HistoryReply {
         let count = self.matches.len();
-        let plain = super::plain(&key);
+        let Some((code, mods)) = logical_key(&key) else {
+            return HistoryReply::Stay;
+        };
+        let plain = mods.is_empty().then_some(code);
         match plain {
             Some(KeyCode::Esc) => return HistoryReply::Close,
             Some(KeyCode::Enter) => return self.select(),
@@ -145,9 +153,7 @@ impl HistorySearch {
                 let heights: Vec<usize> = layout.options.iter().map(Vec::len).collect();
                 self.list.key(code, count, &heights, layout.list_rows);
             }
-            _ if self.focus == Focus::Filter
-                && self.filter.key(key.code, key.modifiers, clipboard) =>
-            {
+            _ if self.focus == Focus::Filter && self.filter.key(code, mods, clipboard) => {
                 self.refilter();
             }
             _ => {}
@@ -158,7 +164,7 @@ impl HistorySearch {
     fn layout(&self, screen: Rect) -> Layout {
         let width = default_width(screen.width);
         let content = width.saturating_sub(4);
-        let title = wrap_text(
+        let title = wrap_content(
             &Line::styled("Search history (enter runs · esc closes)", BOLD),
             content,
         );
@@ -169,7 +175,7 @@ impl HistorySearch {
             }
             self.options()
                 .into_iter()
-                .map(|text| wrap_text(&Line::raw(text), w.max(1)))
+                .map(|text| wrap_content(&Line::raw(text), w.max(1)))
                 .collect()
         };
         let mut options = wrap(content);

@@ -123,99 +123,67 @@ impl Edit {
         self.insert(&safe_line(line))
     }
 
+    /// A logical key (see [`crate::tui::controls::logical_key`]) through
+    /// Textual `Input`'s bindings, matched exactly: an unbound chord such
+    /// as Shift+Delete or Ctrl+Shift+K does nothing, and only an unmodified
+    /// printable character (a legacy uppercase one included) is text.
+    /// Returns whether the value changed.
     pub fn key(&mut self, code: KeyCode, mods: KeyModifiers, clipboard: &mut String) -> bool {
-        let select = mods.contains(KeyModifiers::SHIFT);
-        let range = self.selection();
         use KeyCode::*;
-        let control = mods.difference(KeyModifiers::SHIFT) == KeyModifiers::CONTROL;
-        let key = if control && let Char(c) = code {
-            Char(c.to_ascii_lowercase())
-        } else {
-            code
+        const NONE: KeyModifiers = KeyModifiers::NONE;
+        const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+        const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+        const CTRL_SHIFT: KeyModifiers = CTRL.union(SHIFT);
+        const SUPER: KeyModifiers = KeyModifiers::SUPER;
+        let range = self.selection();
+        // The deletions act on the selection when there is one.
+        let delete = |this: &mut Self, span: Range<usize>| {
+            this.replace(
+                if range.is_empty() {
+                    span
+                } else {
+                    range.clone()
+                },
+                "",
+            )
         };
-        if mods.difference(KeyModifiers::SHIFT).is_empty()
-            && let Char(c) = key
-            && printable(c)
-        {
-            return self.insert(c.encode_utf8(&mut [0; 4]));
-        }
-        if control {
-            return match key {
-                Left => {
-                    self.move_to(self.word_left(), select);
-                    false
-                }
-                Right => {
-                    self.move_to(self.word_right(), select);
-                    false
-                }
-                Char('a') if select => {
-                    self.select_all();
-                    false
-                }
-                Char('a') => {
-                    self.move_to(0, false);
-                    false
-                }
-                Char('e') => {
-                    self.move_to(self.value.len(), false);
-                    false
-                }
-                Char('d' | 'w' | 'u' | 'f' | 'k') if !range.is_empty() => self.replace(range, ""),
-                Char('d') => self.replace(self.cursor..self.char_right(), ""),
-                Char('w') => self.replace(self.word_left()..self.cursor, ""),
-                Char('u') => self.replace(0..self.cursor, ""),
-                Char('f') => self.replace(self.cursor..self.word_right(), ""),
-                Char('k') => self.replace(self.cursor..self.value.len(), ""),
-                Char('x') => {
-                    self.value[range.clone()].clone_into(clipboard);
-                    self.replace(range, "")
-                }
-                Char('v') => self.insert(&safe_line(clipboard)),
-                _ => false,
-            };
-        }
-        if mods.difference(KeyModifiers::SHIFT) == KeyModifiers::SUPER
-            && matches!(code, Char('c' | 'C'))
-        {
-            if !range.is_empty() {
-                self.value[range].clone_into(clipboard);
+        let target = match (code, mods) {
+            (Char(c), NONE) if printable(c) => return self.insert(c.encode_utf8(&mut [0; 4])),
+            (Left, NONE) if !range.is_empty() => range.start,
+            (Right, NONE) if !range.is_empty() => range.end,
+            (Left, NONE | SHIFT) => self.char_left(),
+            (Right, NONE | SHIFT) => self.char_right(),
+            (Left, CTRL | CTRL_SHIFT) => self.word_left(),
+            (Right, CTRL | CTRL_SHIFT) => self.word_right(),
+            (Home, NONE | SHIFT) | (Char('a'), CTRL) => 0,
+            (End, NONE | SHIFT) | (Char('e'), CTRL) => self.value.len(),
+            (Char('a'), CTRL_SHIFT) => {
+                self.select_all();
+                return false;
             }
-            return false;
-        }
-        if !mods.difference(KeyModifiers::SHIFT).is_empty() {
-            return false;
-        }
-        let target = match key {
-            Left if !select && !range.is_empty() => range.start,
-            Right if !select && !range.is_empty() => range.end,
-            Left => self.char_left(),
-            Right => self.char_right(),
-            Home => 0,
-            End => self.value.len(),
-            Backspace => {
-                return self.replace(
-                    if range.is_empty() {
-                        self.char_left()..self.cursor
-                    } else {
-                        range
-                    },
-                    "",
-                );
+            (Backspace, NONE) => return delete(self, self.char_left()..self.cursor),
+            (Delete, NONE) | (Char('d'), CTRL) => {
+                return delete(self, self.cursor..self.char_right());
             }
-            Delete => {
-                return self.replace(
-                    if range.is_empty() {
-                        self.cursor..self.char_right()
-                    } else {
-                        range
-                    },
-                    "",
-                );
+            (Char('w'), CTRL) => return delete(self, self.word_left()..self.cursor),
+            (Char('u'), CTRL) => return delete(self, 0..self.cursor),
+            (Char('f'), CTRL) => return delete(self, self.cursor..self.word_right()),
+            (Char('k'), CTRL) => return delete(self, self.cursor..self.value.len()),
+            (Char('x'), CTRL) => {
+                self.value[range.clone()].clone_into(clipboard);
+                return self.replace(range, "");
             }
+            (Char('c'), CTRL | SUPER) => {
+                if !range.is_empty() {
+                    self.value[range].clone_into(clipboard);
+                }
+                return false;
+            }
+            (Char('v'), CTRL) => return self.insert(&safe_line(clipboard)),
             _ => return false,
         };
-        if select && matches!(key, Home | End) {
+        let select = mods.contains(SHIFT);
+        if select && matches!(code, Home | End) {
             self.anchor = self.cursor;
         }
         self.move_to(target, select);

@@ -493,3 +493,267 @@ fn overflow_focus_is_a_tab_stop_only_while_it_can_scroll() {
         Action::MoveCursor(CursorMove::Relative(4))
     );
 }
+
+/// What a key on the wire is. Each row: the bytes a terminal sends,
+/// crossterm 0.29's decoding of them (recorded through a real PTY in raw
+/// mode with bracketed paste, as the app runs), the key Textual 7.5's
+/// `XTermParser` names for the same bytes, and the logical key every TUI
+/// binding then matches. `None` means "exactly what crossterm decoded".
+/// (bytes, crossterm code, crossterm modifiers, Textual key, logical key).
+type WireKey = (
+    &'static str,
+    KeyCode,
+    KeyModifiers,
+    &'static str,
+    Option<(KeyCode, KeyModifiers)>,
+);
+
+const WIRE: &[WireKey] = {
+    const NONE: KeyModifiers = KeyModifiers::NONE;
+    const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
+    const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+    const ALT: KeyModifiers = KeyModifiers::ALT;
+    const SUPER: KeyModifiers = KeyModifiers::SUPER;
+    &[
+        ("y", Char('y'), NONE, "y", None),
+        ("Y", Char('Y'), SHIFT, "Y", Some((Char('Y'), NONE))),
+        ("D", Char('D'), SHIFT, "D", Some((Char('D'), NONE))),
+        ("é", Char('é'), NONE, "é", None),
+        (" ", Char(' '), NONE, "space", None),
+        ("?", Char('?'), NONE, "question_mark", None),
+        ("\x1b[121;2u", Char('y'), SHIFT, "shift+y", None),
+        ("\x1b[100;2u", Char('d'), SHIFT, "shift+d", None),
+        ("\x1b[113;2u", Char('q'), SHIFT, "shift+q", None),
+        ("\x1b[32;2u", Char(' '), SHIFT, "shift+space", None),
+        ("\x1b[63;2u", Char('?'), SHIFT, "shift+question_mark", None),
+        ("\x1b[121;5u", Char('y'), CTRL, "ctrl+y", None),
+        (
+            "\x1b[81;5u",
+            Char('Q'),
+            CTRL,
+            "ctrl+q",
+            Some((Char('q'), CTRL)),
+        ),
+        (
+            "\x1b[97;6u",
+            Char('a'),
+            CTRL.union(SHIFT),
+            "ctrl+shift+a",
+            None,
+        ),
+        (
+            "\x1b[107;6u",
+            Char('k'),
+            CTRL.union(SHIFT),
+            "ctrl+shift+k",
+            None,
+        ),
+        ("\x1b[121;3u", Char('y'), ALT, "alt+y", None),
+        ("\x1b[121;9u", Char('y'), SUPER, "super+y", None),
+        ("\x1b[99;9u", Char('c'), SUPER, "super+c", None),
+        ("\x1bq", Char('q'), ALT, "alt+q", None),
+        ("\x1bQ", Char('Q'), SHIFT.union(ALT), "alt+shift+q", None),
+        ("\x11", Char('q'), CTRL, "ctrl+q", None),
+        ("\x03", Char('c'), CTRL, "ctrl+c", None),
+        ("\x12", Char('r'), CTRL, "ctrl+r", None),
+        ("\n", Char('j'), CTRL, "ctrl+j", None),
+        (
+            "\x08",
+            Char('h'),
+            CTRL,
+            "backspace",
+            Some((Backspace, NONE)),
+        ),
+        ("\x7f", Backspace, NONE, "backspace", None),
+        ("\x1b[127;2u", Backspace, SHIFT, "shift+backspace", None),
+        ("\t", Tab, NONE, "tab", None),
+        ("\x1b[Z", BackTab, SHIFT, "shift+tab", Some((BackTab, NONE))),
+        (
+            "\x1b[9;2u",
+            BackTab,
+            SHIFT,
+            "shift+tab",
+            Some((BackTab, NONE)),
+        ),
+        ("\r", Enter, NONE, "enter", None),
+        ("\x1b[13;2u", Enter, SHIFT, "shift+enter", None),
+        ("\x1b[13;3u", Enter, ALT, "alt+enter", None),
+        ("\x1b", Esc, NONE, "escape", None),
+        ("\x1b[27;2u", Esc, SHIFT, "shift+escape", None),
+        ("\x1b[3~", Delete, NONE, "delete", None),
+        ("\x1b[3;2~", Delete, SHIFT, "shift+delete", None),
+        ("\x1b[1;2D", Left, SHIFT, "shift+left", None),
+        (
+            "\x1b[1;6D",
+            Left,
+            CTRL.union(SHIFT),
+            "ctrl+shift+left",
+            None,
+        ),
+        ("\x1b[1;2H", Home, SHIFT, "shift+home", None),
+        ("\x1b[6;2~", PageDown, SHIFT, "shift+pagedown", None),
+        // Crossterm cannot tell these legacy encodings from their CSI-u
+        // twins, so the modifier crossterm reports stays: a conservative
+        // no-op where Textual drops Alt before a non-alphanumeric key
+        // (`ESC CR` is `enter` there), and a nonstandard `CSI 89;2u`
+        // (kitty encodes the unshifted codepoint) reads as legacy `Y`.
+        ("\x1b\r", Enter, ALT, "enter", None),
+        ("\x1b?", Char('?'), ALT, "question_mark", None),
+        (
+            "\x1b[89;2u",
+            Char('Y'),
+            SHIFT,
+            "shift+y",
+            Some((Char('Y'), NONE)),
+        ),
+    ]
+};
+
+#[test]
+fn every_wire_key_has_one_logical_identity() {
+    for &(bytes, code, mods, textual, expected) in WIRE {
+        let logical = bindings::logical_key(&KeyEvent::new(code, mods));
+        assert_eq!(
+            logical,
+            Some(expected.unwrap_or((code, mods))),
+            "{bytes:?} (Textual {textual})"
+        );
+    }
+    let release = KeyEvent::new_with_kind_and_state(
+        Char('y'),
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+        KeyEventState::NONE,
+    );
+    assert_eq!(bindings::logical_key(&release), None);
+    let quits: Vec<&str> = WIRE
+        .iter()
+        .filter(|&&(_, code, mods, ..)| is_quit_shortcut(&KeyEvent::new(code, mods)))
+        .map(|&(_, _, _, textual, _)| textual)
+        .collect();
+    assert_eq!(quits, ["ctrl+q", "ctrl+q", "ctrl+c"], "only ^q and ^c quit");
+}
+
+// R2: Textual `Input` binds an exact table; a chord it does not name
+// (Shift+Delete, Ctrl+Shift+K, an explicitly shifted letter, Alt+letter)
+// leaves the value and selection alone.
+#[test]
+fn the_editor_takes_only_textual_input_chords() {
+    let shift = KeyModifiers::SHIFT;
+    let ctrl_shift = KeyModifiers::CONTROL.union(shift);
+    let mut app = Main::new("et");
+    assert_eq!(
+        app.controls.query().selection,
+        Some((0, 2)),
+        "selected on focus"
+    );
+    for &(bytes, code, mods, textual, _) in WIRE {
+        let bound = matches!(
+            textual,
+            "y" | "Y"
+                | "D"
+                | "é"
+                | "space"
+                | "question_mark"
+                | "backspace"
+                | "delete"
+                | "shift+left"
+                | "ctrl+shift+left"
+                | "shift+home"
+                | "ctrl+shift+a"
+                | "enter"
+                | "escape"
+                | "tab"
+                | "shift+tab"
+                | "ctrl+q"
+                | "ctrl+c"
+                | "ctrl+r"
+                | "super+c"
+                | "ctrl+j"
+        );
+        // A logical unmodified character is text by design (legacy `Y`).
+        let text = matches!(
+            bindings::logical_key(&KeyEvent::new(code, mods)),
+            Some((Char(_), m)) if m.is_empty()
+        );
+        if bound || text {
+            continue;
+        }
+        let mut probe = Main::new("et");
+        probe.modified(code, mods);
+        assert_eq!(probe.controls.query().value, "et", "{bytes:?} {textual}");
+        assert_eq!(probe.controls.query().selection, Some((0, 2)), "{textual}");
+    }
+    for (code, mods) in [
+        (Char('e'), ctrl_shift),
+        (Char('d'), ctrl_shift),
+        (Char('w'), ctrl_shift),
+        (Char('u'), ctrl_shift),
+        (Char('x'), ctrl_shift),
+        (Char('v'), ctrl_shift),
+        (Home, KeyModifiers::ALT),
+        (End, KeyModifiers::CONTROL.union(KeyModifiers::ALT)),
+    ] {
+        app.modified(code, mods);
+        assert_eq!(app.controls.query().value, "et", "{code:?} {mods:?}");
+        assert_eq!(app.controls.query().selection, Some((0, 2)));
+    }
+    // The chords Textual does bind still work.
+    app.key(End);
+    app.modified(Char('a'), ctrl_shift);
+    assert_eq!(app.controls.query().selection, Some((0, 2)), "ctrl+shift+a");
+    app.modified(Char('Y'), shift);
+    assert_eq!(app.controls.query().value, "Y", "a legacy capital is text");
+    app.modified(Char('h'), KeyModifiers::CONTROL);
+    assert_eq!(app.controls.query().value, "", "legacy ^H is backspace");
+    app.paste("abc");
+    app.modified(Left, shift);
+    app.modified(Home, shift);
+    assert_eq!(app.controls.query().selection, Some((0, 2)));
+    app.modified(Delete, KeyModifiers::NONE);
+    assert_eq!(app.controls.query().value, "c");
+}
+
+// R2: on the results, legacy `D` (D + Shift) opens the grab log, but an
+// explicitly shifted lowercase letter is neither `d` nor `D`; nor is
+// Ctrl+Shift+Q the quit shortcut.
+#[test]
+fn results_bindings_take_the_exact_logical_key() {
+    let mut app = Main::new("fixture");
+    app.controls.focus_results(true);
+    let rows = |cx: &mut Context<'_>| {
+        cx.real_rows = true;
+        cx.has_grab_log = true;
+    };
+    let press = |app: &mut Main, code, mods| app.event(Event::Key(KeyEvent::new(code, mods)), rows);
+    assert_eq!(press(&mut app, Char('d'), KeyModifiers::NONE), Action::Grab);
+    assert_eq!(
+        press(&mut app, Char('D'), KeyModifiers::SHIFT),
+        Action::GrabLog
+    );
+    for &(bytes, code, mods, textual, _) in WIRE {
+        if mods.is_empty() || matches!(textual, "D" | "Y" | "shift+y" | "shift+tab" | "backspace") {
+            continue;
+        }
+        let action = press(&mut app, code, mods);
+        let expected = match textual {
+            "ctrl+q" | "ctrl+c" => Action::Quit,
+            "ctrl+r" => {
+                assert!(matches!(action, Action::HistorySearch(_)), "{action:?}");
+                app.controls.focus_results(true);
+                continue;
+            }
+            _ => Action::Noop,
+        };
+        assert_eq!(action, expected, "{bytes:?} {textual}");
+        app.controls.focus_results(true);
+    }
+    assert_eq!(
+        press(
+            &mut app,
+            Char('q'),
+            KeyModifiers::CONTROL.union(KeyModifiers::SHIFT)
+        ),
+        Action::Noop
+    );
+}

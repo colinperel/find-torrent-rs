@@ -391,3 +391,56 @@ async fn an_episode_past_u32_searches_and_lands_an_openable_empty_result() {
     assert!(outcome.is_empty());
     assert_eq!(fake.search_queries().len(), 1, "the cached result opens");
 }
+
+/// The oracle pilot's shows: `Q00`…`Q29`, each a space, `x.` and 75 `y`s.
+fn dotted_library() -> (TempDir, Arc<LibraryScan>) {
+    let root = tempfile::tempdir().expect("library root");
+    for i in 0..30 {
+        let name = format!("Q{i:02} x.{}", "y".repeat(75));
+        let show = root.path().join(&name);
+        std::fs::create_dir_all(&show).expect("series folder");
+        std::fs::write(show.join("S01E01.mkv"), "").expect("episode file");
+    }
+    let library = rescan(&root);
+    (root, library)
+}
+
+/// (highlighted, first rendered row in view) after drawing.
+fn view(h: &mut Harness) -> (usize, usize) {
+    let _ = h.screen();
+    (dialog(h).highlighted(), dialog(h).list.offset())
+}
+
+// R2 / oracle pilot (Textual 7.5 compact `OptionList#up-next-shows`): at
+// 80×24 the list shows 15 rows of 71 cells, 3 rows per show, so pages land
+// on 5, 10, then 5; a resize keeps the scroll row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
+    let fake = Fake::start().await;
+    let (_root, library) = dotted_library();
+    let mut h = Harness::new(&fake, true, 80, 24);
+    assert!(
+        h.workflows
+            .open_up_next(Some(&library), false, today(), None)
+            .is_empty()
+    );
+    assert!(h.text().contains("Q00"), "{}", h.text());
+    let mut trail = Vec::new();
+    for code in [KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageUp] {
+        h.press(&[key(code)]);
+        trail.push(view(&mut h));
+    }
+    assert_eq!(trail, [(5, 3), (10, 18), (5, 15)]);
+    h.press(&[key(KeyCode::Esc)]);
+
+    let mut h = Harness::new(&fake, true, 100, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[key(KeyCode::End)]);
+    assert_eq!(view(&mut h), (29, 44));
+    h.cx = crate::tui::dialogs::ModalCx {
+        width: 80,
+        height: 24,
+    };
+    assert_eq!(view(&mut h), (29, 44), "Textual keeps the scroll row");
+}

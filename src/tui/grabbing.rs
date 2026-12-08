@@ -6,10 +6,12 @@
 //! [`GrabController::apply`].
 //!
 //! A batch is *running* from its confirmation until the foreground applies
-//! its [`GrabMsg::Finished`], not merely until its worker marks it done: the
-//! next batch, the quit guard and a pending "wait, then quit" all follow the
-//! foreground's view, so a finish still in the mailbox can never be taken
-//! for a later batch's.
+//! its [`GrabMsg::Finished`], not merely until its worker marks it done: no
+//! next batch starts and a pending "wait, then quit" waits for that batch's
+//! own finish, so a finish still in the mailbox can never be taken for a
+//! later batch's. Quitting asks only about work still in flight: once the
+//! worker has marked the running batch done its reports and exit code are
+//! final, so quitting needs no guard (as the oracle's `batch.done` check).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -554,16 +556,16 @@ impl GrabController {
             return Vec::new();
         }
         match &self.active {
-            Some(batch) => {
+            Some(batch) if !batch.done() => {
                 modals.push(Modal::QuitGuard(QuitGuard::new(batch.clone())));
                 Vec::new()
             }
-            None => vec![Effect::Exit],
+            _ => vec![Effect::Exit],
         }
     }
 
     /// The quit guard's answer. Quitting waits for the running batch's
-    /// finish; with none left (it finished under the guard) it is now.
+    /// finish; once its worker is done (under the guard) it is now.
     pub(super) fn decided(&mut self, choice: QuitChoice) -> Vec<Effect> {
         let active = self.active.clone();
         match choice {
@@ -578,7 +580,7 @@ impl GrabController {
             // already sent cannot be undone, and the guard says so.
             QuitChoice::Stay => self.quit_after = active.as_ref().is_some_and(|b| b.abort()),
         }
-        if self.quit_after && active.is_none() {
+        if self.quit_after && active.as_ref().is_none_or(|batch| batch.done()) {
             return vec![Effect::Exit];
         }
         Vec::new()
