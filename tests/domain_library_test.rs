@@ -834,6 +834,24 @@ fn non_utf8_media_paths_preserve_episode_identity_and_duplicate_series_state() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn first_folder_label_uses_surrogate_escape_sort_order() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let root = tempdir().unwrap();
+    touch(
+        &root.path().join(OsStr::from_bytes(b"Show \x80 X")),
+        "S01E01.mkv",
+    );
+    touch(&root.path().join("Show – X"), "S01E02.mkv");
+    let index = EpisodeIndex::scan(root.path()).unwrap();
+    assert_eq!(
+        index.match_title("Show X S01E01-E02").as_deref(),
+        Some("Show – X - S01E01-E02")
+    );
+}
+
+#[test]
 fn duplicate_series_are_incomplete_but_preserve_warn_only_episode_matches() {
     let root = tempdir().unwrap();
     own(root.path(), "Fixture Show", [(1, 1)]);

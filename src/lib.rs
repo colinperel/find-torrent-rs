@@ -4,4 +4,5 @@ pub mod airdates;
 pub mod formatting;
 pub mod library;
 pub mod models;
+pub mod results;
 pub mod titles;

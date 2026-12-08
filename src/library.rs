@@ -178,8 +178,30 @@ fn directories(root: &Path) -> io::Result<Vec<(String, PathBuf)>> {
             directories.push((entry.file_name().to_string_lossy().into_owned(), path));
         }
     }
-    directories.sort_unstable_by(|a, b| a.1.file_name().cmp(&b.1.file_name()));
+    // FileBot names normally use UTF-8. For Unix names containing other
+    // bytes, preserve Python's surrogateescape ordering when choosing the
+    // first label for two folders with the same title tokens.
+    directories.sort_unstable_by(|a, b| {
+        let (a, b) = (
+            a.1.file_name().unwrap_or_default(),
+            b.1.file_name().unwrap_or_default(),
+        );
+        match (a.to_str(), b.to_str()) {
+            (Some(a), Some(b)) => a.cmp(b),
+            _ => filename_codepoints(a).cmp(filename_codepoints(b)),
+        }
+    });
     Ok(directories)
+}
+
+fn filename_codepoints(name: &std::ffi::OsStr) -> impl Iterator<Item = u32> + '_ {
+    name.as_encoded_bytes().utf8_chunks().flat_map(|chunk| {
+        chunk
+            .valid()
+            .chars()
+            .map(u32::from)
+            .chain(chunk.invalid().iter().map(|&byte| 0xdc00 + u32::from(byte)))
+    })
 }
 
 fn scan_episodes(dir: &Path, series: &mut Series, visit_subfolder: bool) {

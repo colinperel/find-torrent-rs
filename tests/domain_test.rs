@@ -1,3 +1,6 @@
+#[path = "domain/ranking.rs"]
+mod ranking;
+
 use find_torrent::{formatting::*, models::*};
 use serde_json::{Value, json};
 
