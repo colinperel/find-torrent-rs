@@ -29,6 +29,8 @@ use tokio::sync::Notify;
 const ROWS: NonZeroU16 = NonZeroU16::new(36).unwrap();
 const COLS: NonZeroU16 = NonZeroU16::new(120).unwrap();
 const DEADLINE: Duration = Duration::from_secs(5);
+// Cold Unicode regex compilation can exceed 5s under debug test load.
+const COLD_RESULT_DEADLINE: Duration = Duration::from_secs(20);
 const TICK: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 20_000_000,
@@ -173,10 +175,15 @@ impl Pty {
     }
 
     fn until(&mut self, state: &str, ready: impl Fn(&str) -> bool) {
-        let deadline = Instant::now() + DEADLINE;
+        self.until_by(Instant::now() + DEADLINE, state, |screen| {
+            ready(&screen.contents().to_lowercase())
+        });
+    }
+
+    fn until_by(&mut self, deadline: Instant, state: &str, ready: impl Fn(&vt100::Screen) -> bool) {
         loop {
             let screen = self.parser.screen();
-            if screen.alternate_screen() && ready(&screen.contents().to_lowercase()) {
+            if screen.alternate_screen() && ready(screen) {
                 return;
             }
             if let Some(status) = self.child.try_wait().unwrap() {
@@ -332,7 +339,14 @@ async fn splash_search_failure_and_quit_without_waiting_for_retry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn paste_is_text_and_only_explicit_confirmation_grabs() {
     let (server, requests) = fixture().await;
+    let launched = Instant::now();
     let mut tui = Pty::start(&server.url, Some("success"));
+    tui.until_by(
+        launched + DEADLINE,
+        "fullscreen and bracketed paste ready",
+        vt100::Screen::bracketed_paste,
+    );
+    tui.assert_terminal_owned();
     // The compact table separates the film name from its quality tokens.
     let results = |screen: &str| {
         screen.contains("witness.film.2024")
@@ -340,16 +354,21 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
             && screen.contains("d grab")
     };
     // A partial row can expose grab before search completion resets focus.
-    tui.until("settled result row", |screen| {
-        results(screen)
-            && !screen.contains("searching")
-            && !screen.contains("cancel search")
-            && screen.lines().any(|line| {
-                line.contains("witness.film.2024")
-                    && line.contains("1080p web-dl")
-                    && line.contains("42")
-            })
-    });
+    tui.until_by(
+        launched + COLD_RESULT_DEADLINE,
+        "settled result row",
+        |screen| {
+            let screen = screen.contents().to_lowercase();
+            results(&screen)
+                && !screen.contains("searching")
+                && !screen.contains("cancel search")
+                && screen.lines().any(|line| {
+                    line.contains("witness.film.2024")
+                        && line.contains("1080p web-dl")
+                        && line.contains("42")
+                })
+        },
+    );
     tui.assert_terminal_owned();
 
     // Make copy eligible before moving focus. The fixture never supplies a
