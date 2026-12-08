@@ -28,6 +28,22 @@ and 2 means invalid arguments or settings. A closed listing pipe is normal;
 if you requested a grab, a broken pipe exits 141 rather than claiming success.
 Run `find-torrent --help` for all switches.
 
+## CLI verification
+
+`just cli` builds the debug binary and runs the 293-check black-box suite.
+`just cli-release` runs the same suite on the release binary. Both use
+loopback fixtures and temporary configuration, not your Prowlarr settings.
+These gates need Bash, Python 3, curl, and a populated Cargo cache; the
+harness checks the binary against this checkout with Cargo offline.
+
+To compare release JSON and actual requests against a read-only checkout of
+the Python oracle with its development environment installed:
+
+```sh
+just build
+python3 -I -B tests/json_parity.py --oracle /path/to/find-torrent
+```
+
 ## Configuration and requests
 
 The standalone configuration starts with Prowlarr at `http://127.0.0.1:9696/`.
