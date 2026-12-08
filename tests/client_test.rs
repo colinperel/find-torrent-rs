@@ -1,4 +1,4 @@
-//! Prowlarr client behavior against real loopback servers with fake keys.
+//! HTTP client behavior against real loopback servers with fake keys.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -546,21 +546,99 @@ async fn a_request_that_may_have_been_sent_is_never_replayed() {
     assert_eq!(count("GET /api/v1/search"), 1, "{requests:?}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_timeout_is_reported_by_kind() {
+#[tokio::test]
+async fn search_times_out_and_closes_on_stalled_headers_or_body() {
+    for (head, body) in [
+        ("HTTP/1.1 200 OK\r\n", &b""[..]),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n", &b"["[..]),
+    ] {
+        let (listener, url) = loopback().await;
+        let prowlarr = client(&url);
+        let (result, ()) = tokio::time::timeout(PROMPT, async {
+            tokio::join!(
+                prowlarr.search("stalled", 10, &[], &[], Some(Duration::from_millis(300))),
+                held_open(listener, head, body),
+            )
+        })
+        .await
+        .expect("search did not time out and abandon the stalled response");
+        assert_eq!(
+            result.unwrap_err(),
+            format!("cannot reach Prowlarr at {} (Timeout)", origin(&url))
+        );
+    }
+}
+
+/// Send a piece immediately, then a piece at each interval. The last piece
+/// arrives beyond the read budget, but no gap between pieces exceeds it.
+async fn trickle_body(mut stream: TcpStream, body: &[u8], step: Duration) {
+    stream.set_nodelay(true).unwrap();
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+    stream.write_all(head.as_bytes()).await.unwrap();
+    for (i, chunk) in body.chunks(body.len() / 6).enumerate() {
+        if i != 0 {
+            tokio::time::sleep(step).await;
+        }
+        if stream.write_all(chunk).await.is_err() {
+            return; // A client that times out early can close between pieces.
+        }
+    }
+}
+
+#[tokio::test]
+async fn search_and_discovery_accept_bodies_that_keep_making_progress() {
     let url = raw_server(|mut stream| async move {
-        let _ = read_request(&mut stream).await;
-        std::future::pending::<()>().await;
+        let (head, _) = read_request(&mut stream).await.unwrap();
+        let body = if head.starts_with("GET /api/v1/indexer ") {
+            json!([{"id": 3, "name": "YTS", "enable": true}])
+        } else {
+            json!([row("Fictional", 3)])
+        };
+        trickle_body(
+            stream,
+            body.to_string().as_bytes(),
+            Duration::from_millis(125),
+        )
+        .await;
     })
     .await;
-    let error = client(&url)
-        .search("slow", 10, &[], &[], Some(Duration::from_millis(200)))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error,
-        format!("cannot reach Prowlarr at {} (Timeout)", origin(&url))
-    );
+    let prowlarr = client(&url);
+    let budget = Some(Duration::from_millis(500));
+    let (result, targets) = tokio::time::timeout(PROMPT, async {
+        tokio::join!(
+            prowlarr.search("trickle", 10, &[], &[], budget),
+            search_targets(&prowlarr, None, budget),
+        )
+    })
+    .await
+    .expect("trickling responses never completed");
+    assert_eq!(result.unwrap().rows[0].title, "Fictional");
+    assert_eq!(targets.unwrap().rows, [indexer(3, "YTS")]);
+}
+
+#[tokio::test]
+async fn tvmaze_accepts_a_schedule_that_keeps_making_progress() {
+    let url = raw_server(|mut stream| async move {
+        let (head, _) = read_request(&mut stream).await.unwrap();
+        assert!(head.starts_with("GET /singlesearch/shows?"));
+        assert!(!head.to_ascii_lowercase().contains("x-api-key"));
+        trickle_body(
+            stream,
+            br#"{"name":"Fixture Show","_embedded":{"episodes":[]}}"#,
+            Duration::from_millis(1100),
+        )
+        .await;
+    })
+    .await;
+    let schedule = tokio::time::timeout(
+        PROMPT,
+        find_torrent::airdates::fetch_schedule(url.as_str(), "Fixture Show", false),
+    )
+    .await
+    .expect("trickling schedule never completed")
+    .unwrap()
+    .unwrap();
+    assert_eq!(schedule.name(), "Fixture Show");
 }
 
 /// Send an incomplete response and keep the server side open until the client closes.

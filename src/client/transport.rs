@@ -17,7 +17,7 @@ use crate::formatting::grouped;
 
 /// 400 default rows can average ~20 KiB of JSON each before hitting this.
 pub const MAX_JSON_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
-/// Connection setup never waits longer than this, whatever the request timeout.
+/// Upper bound on the connection setup budget, whatever the read budget.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Idle keep-alive connections kept per host.
 pub const MAX_IDLE_CONNECTIONS: usize = 20;
@@ -26,10 +26,17 @@ pub const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client with no attached credentials, proxies, redirects, or retries.
 ///
-/// `timeout` bounds each whole request, body included; connection setup is
-/// further bounded by [`CONNECT_TIMEOUT`]. Requests accept JSON and gzip; read
-/// bodies with [`bounded_json`]. Credentials belong on individual requests.
-pub(crate) fn safe_http_client(timeout: Duration) -> Result<Client, String> {
+/// `read_timeout` limits the wait for complete response headers and each body
+/// frame, not the total download. Unlike httpx, reqwest starts the header timer
+/// before connecting and does not reset it for partial headers. It has no
+/// separate write timeout: stalled writes share that first budget (180 s by
+/// default for Prowlarr, not httpx's 10 s). If the header timer wins the race
+/// with the connect timer, reqwest reports only `Timeout`; only explicit
+/// connect errors can be retried.
+///
+/// Requests accept JSON and gzip; read bodies with [`bounded_json`].
+/// Credentials belong on individual requests.
+pub(crate) fn safe_http_client(read_timeout: Duration) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     // Decode ourselves so even one compressed chunk cannot allocate unbounded output.
@@ -40,8 +47,8 @@ pub(crate) fn safe_http_client(timeout: Duration) -> Result<Client, String> {
         // The default policy replays requests after some protocol NACKs.
         .retry(retry::never())
         .referer(false)
-        .connect_timeout(timeout.min(CONNECT_TIMEOUT))
-        .timeout(timeout)
+        .connect_timeout(read_timeout.min(CONNECT_TIMEOUT))
+        .read_timeout(read_timeout)
         .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
         .pool_idle_timeout(IDLE_CONNECTION_TIMEOUT)
         .default_headers(headers)

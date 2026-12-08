@@ -79,7 +79,9 @@ async fn request(
 }
 
 /// Fetch a schedule for an exact show name. Bulk library checks (`unique`) refuse
-/// an ambiguous remake. Send only the show name; never borrow Prowlarr's client.
+/// an ambiguous remake. Each request has a five-second connect and read budget,
+/// not a five-second total deadline. Send only the show name; never borrow
+/// Prowlarr's client.
 pub async fn fetch_schedule(
     base_url: &str,
     show: &str,

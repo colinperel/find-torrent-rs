@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reqwest::header::{HeaderValue, LOCATION};
-use reqwest::{Method, RequestBuilder, Response, StatusCode};
+use reqwest::{Client, Method, RequestBuilder, Response, StatusCode};
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
@@ -30,10 +30,10 @@ use transport::{BodyError, bounded_json, safe_http_client, transport_kind};
 
 pub const SEARCH_PATH: &str = "api/v1/search";
 pub const INDEXER_PATH: &str = "api/v1/indexer";
-/// The default whole-request timeout for searches, listings, and grabs.
+/// Default read budget for searches, listings, and grabs. Not a total deadline.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
-/// How long a request waits for a free connection slot, unless its own
-/// timeout is shorter.
+/// How long a request waits for a free connection slot, unless its override
+/// is shorter.
 pub const POOL_TIMEOUT: Duration = Duration::from_secs(5);
 /// Per-indexer searches in flight at once per fan-out.
 pub const MAX_PARALLEL_SEARCHES: usize = 16;
@@ -46,14 +46,12 @@ const CONNECT_RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::from_mill
 const MAX_INDEXER_LIST: usize = 300;
 const UNKNOWN_GRAB: &str = "grab outcome is unknown; check Prowlarr history before retrying";
 
-/// A Prowlarr API client. Clones share one connection pool.
-///
-/// Each [`ProwlarrClient::new`] owns its own pool, bounded to
-/// [`MAX_CONNECTIONS`] requests in flight. Build a dedicated client for grabs
-/// so abandoned searches can never starve them.
+/// A Prowlarr API client. Clones share the default transport pool and admission
+/// limit ([`MAX_CONNECTIONS`] requests in flight, including timeout overrides).
+/// Build a dedicated client for grabs so abandoned searches cannot starve them.
 #[derive(Clone)]
 pub struct ProwlarrClient {
-    http: reqwest::Client,
+    http: Client,
     base_url: Url,
     /// Scheme, host, and port: all that diagnostics ever show of the URL.
     origin: String,
@@ -155,6 +153,7 @@ impl ProwlarrClient {
     }
 
     /// One indexer-restricted (or unrestricted) search; `limit` is per request.
+    /// `timeout` overrides the read budget and can shorten connect and pool waits.
     pub async fn search(
         &self,
         query: &str,
@@ -182,6 +181,8 @@ impl ProwlarrClient {
     }
 
     /// Every indexer Prowlarr knows, enabled or not.
+    /// Pass a five-second override for short discovery (as in the TUI).
+    /// `None` uses the same budgets as a default search.
     pub async fn indexers(
         &self,
         timeout: Option<Duration>,
@@ -203,8 +204,8 @@ impl ProwlarrClient {
         let body = json!({"guid": guid, "indexerId": indexer_id});
         let url = self.endpoint(SEARCH_PATH);
         let (response, _permit) = self
-            .send(None, || {
-                self.request(Method::POST, url.clone(), None).json(&body)
+            .send(None, |http| {
+                self.request(http, Method::POST, url.clone()).json(&body)
             })
             .await
             .map_err(|failure| {
@@ -248,18 +249,16 @@ impl ProwlarrClient {
         url
     }
 
-    fn request(&self, method: Method, url: Url, timeout: Option<Duration>) -> RequestBuilder {
-        self.http
-            .request(method, url)
+    fn request(&self, http: &Client, method: Method, url: Url) -> RequestBuilder {
+        http.request(method, url)
             .header("X-Api-Key", self.api_key.clone())
-            .timeout(timeout.unwrap_or(REQUEST_TIMEOUT))
     }
 
     /// Send within the connection bound, retrying only failed connection setup.
     async fn send(
         &self,
         timeout: Option<Duration>,
-        build: impl Fn() -> RequestBuilder,
+        build: impl Fn(&Client) -> RequestBuilder,
     ) -> Result<(Response, OwnedSemaphorePermit), SendFailure> {
         let wait = timeout.map_or(POOL_TIMEOUT, |t| t.min(POOL_TIMEOUT));
         let permit = tokio::time::timeout(wait, self.slots.clone().acquire_owned())
@@ -270,9 +269,21 @@ impl ProwlarrClient {
                 kind: "PoolTimeout",
                 unsent: true,
             })?;
+        // Reqwest sets read_timeout on the client, not on individual requests.
+        // Keep the default pool for ordinary traffic; scope a different budget
+        // to this admitted operation rather than retaining another pool.
+        let override_http = timeout
+            .filter(|&read| read != REQUEST_TIMEOUT)
+            .map(safe_http_client)
+            .transpose()
+            .map_err(|_| SendFailure {
+                kind: "InitializationError",
+                unsent: true,
+            })?;
+        let http = override_http.as_ref().unwrap_or(&self.http);
         let mut delays = CONNECT_RETRY_DELAYS.iter();
         loop {
-            match build().send().await {
+            match build(http).send().await {
                 Ok(response) => return Ok((response, permit)),
                 Err(error) if error.is_connect() => match delays.next() {
                     Some(delay) => tokio::time::sleep(*delay).await,
@@ -301,7 +312,7 @@ impl ProwlarrClient {
     ) -> Result<serde_json::Value, String> {
         let unreachable = |kind| format!("cannot reach Prowlarr at {} ({kind})", self.origin);
         let (response, _permit) = self
-            .send(timeout, || self.request(Method::GET, url.clone(), timeout))
+            .send(timeout, |http| self.request(http, Method::GET, url.clone()))
             .await
             .map_err(|failure| unreachable(failure.kind))?;
         if !response.status().is_success() {
@@ -458,7 +469,8 @@ pub struct SearchRequest {
     /// Rows per indexer request.
     pub limit: usize,
     pub categories: Vec<u64>,
-    /// Whole-request timeout per indexer; [`REQUEST_TIMEOUT`] when `None`.
+    /// Read budget per indexer; [`REQUEST_TIMEOUT`] when `None`.
+    /// Can also shorten connect and pool waits.
     pub timeout: Option<Duration>,
 }
 
