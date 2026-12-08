@@ -27,14 +27,17 @@ pub(crate) enum Relay {
     Signal(c_int),
 }
 
-/// The signals a [`Relay`] carries, with their bytes.
-const RELAY_SIGNALS: [(u8, c_int); 6] = [
+/// The signals a [`Relay`] carries, with their bytes. SIGCONT is a
+/// continue the program received, which withdraws an earlier Ctrl-Z not yet
+/// acted on; it is not [`Relay::Continue`], the end of a stop.
+const RELAY_SIGNALS: [(u8, c_int); 7] = [
     (b'i', libc::SIGINT),
     (b't', libc::SIGTERM),
     (b'h', libc::SIGHUP),
     (b'q', libc::SIGQUIT),
     (b'a', libc::SIGALRM),
     (b'z', libc::SIGTSTP),
+    (b'g', libc::SIGCONT),
 ];
 
 impl Relay {

@@ -87,8 +87,12 @@ struct State {
     /// Readline is editing the line, rather than finishing a paste after
     /// it accepted one.
     editing: bool,
-    /// Signals the program relayed that wait for an open paste to end.
+    /// Ending signals the program relayed that wait for an open paste to
+    /// end.
     deferred: u64,
+    /// A Ctrl-Z the program relayed and has not withdrawn with a continue
+    /// since, not yet acted on; whether a paste held it back.
+    stop_request: Option<bool>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -171,6 +175,7 @@ fn serve() -> io::Result<()> {
         prompt: prompt.clone(),
         editing: true,
         deferred: 0,
+        stop_request: None,
     };
     // Readline sized itself from standard input; use standard output's
     // window, where it draws. Nothing is drawn yet.
@@ -299,18 +304,31 @@ impl State {
         unsafe { libc::_exit(1) }
     }
 
-    /// Take the program's next byte: an ending signal or Ctrl-Z it
-    /// relayed. Anything else, or the socket's end, means the program is
-    /// gone or broke the protocol, so no answer can be delivered: that ends
-    /// at once, even inside a paste.
+    /// Take the program's next byte: an ending signal, Ctrl-Z, or a
+    /// continue it relayed, which withdraws a Ctrl-Z not acted on yet (the
+    /// later of the two wins; an ending signal stays). Anything else, or
+    /// the socket's end, means the program is gone or broke the protocol,
+    /// so no answer can be delivered: that ends at once, even inside a
+    /// paste.
     fn heed_program(&mut self) {
         match self.next_relay() {
-            Some(Relay::Signal(signal)) if ENDING.contains(&signal) || signal == libc::SIGTSTP => {
+            Some(Relay::Signal(signal)) if ENDING.contains(&signal) => {
                 self.deferred |= os::mask(&[signal]);
-                self.act_when_no_paste();
             }
+            Some(Relay::Signal(libc::SIGTSTP)) => {
+                let held = self.holding() || self.stop_request == Some(true);
+                self.stop_request = Some(held);
+            }
+            Some(Relay::Signal(libc::SIGCONT)) => self.stop_request = None,
             _ => self.end(None),
         }
+        self.act_when_no_paste();
+    }
+
+    /// A paste is open, or being read to its end after Readline accepted a
+    /// line.
+    fn holding(&self) -> bool {
+        !self.editing || self.frames.open()
     }
 
     /// Act on the relayed signals, unless a paste is open or being read to
@@ -321,15 +339,14 @@ impl State {
     /// stops the job. Signals still waiting when Readline returns are the
     /// program's: it has them too.
     fn act_when_no_paste(&mut self) {
-        if !self.editing || self.frames.open() || self.deferred == 0 {
+        if self.holding() {
             return;
         }
-        let deferred = std::mem::take(&mut self.deferred);
-        if let Some(signal) = ENDING.into_iter().find(|&s| os::is_set(deferred, s)) {
+        if let Some(signal) = ENDING.into_iter().find(|&s| os::is_set(self.deferred, s)) {
             self.end(Some(signal));
         }
-        if os::is_set(deferred, libc::SIGTSTP) {
-            self.stop();
+        if let Some(held) = self.stop_request.take() {
+            self.stop(held);
         }
     }
 
@@ -358,10 +375,13 @@ impl State {
 
     /// Ctrl-Z, outside any paste: restore the terminal as Readline does
     /// for a signal, have the program stop the job, and take the terminal
-    /// back once it says the job continued. After a paste, the line is no
-    /// longer answered ([`Frames::stopped`]).
-    fn stop(&mut self) {
-        self.frames.stopped();
+    /// back once it says the job continued. When a paste `held` the stop
+    /// back, the line it interrupted is no longer answered
+    /// ([`Frames::forfeit`]).
+    fn stop(&mut self, held: bool) {
+        if held {
+            self.frames.forfeit();
+        }
         clean_up(Some(libc::SIGTSTP));
         self.tell(&Message::Stopping);
         self.await_continue();
@@ -380,12 +400,12 @@ impl State {
 
     /// Wait for [`Relay::Continue`] from the program, ending meanwhile as
     /// an ending signal or the program's exit requires. Another Ctrl-Z
-    /// meanwhile is this same stop.
+    /// meanwhile is this same stop, and a continue is the one that ends it.
     fn await_continue(&mut self) {
         loop {
             match self.next_relay() {
                 Some(Relay::Continue) => return,
-                Some(Relay::Signal(libc::SIGTSTP)) => {}
+                Some(Relay::Signal(libc::SIGTSTP | libc::SIGCONT)) => {}
                 Some(Relay::Signal(signal)) if ENDING.contains(&signal) => self.end(Some(signal)),
                 _ => self.end(None),
             }

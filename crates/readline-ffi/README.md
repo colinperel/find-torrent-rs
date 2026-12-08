@@ -51,10 +51,15 @@ child; the program's state is untouched.
   ends it), the terminal closes, or the program is killed. The end can go
   missing when Ctrl-C, Ctrl-\, or Ctrl-Z is pressed while part of a paste
   is still unread: the terminal driver discards unread input for those
-  keys (Readline does not set `NOFLSH`). A Ctrl-Z after a paste was read
-  forfeits the prompt's answer: what was pasted before the stop never
-  becomes one, and Enter after resuming ends the prompt without an
-  answer; a stop with only typing before it keeps the edit as usual. Losing the terminal or the program cuts a paste short; a
+  keys (Readline does not set `NOFLSH`). A SIGCONT the program receives
+  before a held stop is carried out withdraws it, and a later Ctrl-Z
+  requests it again: the latest of the two wins, so a job told to
+  continue does not stop when the paste ends (a program that ignores
+  SIGCONT cannot see it, and its held stop stays). A stop held back by a
+  paste forfeits the prompt's answer: the line that paste interrupted
+  never becomes one, and Enter after resuming ends the prompt without an
+  answer. A stop once a paste has ended keeps the edit, as with typing
+  alone. Losing the terminal or the program cuts a paste short; a
   prompt so ended inside a paste leaves the next prompt inside it until
   that delimiter arrives. Readline never sees end of input or a read
   error, which some 8.2 releases mishandle inside a paste: the child
@@ -74,10 +79,13 @@ child; the program's state is untouched.
   own disposition, which by default ends it, even when the prompting
   thread blocks that signal. Ctrl-Z, or SIGTSTP sent to the program alone,
   restores the terminal before the job stops and redraws the line when it
-  continues. The child ignores these signals unless the program relays
-  them, so a keyboard signal, which reaches both processes, acts once and
-  cannot reach the next prompt late; a signal the program ignores, or
-  blocks on every thread, does not end its prompt. The child starts with
+  continues; meanwhile the program's own SIGCONT disposition is back, and
+  a SIGCONT it receives otherwise during a prompt reaches that disposition
+  once the prompt ends. The child ignores these signals unless the
+  program relays them, so a keyboard signal, which reaches both
+  processes, acts once and cannot reach the next prompt late; a signal
+  the program ignores, or blocks on every thread, does not end its
+  prompt. The child starts with
   the signals it sets blocked and unblocks every signal once they are
   set. The program waits for the child only after its socket closes. If
   the program dies, the child notices, restores the terminal, and exits;

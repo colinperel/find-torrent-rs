@@ -23,6 +23,9 @@ const RELAYED: [c_int; 5] = [
     libc::SIGQUIT,
     libc::SIGALRM,
 ];
+/// Job control: a stop and a continue, which withdraws a stop the child
+/// has not acted on yet. The latest of the two received wins.
+const JOB_CONTROL: [c_int; 2] = [libc::SIGTSTP, libc::SIGCONT];
 /// Ending signals delivered again to this process after a prompt, in the
 /// order the kernel delivers pending signals (lowest number first). SIGINT
 /// is not: it makes the prompt return `Interrupted`.
@@ -61,11 +64,12 @@ impl Editor {
     /// The caller declares that this process is that program and owns its
     /// signal handling: while a prompt is open, [`Editor::read_line`]
     /// replaces the dispositions of SIGINT, SIGTERM, SIGHUP, SIGQUIT,
-    /// SIGALRM, and SIGTSTP (unless ignored), and restores the previous ones
-    /// before returning. A library has no business doing that to its host,
-    /// so only a program's `main` should create this. Signal masks and
-    /// SIGCHLD are left alone: the prompt's thread may block any signal,
-    /// and the prompt's own process is waited for only once it has exited.
+    /// SIGALRM, SIGTSTP, and SIGCONT (unless ignored), and restores the
+    /// previous ones before returning. A library has no business doing
+    /// that to its host, so only a program's `main` should create this.
+    /// Signal masks and SIGCHLD are left alone: the prompt's thread may
+    /// block any signal, and the prompt's own process is waited for only
+    /// once it has exited.
     pub fn standalone(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
@@ -123,7 +127,12 @@ impl Editor {
                 ending = true;
             }
         }
-        if os::is_set(ended.signals, libc::SIGTSTP) {
+        // A continue reaches a handler of this process's own late, once; a
+        // stop only if no continue came after it.
+        if os::is_set(ended.signals, libc::SIGCONT) {
+            os::replay(libc::SIGCONT);
+        }
+        if os::is_set(ended.signals, libc::SIGTSTP) && stop_is_latest() {
             os::replay(libc::SIGTSTP);
         }
         if ending || os::is_set(ended.signals, libc::SIGINT) {
@@ -163,6 +172,11 @@ impl Editor {
             }
         }
     }
+}
+
+/// No continue was received after the last stop.
+fn stop_is_latest() -> bool {
+    os::received_at(libc::SIGTSTP) > os::received_at(libc::SIGCONT)
 }
 
 fn interrupted() -> io::Error {
@@ -215,7 +229,7 @@ fn run(program: &PathBuf, request: Vec<u8>, paste: bool) -> io::Result<Ended> {
     let wake = os::wake()?;
     os::take_pending();
     let mut handlers = Vec::new();
-    for signal in RELAYED.into_iter().chain([libc::SIGTSTP]) {
+    for signal in RELAYED.into_iter().chain(JOB_CONTROL) {
         if let Some(handler) = Handler::install(signal, true)? {
             handlers.push((signal, handler));
         }
@@ -300,12 +314,21 @@ impl Supervisor {
         loop {
             let pending = os::take_pending();
             self.signals |= pending;
-            // For SIGTSTP the child restores the terminal and asks this
-            // process to stop.
-            for signal in RELAYED.into_iter().chain([libc::SIGTSTP]) {
+            for signal in RELAYED {
                 if os::is_set(pending, signal) {
                     self.relay(Relay::Signal(signal));
                 }
+            }
+            // For SIGTSTP the child restores the terminal and asks this
+            // process to stop; a SIGCONT after it withdraws it. Both are
+            // passed on in the order they were last received.
+            let mut job_control: Vec<c_int> = JOB_CONTROL
+                .into_iter()
+                .filter(|&signal| os::is_set(pending, signal))
+                .collect();
+            job_control.sort_by_key(|&signal| os::received_at(signal));
+            for signal in job_control {
+                self.relay(Relay::Signal(signal));
             }
             let mut fds = [os::pollfd(wake.fd()), os::pollfd(self.socket.as_raw_fd())];
             if self.written < self.outgoing.len() {
@@ -357,13 +380,23 @@ impl Supervisor {
 
     /// The child restored the terminal for Ctrl-Z: stop this process as
     /// SIGTSTP would (the shell sees the job stop), then, once continued,
-    /// tell the child to take the terminal back. A Ctrl-Z this process saw
-    /// meanwhile is this same stop.
+    /// tell the child to take the terminal back. Not if a continue was
+    /// received after the last Ctrl-Z: the stop was withdrawn. A Ctrl-Z
+    /// this process saw meanwhile is this same stop.
     fn stop_with_child(&mut self) {
-        let stop = || os::replay(libc::SIGTSTP);
-        match self.handlers.iter().find(|(s, _)| *s == libc::SIGTSTP) {
-            Some((_, handler)) => handler.suspended(stop),
-            None => stop(),
+        if stop_is_latest() {
+            // This process's own dispositions are back for the stop, so the
+            // continue that ends it acts as it would have.
+            let handler = |signal| self.handlers.iter().find(|(s, _)| *s == signal);
+            let stop = || os::replay(libc::SIGTSTP);
+            let continued = || match handler(libc::SIGCONT) {
+                Some((_, handler)) => handler.suspended(stop),
+                None => stop(),
+            };
+            match handler(libc::SIGTSTP) {
+                Some((_, handler)) => handler.suspended(continued),
+                None => continued(),
+            }
         }
         let tstp = os::mask(&[libc::SIGTSTP]);
         os::discard(tstp);

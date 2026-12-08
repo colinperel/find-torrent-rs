@@ -81,6 +81,10 @@ pub(crate) fn set(signal: c_int, handler: libc::sighandler_t) -> io::Result<()> 
 
 /// Signals received and not yet taken, one bit per number.
 static PENDING: AtomicU64 = AtomicU64::new(0);
+/// Counts signals received, so their order is known.
+static RECEIVED: AtomicU64 = AtomicU64::new(0);
+/// For each signal number, the count when it was last received.
+static LAST: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 /// The write end of [`wake`]'s socket pair, set once it exists and never
 /// closed, so a handler that loaded it writes to that socket and no other.
 static WAKE_WRITER: AtomicI32 = AtomicI32::new(-1);
@@ -89,6 +93,12 @@ static WAKE: OnceLock<Wake> = OnceLock::new();
 /// Records the signal and wakes the poll. Only async-signal-safe calls.
 extern "C" fn record(signal: c_int) {
     if let Ok(bit) = u32::try_from(signal) {
+        if let Some(last) = usize::try_from(bit).ok().and_then(|index| LAST.get(index)) {
+            last.store(
+                RECEIVED.fetch_add(1, Ordering::SeqCst) + 1,
+                Ordering::SeqCst,
+            );
+        }
         PENDING.fetch_or(1u64.checked_shl(bit).unwrap_or(0), Ordering::SeqCst);
     }
     let fd = WAKE_WRITER.load(Ordering::SeqCst);
@@ -100,6 +110,15 @@ extern "C" fn record(signal: c_int) {
         unsafe { libc::write(fd, b"!".as_ptr().cast(), 1) };
         set_errno(saved);
     }
+}
+
+/// When `signal` was last received, as a count that only grows; 0 if
+/// never while handled here.
+pub(crate) fn received_at(signal: c_int) -> u64 {
+    usize::try_from(signal)
+        .ok()
+        .and_then(|index| LAST.get(index))
+        .map_or(0, |last| last.load(Ordering::SeqCst))
 }
 
 /// Take the signals recorded since the last call.

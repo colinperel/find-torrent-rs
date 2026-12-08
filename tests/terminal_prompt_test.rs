@@ -540,6 +540,13 @@ impl Session {
         self.send(keys);
     }
 
+    /// The job-control fixture's program.
+    fn job(&self) -> Pid {
+        let report = fs::read_to_string(&self.report).unwrap();
+        let pid = report.lines().find_map(|l| l.strip_prefix("PID ")).unwrap();
+        Pid::from_raw(pid.parse().unwrap()).unwrap()
+    }
+
     fn signal(&self, signal: Signal) {
         kill_process(Pid::from_child(&self.child), signal).unwrap();
     }
@@ -1268,9 +1275,9 @@ fn signals_inside_a_paste_wait_for_its_end() {
 }
 
 /// Ctrl-Z inside a paste stops the job only once the paste has ended, and
-/// what was pasted before a stop never becomes an answer after it: Enter
-/// then ends the prompt without one. A stop with only typing before it
-/// keeps the edit (see `ctrl_z_stops_the_job_with_the_terminal_restored`).
+/// the line that paste interrupted never becomes an answer: Enter then ends
+/// the prompt without one. A stop after a paste has ended keeps the edit
+/// (see `a_stop_after_a_finished_paste_keeps_the_edit`).
 #[test]
 fn a_stop_inside_a_paste_waits_for_its_end_and_forfeits_the_answer() {
     for delivery in [Delivery::Keyboard, Delivery::Program] {
@@ -1280,11 +1287,7 @@ fn a_stop_inside_a_paste_waits_for_its_end_and_forfeits_the_answer() {
         pause();
         match delivery {
             Delivery::Keyboard => session.send("\x1a"),
-            Delivery::Program => {
-                let report = fs::read_to_string(&session.report).unwrap();
-                let pid = report.lines().find_map(|l| l.strip_prefix("PID ")).unwrap();
-                kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::TSTP).unwrap();
-            }
+            Delivery::Program => kill_process(session.job(), Signal::TSTP).unwrap(),
         }
         pause();
         let report = fs::read_to_string(&session.report).unwrap();
@@ -1298,6 +1301,101 @@ fn a_stop_inside_a_paste_waits_for_its_end_and_forfeits_the_answer() {
         finished.expect(&stopped);
         finished.expect("ANSWER 0 None cooked");
         finished.expect("JOB Some(0)");
+    }
+}
+
+/// The control for the test above: a stop after a paste has ended, with the
+/// pasted text erased and an answer typed instead, keeps that edit through
+/// the stop, and Enter after continuing answers it, as with typing alone.
+#[test]
+fn a_stop_after_a_finished_paste_keeps_the_edit() {
+    for delivery in [Delivery::Keyboard, Delivery::Program] {
+        let mut session = spec("job").start();
+        session.wait_for(SELECT, 1);
+        session.send(&format!("{PASTE_START}opaque{PASTE_END}"));
+        session.wait_for("opaque", 1);
+        // Ctrl-U erases the whole line.
+        session.send("\x153");
+        session.wait_for("3", 1);
+        match delivery {
+            Delivery::Keyboard => session.send("\x1a"),
+            Delivery::Program => kill_process(session.job(), Signal::TSTP).unwrap(),
+        }
+        session.wait_for_report("a stop", |report| report.contains("STOPPED"));
+        session.wait_for("3", 2);
+        session.send("\r");
+        let finished = session.finish();
+        finished.expect(&format!("STOPPED {} cooked", Signal::TSTP.as_raw()));
+        finished.expect(r#"ANSWER 0 Some("3") cooked"#);
+        finished.expect("JOB Some(0)");
+    }
+}
+
+/// Stops and continues sent while a paste holds a stop back count in
+/// order, the latest winning: a continue after a stop withdraws it, so the
+/// job never stops once it has been told to continue; a stop after a
+/// continue stops it once, when the paste ends. A continue may be sent to
+/// the program or its whole job. The same holds while the rest of a paste
+/// Readline answered from is discarded, where the program stops the job
+/// itself after the prompt.
+#[test]
+fn stops_and_continues_inside_a_paste_follow_the_latest() {
+    use rustix::process::kill_process_group;
+    for prefix in ["", "\x16"] {
+        for (order, group) in [
+            ("S", false),
+            ("SC", false),
+            ("SC", true),
+            ("CS", true),
+            ("SCS", false),
+        ] {
+            let what = format!("{prefix:?} {order} group={group}");
+            let mut session = spec("job").start();
+            session.wait_for(SELECT, 1);
+            session.send(&format!("{prefix}{PASTE_START}opaque\r"));
+            pause();
+            for step in order.chars() {
+                match step {
+                    'S' => kill_process(session.job(), Signal::TSTP).unwrap(),
+                    _ if group => kill_process_group(session.job(), Signal::CONT).unwrap(),
+                    _ => kill_process(session.job(), Signal::CONT).unwrap(),
+                }
+                pause();
+            }
+            let report = fs::read_to_string(&session.report).unwrap();
+            assert!(!report.contains("STOPPED"), "{what}: {report:?}");
+            session.send(&format!("tail{PASTE_END}"));
+            let stops = usize::from(order.ends_with('S'));
+            if stops == 1 {
+                session.wait_for_report("a stop", |report| report.contains("STOPPED"));
+            }
+            if prefix.is_empty() {
+                // The interrupted line, or the whole paste and then Enter.
+                session.wait_for("tail", 1 + stops);
+                session.send("\r");
+            }
+            let finished = session.finish();
+            assert_eq!(
+                finished.report.matches("STOPPED").count(),
+                stops,
+                "{what}: {:?}",
+                finished.report
+            );
+            if stops == 1 {
+                finished.expect(&format!("STOPPED {} cooked", Signal::TSTP.as_raw()));
+            }
+            let answer = if prefix.is_empty() && stops == 0 {
+                r#"ANSWER 0 Some("opaque\ntail") cooked"#
+            } else {
+                "ANSWER 0 None cooked"
+            };
+            assert!(
+                finished.report.lines().any(|line| line == answer),
+                "{what}: {:?}",
+                finished.report
+            );
+            finished.expect("JOB Some(0)");
+        }
     }
 }
 
