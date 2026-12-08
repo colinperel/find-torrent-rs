@@ -12,7 +12,7 @@ use url::Url;
 
 use super::ShowSchedule;
 use crate::{
-    client::{bounded_json, safe_http_client},
+    client::transport::{bounded_json, safe_http_client},
     config::tvmaze_base_url,
     models::wire_text,
     titles::title_tokens,
