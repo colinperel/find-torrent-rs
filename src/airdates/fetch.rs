@@ -12,7 +12,7 @@ use url::Url;
 
 use super::ShowSchedule;
 use crate::{
-    client::transport::{bounded_json, safe_http_client},
+    client::transport::{BodyError, bounded_json, safe_http_client, transport_kind},
     config::tvmaze_base_url,
     models::wire_text,
     titles::title_tokens,
@@ -24,7 +24,7 @@ pub enum AirdatesError {
     RateLimited,
     Http(StatusCode),
     UnexpectedResponse,
-    CannotReach,
+    CannotReach(&'static str),
 }
 impl fmt::Display for AirdatesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -32,7 +32,7 @@ impl fmt::Display for AirdatesError {
             Self::RateLimited => f.write_str("TVmaze rate limit reached; try again later"),
             Self::Http(status) => write!(f, "TVmaze returned HTTP {}", status.as_u16()),
             Self::UnexpectedResponse => f.write_str("TVmaze returned an unexpected response"),
-            Self::CannotReach => f.write_str("cannot reach TVmaze"),
+            Self::CannotReach(kind) => write!(f, "cannot reach TVmaze ({kind})"),
         }
     }
 }
@@ -55,18 +55,23 @@ async fn request(
     params: &[(&str, &str)],
     allow_missing: bool,
 ) -> Result<Option<Value>, AirdatesError> {
-    let url = base.join(path).map_err(|_| AirdatesError::CannotReach)?;
+    let url = base
+        .join(path)
+        .map_err(|_| AirdatesError::CannotReach("InvalidURL"))?;
     let response = http
         .get(url)
         .query(params)
         .send()
         .await
-        .map_err(|_| AirdatesError::CannotReach)?;
+        .map_err(|e| AirdatesError::CannotReach(transport_kind(&e)))?;
     match response.status() {
         StatusCode::OK => bounded_json(response, "TVmaze", "schedule lookup")
             .await
             .map(Some)
-            .map_err(|_| AirdatesError::UnexpectedResponse),
+            .map_err(|e| match e {
+                BodyError::Transport(kind) => AirdatesError::CannotReach(kind),
+                BodyError::Rejected(_) => AirdatesError::UnexpectedResponse,
+            }),
         StatusCode::NOT_FOUND if allow_missing => Ok(None),
         StatusCode::TOO_MANY_REQUESTS => Err(AirdatesError::RateLimited),
         status => Err(AirdatesError::Http(status)),
@@ -80,8 +85,9 @@ pub async fn fetch_schedule(
     show: &str,
     unique: bool,
 ) -> Result<Option<ShowSchedule>, AirdatesError> {
-    let base = tvmaze_base_url(base_url).map_err(|_| AirdatesError::CannotReach)?;
-    let http = safe_http_client(Duration::from_secs(5)).map_err(|_| AirdatesError::CannotReach)?;
+    let base = tvmaze_base_url(base_url).map_err(|_| AirdatesError::CannotReach("InvalidURL"))?;
+    let http = safe_http_client(Duration::from_secs(5))
+        .map_err(|_| AirdatesError::CannotReach("InitializationError"))?;
     let tokens = title_tokens(show);
     let body = if unique {
         let list = request(&http, &base, "search/shows", &[("q", show)], false)

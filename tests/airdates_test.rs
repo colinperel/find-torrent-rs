@@ -15,7 +15,7 @@ use find_torrent::airdates::{AirdatesError, fetch_schedule};
 use serde_json::{Value, json};
 use server::Server;
 
-async fn fixture(f: impl Fn(Request) -> Response + Send + Sync + 'static) -> Server {
+async fn fixture(f: impl Fn(Request) -> Response + Clone + Send + Sync + 'static) -> Server {
     let serve = move |r: Request| std::future::ready(f(r));
     Server::start(Router::new().fallback(serve)).await
 }
@@ -238,7 +238,7 @@ async fn no_redirect_or_error_body_disclosure_and_429_is_distinguishable() {
     for bad in ["http://☃/", "http://127.0.0.1/a\u{1}b"] {
         assert_eq!(
             fetch_schedule(bad, "Fixture", false).await.unwrap_err(),
-            AirdatesError::CannotReach
+            AirdatesError::CannotReach("InvalidURL")
         );
     }
 }
