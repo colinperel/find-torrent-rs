@@ -76,6 +76,10 @@ vt100 = "0.18"
 [workspace]
 members = ["crates/readline-ffi"]
 
+# Keep cold Unicode rule compilation from stalling the first TUI row in debug.
+[profile.dev.package.regex-automata]
+opt-level = 2
+
 [lints.rust]
 unsafe_code = "forbid"
 
