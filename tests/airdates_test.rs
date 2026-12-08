@@ -498,3 +498,49 @@ async fn no_redirect_or_error_body_disclosure_and_429_is_distinguishable() {
         );
     }
 }
+
+#[tokio::test]
+async fn number_sentinel_object_is_not_a_bulk_show_id() {
+    const SEARCH: &[u8] =
+        br#"[{"show":{"name":"Fixture Show","id":{"$serde_json::private::Number":"1"}}}]"#;
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let log = calls.clone();
+    let s = fixture(move |r| {
+        log.lock().unwrap().push(r.uri().path().to_owned());
+        match r.uri().path() {
+            "/search/shows" => SEARCH.into_response(),
+            "/shows/1" => Json(payload(json!([]))).into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    })
+    .await;
+    let result = fetch_schedule(&s.url, "Fixture Show", true).await;
+    assert_eq!(&*calls.lock().unwrap(), &["/search/shows"]);
+    assert_eq!(result.unwrap_err(), AirdatesError::UnexpectedResponse);
+}
+
+#[tokio::test]
+async fn number_sentinel_objects_are_not_episode_coordinates() {
+    const SHOW: &[u8] = br#"{"name":"Fixture Show","_embedded":{"episodes":[
+        {"season":1,"number":1,"airdate":"2000-01-05"},
+        {"season":{"$serde_json::private::Number":"1"},"number":8,"airdate":"2000-01-05"},
+        {"season":1,"number":{"$serde_json::private::Number":"9"},"airdate":"2000-01-05"},
+        {"season":1,"number":2,"airdate":"2000-01-05"}
+    ]}}"#;
+    let s = fixture(|_| SHOW.into_response()).await;
+    let schedule = fetch_schedule(&s.url, "Fixture Show", false)
+        .await
+        .unwrap()
+        .unwrap();
+    let today = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+    let airdate = NaiveDate::from_ymd_opt(2000, 1, 5).unwrap();
+    assert_eq!(schedule.known_episodes().len(), 2);
+    assert_eq!(schedule.airdates().len(), 2);
+    assert_eq!(
+        schedule.unaired("Fixture Show S01E01-E02", today),
+        Some(airdate)
+    );
+    for title in ["Fixture Show S01E08", "Fixture Show S01E09"] {
+        assert_eq!(schedule.unaired(title, today), None);
+    }
+}
