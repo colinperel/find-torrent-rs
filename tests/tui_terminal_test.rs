@@ -1498,34 +1498,10 @@ fn a_stop_during_a_paste_hands_back_at_its_end() {
 /// through its end and leaves what follows for the shell.
 #[test]
 fn an_exit_waiting_for_a_paste_end_reads_nothing_in_the_background() {
-    const TYPED: usize = 84;
     for split in [None, Some(Split::Input), Some(Split::Display)] {
         let state = format!("{split:?}");
         let mut session = Session::open("job", split, &[]);
-        let job = session.job();
-        open_paste(&mut session);
-        until_unread(&session, 0, &format!("{state}: paste opened"));
-        kill_process_group(job, Signal::INT).unwrap();
-        session.settle(Duration::from_millis(400));
-        assert!(!session.report().contains("EXIT"), "{state}: no wait");
-        assert!(session.parser.screen().alternate_screen(), "{state}");
-        hard_stop(&session, job, &state);
-        while session.pump(&TICK) {}
-        let since = session.output.len();
-        session.send(&"v".repeat(TYPED));
-        until_unread(&session, TYPED as i32, &format!("{state}: typed"));
-        session.command("bg");
-        session.settle(Duration::from_millis(500));
-        let report = session.report();
-        assert_eq!(report.matches("STOPPED").count(), 1, "{state}: {report}");
-        assert!(!report.contains("EXIT"), "{state}: {report}");
-        until_unread(
-            &session,
-            TYPED as i32,
-            &format!("{state}: read in the background"),
-        );
-        let held = String::from_utf8_lossy(&session.output[since..]).into_owned();
-        assert_eq!(held, "", "{state}: written in the background");
+        exit_waiting_in_the_background(&mut session, &state);
         session.command("fg");
         session.send(&format!("{PASTE_END}zz\n"));
         session.until_reported("EXIT Some(0)");
@@ -1536,6 +1512,71 @@ fn an_exit_waiting_for_a_paste_end_reads_nothing_in_the_background() {
         session.resume();
         assert!(session.wait().success(), "{state}");
     }
+}
+
+/// As above, but a lent terminal hangs up while the exit waits in the
+/// background: the paste can no longer end, so the program ends without
+/// waiting for the foreground, typed input still queued and unread.
+#[test]
+fn a_terminal_lost_while_an_exit_waits_in_the_background_ends_it() {
+    for split in SPLITS {
+        let state = format!("{split:?}");
+        let mut session = Session::split("job", split);
+        exit_waiting_in_the_background(&mut session, &state);
+        let lost = File::open("/dev/null").unwrap();
+        match split {
+            Split::Input => session.input.as_mut().unwrap().master = lost,
+            Split::Display => session.master = lost,
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.report().contains("EXIT") {
+            assert!(
+                Instant::now() < deadline,
+                "{state}: {}",
+                session.diagnostic()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let report = session.report();
+        assert!(
+            report.lines().any(|l| l == "EXIT Some(0)"),
+            "{state}: {report}"
+        );
+        assert_eq!(report.matches("STOPPED").count(), 1, "{state}: {report}");
+        session.resume();
+        assert!(session.wait().success(), "{state}");
+    }
+}
+
+/// Open a paste, interrupt, then SIGSTOP the job, type with the shell in
+/// the foreground and continue the job in the background: it neither
+/// exits, nor reads or writes anything there.
+fn exit_waiting_in_the_background(session: &mut Session, state: &str) {
+    const TYPED: usize = 84;
+    let job = session.job();
+    open_paste(session);
+    until_unread(session, 0, &format!("{state}: paste opened"));
+    kill_process_group(job, Signal::INT).unwrap();
+    session.settle(Duration::from_millis(400));
+    assert!(!session.report().contains("EXIT"), "{state}: no wait");
+    assert!(session.parser.screen().alternate_screen(), "{state}");
+    hard_stop(session, job, state);
+    while session.pump(&TICK) {}
+    let since = session.output.len();
+    session.send(&"v".repeat(TYPED));
+    until_unread(session, TYPED as i32, &format!("{state}: typed"));
+    session.command("bg");
+    session.settle(Duration::from_millis(500));
+    let report = session.report();
+    assert_eq!(report.matches("STOPPED").count(), 1, "{state}: {report}");
+    assert!(!report.contains("EXIT"), "{state}: {report}");
+    until_unread(
+        session,
+        TYPED as i32,
+        &format!("{state}: read in the background"),
+    );
+    let held = String::from_utf8_lossy(&session.output[since..]).into_owned();
+    assert_eq!(held, "", "{state}: written in the background");
 }
 
 #[test]

@@ -108,7 +108,7 @@ stop, interrupt, or exit. A paste that never ends delays them until the
 terminal closes. Reading the rest of a paste at an exit follows the same
 foreground rule as any other read: if the job is stopped by SIGSTOP and
 continued in the background meanwhile, it waits for the foreground to
-read on. SIGKILL or an abort skips the restore. When the display
+read on, unless either terminal hangs up, which ends the wait. SIGKILL or an abort skips the restore. When the display
 is lost, only the input terminal's settings are guaranteed to be restored.
 
 ## CLI verification

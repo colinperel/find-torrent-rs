@@ -57,7 +57,8 @@
 //! display never leaves the input terminal raw. Those reads are checked
 //! as the fullscreen loop's are, each on its own: a paste still open when
 //! the terminals stop being ours (a SIGSTOP, then a continue in the
-//! background) waits, unread, until they are ours again.
+//! background) waits, unread, until they are ours again, or until either
+//! hangs up: that ends the wait with an error, input queued or not.
 mod job;
 
 pub(crate) use job::{Job, job, original_mask};
@@ -259,7 +260,8 @@ impl Owner {
     /// Each read is one capped read, checked as in the fullscreen loop:
     /// both terminals must be ours, then [`Owner::read_ours`]. While either
     /// is another group's, a held paste or prefix waits, unread, for both
-    /// to be ours again; with nothing held there is nothing to wait for.
+    /// to be ours again, or for either to hang up (an error); with nothing
+    /// held there is nothing to wait for.
     pub(crate) fn exit(&mut self) -> io::Result<()> {
         let settled = if self.owned { self.settle() } else { Ok(()) };
         settled.and(self.hand_back())
@@ -277,7 +279,9 @@ impl Owner {
                 if !waiting {
                     return Ok(());
                 }
-                std::thread::sleep(Duration::from_millis(HELD_WAIT_MS.unsigned_abs()));
+                if hung_up(HELD_WAIT_MS)? {
+                    return Err(Errno::IO.into());
+                }
                 continue;
             }
             if !readable(if waiting { HELD_WAIT_MS } else { 0 })? {
@@ -497,6 +501,35 @@ fn read_controlling(buf: &mut [u8]) -> io::Result<rustix::io::Result<usize>> {
 /// applies to it (see [`ours`]).
 fn lent(terminal: impl AsFd) -> bool {
     tcgetpgrp(terminal.as_fd()) == Err(Errno::NOTTY)
+}
+
+/// Whether either terminal hung up within `timeout_ms`, observed without
+/// reading or writing either one, so asking is safe in the background.
+/// Input merely queued does not count: only priority data is asked for,
+/// which macOS needs to report a hangup at all (Linux always does).
+fn hung_up(timeout_ms: i64) -> io::Result<bool> {
+    let (stdin, stdout) = (io::stdin(), io::stdout());
+    let mut fds = [
+        PollFd::new(&stdin, PollFlags::PRI),
+        PollFd::new(&stdout, PollFlags::PRI),
+    ];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: timeout_ms * 1_000_000,
+    };
+    match poll(&mut fds, Some(&timeout)) {
+        Ok(0) | Err(Errno::INTR) => return Ok(false),
+        Ok(_) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let lost = PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
+    if fds.iter().any(|fd| fd.revents().intersects(lost)) {
+        return Ok(true);
+    }
+    // Priority data alone (no terminal sends it): wait out the timeout
+    // rather than poll again at once.
+    std::thread::sleep(Duration::from_millis(timeout_ms.unsigned_abs()));
+    Ok(false)
 }
 
 fn readable(timeout_ms: i64) -> io::Result<bool> {
