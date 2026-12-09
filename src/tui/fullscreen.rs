@@ -59,7 +59,10 @@
 //! the terminals stop being ours (a SIGSTOP, then a continue in the
 //! background) waits, unread, until they are ours again. In the
 //! foreground or not, either terminal hanging up ends the wait with an
-//! error, input queued or not.
+//! error. A hung-up display is lost, not another group's: input that is
+//! still ours (and needs no display to check that) is then read only as
+//! far as what had already arrived, through the first paste end, and
+//! nothing more is waited for.
 mod job;
 
 pub(crate) use job::{Job, job, original_mask};
@@ -264,7 +267,10 @@ impl Owner {
     /// to be ours again; with nothing held there is nothing to wait for.
     /// One wait serves both states: a hangup of either terminal ends it (an
     /// error) whether or not they are ours, readiness is asked for only
-    /// while both are, and both are checked again before the read.
+    /// while both are, and both are checked again before the read. Once the
+    /// display is lost (see [`Standing::Lost`]), input is read only while
+    /// it is still ours, never waited for, and no further than the bytes
+    /// queued when the loss was seen.
     pub(crate) fn exit(&mut self) -> io::Result<()> {
         let settled = if self.owned { self.settle() } else { Ok(()) };
         settled.and(self.hand_back())
@@ -276,28 +282,55 @@ impl Owner {
         }
         let mut buf = [0u8; 64];
         let mut discard = Vec::new();
+        // Set once the display is seen lost: how much more input may be
+        // read, which is at most what had already arrived then.
+        let mut left: Option<usize> = None;
         loop {
             let waiting = self.decoder.held() != Held::Nothing;
-            let ours = both_ours()?;
-            if !ours && !waiting {
-                return Ok(());
+            let input = standing(io::stdin())?;
+            if input == Standing::Lost {
+                return Err(Errno::IO.into());
             }
-            // One wait, in the foreground or not: a hangup of either
-            // terminal ends it (once what already arrived on a live input
-            // is read); input is waited for only while both are ours.
-            match watch(ours, if waiting { HELD_WAIT_MS } else { 0 })? {
-                Watched::Lost => return Err(Errno::IO.into()),
-                Watched::Quiet if waiting => continue,
-                Watched::Quiet => return Ok(()),
-                Watched::Readable => {}
+            let display = match left {
+                Some(_) => Standing::Lost,
+                None => standing(io::stdout())?,
+            };
+            if display == Standing::Lost && left.is_none() {
+                left = Some(self.queued_past_loss(input)?);
             }
-            // Ready, perhaps after a stop: check again before the read.
-            if !both_ours()? {
-                continue;
+            if let Some(left) = left {
+                // No display: input alone decides, and nothing is waited
+                // for. Its own foreground is checked again at the read.
+                if left == 0 || input != Standing::Ours || !readable(0)? {
+                    return Err(Errno::IO.into());
+                }
+            } else {
+                let ours = [input, display] == [Standing::Ours; 2];
+                if !ours && !waiting {
+                    return Ok(());
+                }
+                // One wait, in the foreground or not: a hangup of either
+                // terminal ends it (the next pass tells which); input is
+                // waited for only while both are ours.
+                match watch(ours, if waiting { HELD_WAIT_MS } else { 0 })? {
+                    Watched::Lost => continue,
+                    Watched::Quiet if waiting => continue,
+                    Watched::Quiet => return Ok(()),
+                    Watched::Readable => {}
+                }
+                // Ready, perhaps after a stop or a hangup: check again
+                // before the read.
+                if [standing(io::stdin())?, standing(io::stdout())?] != [Standing::Ours; 2] {
+                    continue;
+                }
             }
             let cap = self.decoder.read_cap().min(buf.len());
+            let cap = left.map_or(cap, |left| cap.min(left));
             match self.read_ours(&mut buf[..cap])? {
                 Ok(n) => {
+                    if let Some(left) = &mut left {
+                        *left -= n;
+                    }
                     self.decoder.push(&buf[..n], &mut discard);
                     if discard.iter().any(|e| matches!(e, Event::Paste(_))) {
                         return Ok(());
@@ -311,12 +344,24 @@ impl Owner {
         }
     }
 
+    /// With the display lost, how many more bytes of input may be read: what
+    /// had already arrived, if input is ours and its read is checked without
+    /// the display (a lent input's foreground is the display's); else none.
+    fn queued_past_loss(&self, input: Standing) -> io::Result<usize> {
+        if input != Standing::Ours || self.lent == (true, false) {
+            return Ok(0);
+        }
+        let queued = rustix::io::ioctl_fionread(io::stdin())?;
+        Ok(usize::try_from(queued).unwrap_or(usize::MAX))
+    }
+
     /// Restore the terminal, for an exit or a stop. Every step is attempted
     /// and the first error returned. The display is reset only while it is
     /// still ours, and input's settings restored only while input is: from
     /// the background either step could stop the process or reach another
-    /// job's screen. A terminal that cannot answer whether it is ours is
-    /// left alone (its error returned). Neither depends on the other.
+    /// job's screen. A hung-up display is not written to, and a terminal
+    /// that cannot answer whether it is ours is left alone (its error
+    /// returned). Neither depends on the other.
     pub(crate) fn hand_back(&mut self) -> io::Result<()> {
         if !self.owned {
             return Ok(());
@@ -326,7 +371,7 @@ impl Owner {
         self.decoder.forget_ordinary();
         let modes = std::mem::take(&mut self.modes);
         let mut first: Option<io::Error> = None;
-        if kept(&mut first, display_ours()) == Some(true) {
+        if kept(&mut first, standing(io::stdout())) == Some(Standing::Ours) {
             modes.reset(&mut io::stdout(), &mut first);
         }
         let input = kept(&mut first, input_ours()) == Some(true);
@@ -502,6 +547,39 @@ fn read_controlling(buf: &mut [u8]) -> io::Result<rustix::io::Result<usize>> {
     Ok(read)
 }
 
+/// What a terminal is to this owner now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Standing {
+    /// Ours (see [`ours`]).
+    Ours,
+    /// Another group's foreground, which a stop or a continue can change.
+    Others,
+    /// Hung up: lost for good, never ours again.
+    Lost,
+}
+
+/// Whether `terminal` hung up, or else [`ours`]. A failure to answer that
+/// is not a hangup stays an error.
+fn standing(terminal: impl AsFd) -> io::Result<Standing> {
+    let terminal = terminal.as_fd();
+    let mut fds = [PollFd::new(&terminal, PollFlags::PRI)];
+    match poll(&mut fds, Some(&Timespec::default())) {
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if fds[0].revents().intersects(LOST) {
+        return Ok(Standing::Lost);
+    }
+    Ok(if ours(terminal)? {
+        Standing::Ours
+    } else {
+        Standing::Others
+    })
+}
+
+/// What `poll` reports for a terminal that hung up (or a failed descriptor).
+const LOST: PollFlags = PollFlags::HUP.union(PollFlags::ERR).union(PollFlags::NVAL);
+
 /// `terminal` is lent: not our controlling terminal, so no job control
 /// applies to it (see [`ours`]).
 fn lent(terminal: impl AsFd) -> bool {
@@ -510,10 +588,9 @@ fn lent(terminal: impl AsFd) -> bool {
 
 /// What [`watch`] saw.
 enum Watched {
-    /// Either terminal hung up (or its descriptor failed), and there is
-    /// nothing to read.
+    /// Either terminal hung up (or its descriptor failed).
     Lost,
-    /// Standard input has something to read (even if the display is lost).
+    /// Standard input has something to read.
     Readable,
     /// Neither, within the timeout.
     Quiet,
@@ -545,18 +622,11 @@ fn watch(read: bool, timeout_ms: i64) -> io::Result<Watched> {
         Ok(_) => {}
         Err(error) => return Err(error.into()),
     }
-    let lost = PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
-    let [input, display] = fds.map(|fd| fd.revents());
-    if input.intersects(lost) {
+    if fds.iter().any(|fd| fd.revents().intersects(LOST)) {
         return Ok(Watched::Lost);
     }
-    // Input that has already arrived is still read past a lost display:
-    // a queued paste is consumed through its end, but none is waited for.
-    if read && input.contains(PollFlags::IN) {
+    if read && fds[0].revents().contains(PollFlags::IN) {
         return Ok(Watched::Readable);
-    }
-    if display.intersects(lost) {
-        return Ok(Watched::Lost);
     }
     // Priority data alone: wait out the timeout rather than poll again at
     // once.

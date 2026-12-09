@@ -110,7 +110,9 @@ terminal closes. Reading the rest of a paste at an exit follows the same
 foreground rule as any other read: if the job is stopped by SIGSTOP and
 continued in the background meanwhile, it waits for the foreground to
 read on. Either terminal hanging up, in the foreground or not, ends
-that wait. SIGKILL or an abort skips the restore. When the display is
+that wait. When the display hangs up, input already queued on a
+foreground input terminal is still read through the paste's end; nothing
+that arrives later is read. SIGKILL or an abort skips the restore. When the display is
 lost, only the input terminal's settings are guaranteed to be restored.
 
 ## CLI verification
