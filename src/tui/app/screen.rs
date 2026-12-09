@@ -78,6 +78,9 @@ mod unix {
         // The terminal stayed taken while another group had its foreground:
         // whatever that group drew is on the screen.
         let mut parted = false;
+        // Standard input was found readable and not yet read: it is read
+        // on a pass that finds both terminals ours.
+        let mut readable = false;
         loop {
             if app.exiting() || interrupted() {
                 return Ok(());
@@ -150,16 +153,23 @@ mod unix {
                     dirty = false;
                 }
             }
+            if live && std::mem::take(&mut readable) {
+                let open = owner.read(&mut events, &interrupted, &handoff)?;
+                dispatch(app, &mut events, &interrupted)?;
+                dirty = true;
+                if !open {
+                    return Ok(());
+                }
+                input.arm();
+                continue;
+            }
             tokio::select! {
+                // Not read here: by the time it is ready, the terminals may
+                // no longer be ours (a SIGSTOP while waiting, then a
+                // continue in the background). The next pass checks first.
                 ready = input.ready(), if live => {
                     ready?;
-                    let open = owner.read(&mut events, &interrupted, &handoff)?;
-                    dispatch(app, &mut events, &interrupted)?;
-                    dirty = true;
-                    if !open {
-                        return Ok(());
-                    }
-                    input.arm();
+                    readable = true;
                 }
                 changed = app.update() => dirty |= changed,
                 _ = look.tick() => {}
