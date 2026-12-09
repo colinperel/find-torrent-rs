@@ -31,9 +31,12 @@
 //! process was stopped (a write held up by a full display, say) can finish
 //! once it is continued; with TOSTOP set, the kernel can instead stop it
 //! again until the foreground. Input is read one capped read at a time,
-//! each after its own check, so a paste spanning a stop is read no further
-//! until both are ours again. Giving back restores each one that is still
-//! ours, independently, so a lost display or one no longer ours never
+//! each right after its own check, so a paste spanning a stop is read no
+//! further until both are ours again. A stop landing between a check and
+//! its read lets that one capped read through: from the background, a
+//! controlling input stops the process again (SIGTTIN) until the
+//! foreground. Giving back restores each one that is still ours,
+//! independently, so a lost display or one no longer ours never
 //! leaves the input raw.
 //!
 //! Reads: no read extends past a paste's closing marker, and the events of
@@ -94,6 +97,9 @@ pub(crate) struct Owner {
     modes: Modes,
     /// A paste end was read while a handoff was pending: read no further.
     boundary: bool,
+    /// Standard input and the display, each lent (see [`lent`]), as found
+    /// on taking: neither ever changes.
+    lent: (bool, bool),
 }
 
 impl Owner {
@@ -106,6 +112,7 @@ impl Owner {
             owned: false,
             modes: Modes::default(),
             boundary: false,
+            lent: (false, false),
         };
         owner.acquire()?;
         Ok(owner)
@@ -134,6 +141,7 @@ impl Owner {
             Some(cooked) => cooked.clone(),
             None => self.cooked.insert(tcgetattr(io::stdin())?).clone(),
         };
+        self.lent = (lent(io::stdin()), lent(io::stdout()));
         let mut raw = cooked;
         raw.make_raw();
         tcsetattr(io::stdin(), OptionalActions::Now, &raw)?;
@@ -149,6 +157,9 @@ impl Owner {
     /// cannot extend past a paste's closing marker; the decoder keeps what
     /// it has not yet framed, for the next call. One read per call lets the
     /// caller check that both terminals are still ours before each one.
+    /// Its foreground part is repeated here, last, just before the read, so
+    /// nothing else (the readiness poll included) comes between it and the
+    /// read.
     /// `exit` (an exit is pending) is checked before reading outside a
     /// paste, so input after it stays unread. `handoff` (an exit or a stop
     /// is pending) is checked when a read ends a paste: if so, that end is
@@ -171,6 +182,18 @@ impl Owner {
         }
         let mut buf = [0u8; 64];
         let cap = self.decoder.read_cap().min(buf.len());
+        // Only the controlling terminal, standard input or the display or
+        // both, can stop being ours (a lent one was checked this pass, for
+        // failure), so one check covers both. A stop landing after it can
+        // still let this one read through, but no other.
+        let ours = match self.lent {
+            (false, _) => input_ours()?,
+            (true, false) => display_ours()?,
+            (true, true) => true,
+        };
+        if !ours {
+            return Ok(Read::NotOurs);
+        }
         match rustix::io::read(io::stdin(), &mut buf[..cap]) {
             Ok(0) | Err(Errno::IO) => Ok(Read::End),
             Ok(n) => {
@@ -285,6 +308,8 @@ pub(crate) enum Read {
     /// Not read: an exit is pending outside a paste, or the handoff
     /// boundary was read.
     Deferred,
+    /// Not read: a terminal stopped being ours since the caller's check.
+    NotOurs,
     /// Input ended.
     End,
 }
@@ -404,6 +429,12 @@ fn ours(terminal: impl AsFd) -> io::Result<bool> {
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+/// `terminal` is lent: not our controlling terminal, so no job control
+/// applies to it (see [`ours`]).
+fn lent(terminal: impl AsFd) -> bool {
+    tcgetpgrp(terminal.as_fd()) == Err(Errno::NOTTY)
 }
 
 fn readable(timeout_ms: i64) -> io::Result<bool> {

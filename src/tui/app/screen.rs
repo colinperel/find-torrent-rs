@@ -146,7 +146,8 @@ mod unix {
                 // held prefix or paste defers the stop.
                 match owner.read(&mut events, &interrupted, &handoff)? {
                     Read::End => return Ok(()),
-                    Read::Consumed => {}
+                    // The next pass finds which terminal is not ours.
+                    Read::Consumed | Read::NotOurs => {}
                     Read::Idle | Read::Deferred => {
                         if owner.held() == Held::Nothing {
                             // The input terminal is restored even if the
@@ -184,7 +185,9 @@ mod unix {
                     // paste, say), read on a later pass after its check.
                     match owner.read(&mut events, &interrupted, &handoff)? {
                         Read::End => return Ok(()),
-                        Read::Consumed => {
+                        // Read again, or once ours again: the next pass
+                        // checks which.
+                        Read::Consumed | Read::NotOurs => {
                             readable = true;
                             continue;
                         }
