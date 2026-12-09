@@ -137,6 +137,7 @@ pub(super) mod tests {
         b"\x1b[\x1b\x1bx",
         b"a\x1b\x1b\x1b[200~p\x1b[201~\x1b",
         b"\x1b[27u\x1b[121;2u\x1b\x07\x07\x1b[?1u\x1b[?62;22c",
+        b"\x1b[<0;156;6M\x1b[<32;156;11M\x1b[<0;156;11my\x1b[200~\x1b[<0;1;1M\x1b[201~",
     ];
 
     /// Reads sized at most `read_cap` never contain a byte after a

@@ -140,7 +140,7 @@ impl ColumnLayout {
             + if show_age { TuiWidth::AGE_CELLS + 1 } else { 0 }
             + 6
             + 1
-            + usize::from(show_library); // gaps, scrollbar, flush library mark
+            + usize::from(show_library); // gaps, right padding, flush library mark
         if show_protocol {
             fixed += if proto_word { 8 } else { 2 };
         }

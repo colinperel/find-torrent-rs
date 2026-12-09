@@ -1,5 +1,6 @@
 //! The fullscreen interface's terminal owner on Unix: raw input, alternate
-//! screen, bracketed paste, hidden cursor, and one pushed keyboard mode.
+//! screen, bracketed paste, hidden cursor, one pushed keyboard mode, and
+//! pointer reports for the results table.
 //!
 //! Keyboard: nothing is asked of the terminal, so no reply can reach the
 //! app or the shell. Entering pushes the kitty keyboard flag that reports
@@ -8,6 +9,11 @@
 //! switching back. A terminal that implements it sends Esc as `CSI 27 u`,
 //! decoded at once; others ignore both and send a raw ESC, which is held
 //! until the next byte (see [`crate::tui::decode`]).
+//!
+//! Pointer: entering sets normal tracking (`CSI ? 1000 h`: presses,
+//! releases and the wheel, never motion) in SGR form (`CSI ? 1006 h`);
+//! leaving resets both whenever either may have been written, even by a
+//! write that failed part way.
 //!
 //! Ownership: the terminal is standard input, read and made raw, and
 //! standard output, the display: one terminal or two. Each is read,
@@ -61,7 +67,9 @@ use std::{
     sync::mpsc,
     thread::JoinHandle,
 };
-use termina::escape::csi::{Csi, Keyboard, KittyKeyboardFlags};
+use termina::escape::csi::{
+    Csi, DecPrivateMode, DecPrivateModeCode, Keyboard, KittyKeyboardFlags, Mode,
+};
 
 /// While a paste or a paste-start prefix is held at an exit, how long each
 /// wait for the rest of it lasts before waiting again.
@@ -74,8 +82,8 @@ pub(crate) struct Owner {
     decoder: Decoder,
     /// Input is raw and the modes were requested by this owner.
     owned: bool,
-    /// The keyboard-flags entry reached the terminal (its write was flushed).
-    pushed: bool,
+    /// What the display was asked for, to undo on leaving.
+    modes: Modes,
     /// A paste end was read while a handoff was pending: read no further.
     boundary: bool,
 }
@@ -88,7 +96,7 @@ impl Owner {
             cooked: None,
             decoder: Decoder::default(),
             owned: false,
-            pushed: false,
+            modes: Modes::default(),
             boundary: false,
         };
         owner.acquire()?;
@@ -127,18 +135,7 @@ impl Owner {
         raw.make_raw();
         tcsetattr(io::stdin(), OptionalActions::Now, &raw)?;
         self.owned = true;
-        let mut out = io::stdout();
-        let modes = (|| -> io::Result<()> {
-            execute!(out, EnterAlternateScreen)?;
-            // After the switch, so the entry lands on the alternate screen's
-            // stack and is popped from the same stack.
-            let flags = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES;
-            write!(out, "{}", Csi::Keyboard(Keyboard::PushFlags(flags)))?;
-            out.flush()?;
-            self.pushed = true;
-            execute!(out, EnableBracketedPaste, Hide)
-        })();
-        if let Err(error) = modes {
+        if let Err(error) = self.modes.set(&mut io::stdout()) {
             let _ = self.hand_back();
             return Err(error);
         }
@@ -256,28 +253,10 @@ impl Owner {
         self.owned = false;
         self.boundary = false;
         self.decoder.forget_ordinary();
-        // Never pop an entry this owner is not sure it pushed.
-        let pushed = std::mem::take(&mut self.pushed);
+        let modes = std::mem::take(&mut self.modes);
         let mut first: Option<io::Error> = None;
         if kept(&mut first, display_ours()) == Some(true) {
-            let mut out = io::stdout();
-            if pushed {
-                kept(
-                    &mut first,
-                    write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1)))
-                        .and_then(|()| out.flush()),
-                );
-            }
-            kept(
-                &mut first,
-                execute!(
-                    out,
-                    DisableBracketedPaste,
-                    ResetColor,
-                    Show,
-                    LeaveAlternateScreen
-                ),
-            );
+            modes.reset(&mut io::stdout(), &mut first);
         }
         let input = kept(&mut first, input_ours()) == Some(true);
         if let Some(cooked) = self.cooked.as_ref().filter(|_| input) {
@@ -297,6 +276,80 @@ impl Drop for Owner {
     /// An unwind or an early return: best effort, never panics.
     fn drop(&mut self) {
         let _ = self.exit();
+    }
+}
+
+/// The display modes one take asked for, each recorded so that leaving
+/// undoes exactly what may have reached the display.
+#[derive(Default)]
+struct Modes {
+    /// The keyboard-flags entry reached the terminal (its write was flushed).
+    pushed: bool,
+    /// Pointer reporting may have been set (its write was begun).
+    pointer: bool,
+}
+
+/// Pointer reporting: normal tracking in SGR form. Set in this order and
+/// reset in the reverse.
+const POINTER: [DecPrivateModeCode; 2] = [
+    DecPrivateModeCode::MouseTracking,
+    DecPrivateModeCode::SGRMouse,
+];
+
+fn pointer(out: &mut impl Write, set: bool) -> io::Result<()> {
+    let mut modes = POINTER.map(DecPrivateMode::Code);
+    if !set {
+        modes.reverse();
+    }
+    for mode in modes {
+        let mode = if set {
+            Mode::SetDecPrivateMode(mode)
+        } else {
+            Mode::ResetDecPrivateMode(mode)
+        };
+        write!(out, "{}", Csi::Mode(mode))?;
+    }
+    out.flush()
+}
+
+impl Modes {
+    /// Ask `out` for every mode, recording each as it goes.
+    fn set(&mut self, out: &mut impl Write) -> io::Result<()> {
+        execute!(out, EnterAlternateScreen)?;
+        // After the switch, so the entry lands on the alternate screen's
+        // stack and is popped from the same stack.
+        let flags = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES;
+        write!(out, "{}", Csi::Keyboard(Keyboard::PushFlags(flags)))?;
+        out.flush()?;
+        self.pushed = true;
+        // Resetting a mode never set is harmless; leaving one set is not.
+        self.pointer = true;
+        pointer(out, true)?;
+        execute!(out, EnableBracketedPaste, Hide)
+    }
+
+    /// Undo them on `out`: every step is attempted, the first error kept.
+    fn reset(self, out: &mut impl Write, first: &mut Option<io::Error>) {
+        // Never pop an entry this owner is not sure it pushed.
+        if self.pushed {
+            kept(
+                first,
+                write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1))).and_then(|()| out.flush()),
+            );
+        }
+        if self.pointer {
+            kept(first, pointer(out, false));
+        }
+        kept(
+            first,
+            execute!(
+                out,
+                DisableBracketedPaste,
+                ResetColor,
+                Show,
+                LeaveAlternateScreen
+            ),
+        );
     }
 }
 
@@ -419,6 +472,80 @@ impl Drop for Readiness {
         self.ready.close();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vt100::{MouseProtocolEncoding, MouseProtocolMode};
+
+    /// A display that takes `room` bytes, then fails every write.
+    struct Display {
+        room: usize,
+        written: Vec<u8>,
+    }
+
+    impl Write for Display {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::Error::other("display lost"));
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            self.written.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// However much of a take's writes reached the display before they
+    /// failed, leaving resets every mode, pointer reporting included, and
+    /// pops the keyboard entry only if all of it was pushed.
+    #[test]
+    fn leaving_undoes_a_take_that_failed_part_way() {
+        let mut whole = Vec::new();
+        Modes::default().set(&mut whole).unwrap();
+        let text = String::from_utf8(whole.clone()).unwrap();
+        assert!(text.contains("\x1b[?1000h\x1b[?1006h"), "{text:?}");
+        let push = "\x1b[>1u";
+        for room in 0..=whole.len() {
+            let mut display = Display {
+                room,
+                written: Vec::new(),
+            };
+            let mut modes = Modes::default();
+            assert_eq!(modes.set(&mut display).is_ok(), room == whole.len());
+            let taken = display.written;
+            let mut left = Vec::new();
+            let mut first = None;
+            modes.reset(&mut left, &mut first);
+            assert!(first.is_none());
+            let mut parser = vt100::Parser::default();
+            parser.process(&taken);
+            parser.process(&left);
+            let screen = parser.screen();
+            let state = (
+                screen.mouse_protocol_mode(),
+                screen.mouse_protocol_encoding(),
+                screen.alternate_screen(),
+                screen.bracketed_paste(),
+                screen.hide_cursor(),
+            );
+            let none = (
+                MouseProtocolMode::None,
+                MouseProtocolEncoding::Default,
+                false,
+                false,
+                false,
+            );
+            assert_eq!(state, none, "{room} of {} bytes", whole.len());
+            let pushed = String::from_utf8_lossy(&taken).contains(push);
+            let popped = String::from_utf8_lossy(&left).matches("\x1b[<1u").count();
+            assert_eq!(popped, usize::from(pushed), "{room} bytes");
         }
     }
 }

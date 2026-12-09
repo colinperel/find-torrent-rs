@@ -51,6 +51,9 @@ const CTRL_Q: &str = "\x11";
 const HELP: &str = "keyboard shortcuts";
 const PUSH: &str = "\x1b[>1u";
 const POP: &str = "\x1b[<1u";
+/// Normal pointer tracking in SGR form, and its reset.
+const POINTER_ON: &str = "\x1b[?1000h\x1b[?1006h";
+const POINTER_OFF: &str = "\x1b[?1006l\x1b[?1000l";
 const LEAVE_ALT: &str = "\x1b[?1049l";
 static SPAWN: Mutex<()> = Mutex::new(());
 
@@ -472,8 +475,8 @@ impl Session {
     }
 
     /// The terminal as the program found it: the same attributes, the
-    /// alternate screen, bracketed paste and the keyboard entry left, the
-    /// cursor shown.
+    /// alternate screen, bracketed paste, pointer reports and the keyboard
+    /// entry left, the cursor shown.
     fn assert_restored(&mut self) {
         while self.pump(&TICK) {}
         assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
@@ -493,6 +496,17 @@ impl Session {
         let pop = output.rfind(POP).expect("no keyboard pop");
         assert!(pop < output.rfind(LEAVE_ALT).unwrap());
         assert_eq!(output.matches(PUSH).count(), output.matches(POP).count());
+        assert_eq!(screen.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        assert_eq!(
+            screen.mouse_protocol_encoding(),
+            vt100::MouseProtocolEncoding::Default
+        );
+        let off = output.rfind(POINTER_OFF).expect("no pointer reset");
+        assert!(off < output.rfind(LEAVE_ALT).unwrap());
+        assert_eq!(
+            output.matches(POINTER_ON).count(),
+            output.matches(POINTER_OFF).count()
+        );
     }
 
     fn wait(&mut self) -> ExitStatus {
@@ -581,6 +595,7 @@ fn an_external_stop_hands_back_a_cooked_terminal_and_resuming_repaints() {
     session.resume();
     session.until("the help again", |s| s.contains(HELP));
     assert!(String::from_utf8_lossy(&session.output).contains(PUSH));
+    assert!(String::from_utf8_lossy(&session.output).contains(POINTER_ON));
     session.send(CTRL_Q);
     session.until_reported("EXIT Some(0)");
     session.assert_restored();

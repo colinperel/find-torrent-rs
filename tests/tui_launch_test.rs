@@ -2,6 +2,8 @@
 //! replace the successful search's header. All IO is private or loopback.
 #[path = "tui_launch/resize.rs"]
 mod resize;
+#[path = "tui_launch/results_pointer.rs"]
+mod results_pointer;
 #[path = "support/server.rs"]
 mod server;
 #[path = "tui_launch/up_next.rs"]

@@ -4,7 +4,7 @@ use super::presentation::{
     ACCENT, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH,
     REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING, color_style, draw_line,
     ellipsize_line, line_width, protocol_text, quality_cell, release_quality, resolution,
-    scrollbar, shared_title_prefix, sort_header, title_cell,
+    shared_title_prefix, sort_header, title_cell,
 };
 use crate::{
     formatting::{cell_len, compact_size, ellipsize, grouped, human_age, terminal_text},
@@ -519,8 +519,10 @@ impl PreparedTable {
         }
         let body = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
         let visible = usize::from(body.height);
-        let count = self.rows.len();
-        let offset = offset.min(count.saturating_sub(visible));
+        let offset = offset.min(self.rows.len().saturating_sub(visible));
+        // The last column is right padding, never painted: no row's cell
+        // and no scrollbar, so the columns stay put whether or not the
+        // rows overflow.
         let row_area = |y| Rect::new(area.x, y, area.width.saturating_sub(1), 1);
         draw_line(buf, row_area(area.y), &self.header, no_color);
         for (i, row) in self.rows.iter().skip(offset).take(visible).enumerate() {
@@ -542,6 +544,5 @@ impl PreparedTable {
                 draw_line(buf, rect, row, no_color);
             }
         }
-        scrollbar(buf, body, offset, count, no_color);
     }
 }

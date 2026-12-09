@@ -40,6 +40,21 @@ byte may complete an Alt chord or begin a paste marker. Use Ctrl+G for an
 immediate Back on either kind of terminal. Ctrl+C and Ctrl+Q request quit;
 Ctrl+Z is not a fullscreen key binding.
 
+The results table has no visible scrollbar: its last column is blank
+padding, so Age stays in place whether or not the rows overflow. The
+wheel over the table scrolls it two rows a notch without moving the
+cursor; moving the cursor brings it back into view. A left press on the
+table focuses it, keeping any query or filter draft, and the release on a
+row moves the cursor there, or opens or closes the details on the
+cursor's row, as Enter does. The header and the padding are no row's.
+Nothing under a dialog, an open dropdown, or a notice takes the mouse, and
+pointer input never picks, grabs, copies, or opens a page. For this the
+interface asks for press-and-release mouse reports in SGR form (modes
+1000 and 1006, never motion) whenever it takes the terminal, and resets
+both whenever it hands the terminal back, so a mode set before it
+started is off afterwards. While it runs, the terminal's own text
+selection needs the terminal's bypass modifier (often Shift).
+
 The standalone interface restores the terminal before stopping on an
 external SIGTSTP. On foreground resume it repaints the same dialog. If
 input and display are on different terminals, it checks both before
@@ -149,6 +164,14 @@ If the input decoder receives `y` with extra keyboard-protocol metadata
 (such as a press-event field), it can deliver the same unmodified key as
 plain `y`: it confirms, even where the Python TUI reads the sequence as
 text. A multiplexer can also discard a modifier before the app sees it.
+
+Pointer input acts only on the results table, and only for the left
+button and the plain wheel. A release counts only after a fresh left
+press on the table: the Python TUI also counts a release with no press
+of its own, after earlier presses on the table, as a click, takes right
+and middle presses as left ones, and shades the row under a hovering
+pointer. It requests any-motion reports (1003) and urxvt coordinates
+(1015) as well.
 
 Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice,
 read once per process. Third-party notices for the adapted width tables and date

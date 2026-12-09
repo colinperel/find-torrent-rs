@@ -266,6 +266,47 @@ mod tests {
         }
     }
 
+    /// SGR (1006) pointer reports are pointer events with zero-based cells,
+    /// never keys; inside a paste they are text.
+    #[test]
+    fn sgr_pointer_reports_are_pointer_events() {
+        use crossterm::event::{
+            MouseButton::{Left, Right},
+            MouseEvent, MouseEventKind as K,
+        };
+        let at = |kind, column, row, modifiers| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            })
+        };
+        assert_eq!(
+            whole(
+                b"\x1b[<0;31;6M\x1b[<32;156;11M\x1b[<0;156;11m\x1b[<35;3;4M\x1b[<65;3;4M\
+                  \x1b[<64;156;4M\x1b[<2;3;4M\x1b[<69;3;4M"
+            ),
+            [
+                at(K::Down(Left), 30, 5, M::NONE),
+                at(K::Drag(Left), 155, 10, M::NONE),
+                at(K::Up(Left), 155, 10, M::NONE),
+                at(K::Moved, 2, 3, M::NONE),
+                at(K::ScrollDown, 2, 3, M::NONE),
+                at(K::ScrollUp, 155, 3, M::NONE),
+                at(K::Down(Right), 2, 3, M::NONE),
+                at(K::ScrollDown, 2, 3, M::SHIFT),
+            ]
+        );
+        assert_eq!(
+            whole(b"\x1b[200~\x1b[<0;1;1M\x1b[201~y"),
+            [
+                Event::Paste("\x1b[<0;1;1M".into()),
+                key(KeyCode::Char('y'), M::NONE)
+            ]
+        );
+    }
+
     #[test]
     fn large_pastes_decode_in_one_event() {
         let mut stream = START.to_vec();

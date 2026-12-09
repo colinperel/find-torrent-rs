@@ -1,0 +1,752 @@
+//! The results table without a visible scrollbar: a blank right padding
+//! cell keeps Age in place, and pointer input follows the Python oracle's
+//! table (45a2ec8), recorded with real wire reports on the same fixture at
+//! 156x46 (41 rows, details open). The one deliberate difference: a release
+//! counts only after a fresh left press on the table.
+use super::*;
+use axum::{body::Bytes, routing::post};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::style::{Color, Modifier};
+
+const WIDTH: u16 = 156;
+const HEIGHT: u16 = 46;
+/// The right padding cell's column.
+const PAD: u16 = WIDTH - 1;
+/// A column inside the Title cells.
+const CONTENT: u16 = 30;
+
+struct Fixture {
+    _server: server::Server,
+    searches: Arc<AtomicUsize>,
+    grabs: Arc<AtomicUsize>,
+    app: App,
+    screen: Terminal<TestBackend>,
+    _root: tempfile::TempDir,
+}
+
+/// The oracle's BIG_RELEASES: 320 grabbable torrents, shown 41 at a time.
+async fn big(no_color: bool) -> Fixture {
+    let searches = Arc::new(AtomicUsize::new(0));
+    let grabs = Arc::new(AtomicUsize::new(0));
+    let (s, g) = (searches.clone(), grabs.clone());
+    let search = move || {
+        s.fetch_add(1, Ordering::SeqCst);
+        async {
+            Json(
+                (0..320)
+                    .map(|i| {
+                        json!({
+                            "title": format!("Browse.Film.{i:03}.1080p.WEB-DL.x265.AAC"),
+                            "protocol": "torrent", "seeders": 2000 + i * 13,
+                            "size": 2_000_000_000_u64, "indexer": "The Pirate Bay",
+                            "indexerId": 1, "infoHash": format!("BIG{i:04}"),
+                            "guid": format!("magnet:?xt=urn:btih:BIG{i:04}"),
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+    };
+    let grab = move |_: Bytes| {
+        g.fetch_add(1, Ordering::SeqCst);
+        async { StatusCode::NO_CONTENT }
+    };
+    let server = server::Server::start(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async { Json(json!([{"id":1,"name":"The Pirate Bay","enable":true}])) }),
+            )
+            .route("/api/v1/search", get(search).merge(post(grab))),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    // As the wire probe runs it: empty movie and TV libraries, default filters.
+    let mut settings = settings(&server.url, root.path());
+    for (dir, name) in [
+        (&mut settings.movies_dir, "movies"),
+        (&mut settings.tv_dir, "tv"),
+    ] {
+        let path = root.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        *dir = Some(path);
+    }
+    let filters =
+        LaunchFilters::resolve(&Default::default(), &settings.defaults, false, true, None);
+    let launch = Launch {
+        query: "big".into(),
+        browse: false,
+        indexer: None,
+        limit: 50.into(),
+        show: Some(41.into()),
+        kind_explicit: false,
+        no_color,
+        filters,
+    };
+    let mut app = App::new(
+        launch,
+        settings,
+        LinkSession::default(),
+        tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let mut screen = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).unwrap();
+    app.mount(Rect::new(0, 0, WIDTH, HEIGHT)).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let painted = paint(&mut app, &mut screen);
+            if painted.contains("41 of 320") && !painted.contains("Esc cancels") {
+                break;
+            }
+            app.update().await;
+        }
+    })
+    .await
+    .expect("41 settled rows");
+    let mut f = Fixture {
+        _server: server,
+        searches,
+        grabs,
+        app,
+        screen,
+        _root: root,
+    };
+    f.press(KeyCode::Enter);
+    assert_eq!(f.details().as_deref(), Some("BIG0319"), "details open");
+    f
+}
+
+impl Fixture {
+    fn paint(&mut self) -> Vec<String> {
+        paint(&mut self.app, &mut self.screen)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+    fn header(&mut self) -> u16 {
+        let lines = self.paint();
+        let y = lines
+            .iter()
+            .position(|l| l.contains("Title") && l.contains("Age"))
+            .expect("table header");
+        u16::try_from(y).unwrap()
+    }
+    fn pointer(&mut self, kind: MouseEventKind, column: u16, row: u16) {
+        self.pointer_with(kind, column, row, KeyModifiers::NONE);
+    }
+    fn pointer_with(
+        &mut self,
+        kind: MouseEventKind,
+        column: u16,
+        row: u16,
+        modifiers: KeyModifiers,
+    ) {
+        self.app
+            .event(Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers,
+            }))
+            .unwrap();
+    }
+    fn click(&mut self, column: u16, row: u16) {
+        self.pointer(MouseEventKind::Down(MouseButton::Left), column, row);
+        self.pointer(MouseEventKind::Up(MouseButton::Left), column, row);
+    }
+    fn press(&mut self, code: KeyCode) {
+        self.app.event(key(code)).unwrap();
+    }
+    /// The info hash the open details show, if they are open.
+    fn details(&mut self) -> Option<String> {
+        self.paint().iter().find_map(|l| {
+            let at = l.find("BIG")?;
+            Some(l[at..at + 7].to_owned())
+        })
+    }
+    fn query_focused(&mut self) -> bool {
+        self.paint().last().is_some_and(|l| l.contains("leave box"))
+    }
+    fn first_position(&mut self) -> String {
+        let y = usize::from(self.header()) + 1;
+        self.paint()[y]
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+    /// The probe's table state: the first and last rows on screen, the
+    /// highlighted cursor row (`-` when scrolled out), the details' hash,
+    /// and the limit. A row reads `position/BIG<film>`.
+    fn state(&mut self) -> String {
+        let lines = self.paint();
+        let h = usize::from(self.header());
+        let b = self.screen.backend().buffer().clone();
+        let mut rows = Vec::new();
+        let mut cursor = Vec::new();
+        for (y, line) in lines.iter().enumerate().skip(h + 1) {
+            let mut words = line.split_whitespace();
+            let (Some(Ok(position)), Some(Ok(film))) = (
+                words.next().map(str::parse::<u32>),
+                words.next().map(str::parse::<u32>),
+            ) else {
+                break;
+            };
+            let id = format!("{position}/BIG{film:04}");
+            if b[(18, u16::try_from(y).unwrap())]
+                .modifier
+                .contains(Modifier::REVERSED)
+            {
+                cursor.push(id.clone());
+            }
+            rows.push(id);
+        }
+        let joined = lines.join("\n");
+        let limit = ["41 of 320", "21 of 320"]
+            .into_iter()
+            .find(|l| joined.contains(l))
+            .unwrap_or("?");
+        format!(
+            "first={} last={} visible_cursor={} detail={} limit={limit}",
+            rows[0],
+            rows[rows.len() - 1],
+            if cursor.is_empty() {
+                "-".to_owned()
+            } else {
+                cursor.join(",")
+            },
+            self.details().unwrap_or_else(|| "-".into()),
+        )
+    }
+    /// Age's column, and the padding column blank and unstyled from the
+    /// header down through every body row on screen.
+    fn age_and_blank_padding(&mut self) -> usize {
+        let lines = self.paint();
+        let h = self.header();
+        let b = self.screen.backend().buffer();
+        for y in h..h + 37 {
+            let cell = &b[(PAD, y)];
+            assert_eq!(cell.symbol(), " ", "padding at row {y}");
+            assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset), "row {y}");
+            assert!(cell.modifier.is_empty(), "row {y}");
+        }
+        lines[usize::from(h)].find("Age").unwrap()
+    }
+    /// Neither a pick nor a grab, and the one search.
+    fn untouched(&mut self) {
+        let lines = self.paint();
+        assert!(!lines.iter().any(|l| l.contains("▪")), "a pick");
+        assert_eq!(self.searches.load(Ordering::SeqCst), 1);
+        assert_eq!(self.grabs.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// The probe's phases against the oracle's recorded states. The oracle
+/// counts the release after a stray one (which follows earlier padding
+/// presses) as a click; here it needs a fresh press, so that phase keeps
+/// the stray release's state.
+const ORACLE: &[(&str, &str)] = &[
+    (
+        "initial",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "virgin-content-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "reset-after-virgin",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "content-wheel-down",
+        "first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319",
+    ),
+    (
+        "content-wheel-up",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "padding-wheel-down",
+        "first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319",
+    ),
+    (
+        "padding-wheel-up",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "old-thumb-press",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "old-thumb-motion",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "old-thumb-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "old-track-below-press",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "old-track-below-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "stray-padding-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "unpaired-content-release-after-padding",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "reset-after-stray",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "different-content-press",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "different-content-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=5/BIG0315 detail=BIG0315",
+    ),
+    (
+        "same-row-padding-press",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=5/BIG0315 detail=BIG0315",
+    ),
+    (
+        "same-row-padding-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=5/BIG0315 detail=BIG0315",
+    ),
+    (
+        "same-row-content-press",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=5/BIG0315 detail=BIG0315",
+    ),
+    (
+        "same-row-content-release",
+        "first=1/BIG0319 last=41/BIG0279 visible_cursor=5/BIG0315 detail=-",
+    ),
+    (
+        "same-row-content-reopen",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=5/BIG0315 detail=BIG0315",
+    ),
+    (
+        "padding-to-content-motion",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=5/BIG0315 detail=BIG0315",
+    ),
+    (
+        "padding-to-content-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=8/BIG0312 detail=BIG0312",
+    ),
+    (
+        "content-to-padding-motion",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=8/BIG0312 detail=BIG0312",
+    ),
+    (
+        "content-to-padding-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=8/BIG0312 detail=BIG0312",
+    ),
+    (
+        "content-to-content-motion",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=8/BIG0312 detail=BIG0312",
+    ),
+    (
+        "content-to-content-release",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=7/BIG0313 detail=BIG0313",
+    ),
+    (
+        "g",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+    (
+        "G",
+        "first=6/BIG0314 last=41/BIG0279 visible_cursor=41/BIG0279 detail=BIG0279",
+    ),
+    (
+        "collapse",
+        "first=1/BIG0319 last=21/BIG0299 visible_cursor=1/BIG0319 detail=BIG0319",
+    ),
+];
+
+#[tokio::test]
+async fn the_oracle_phases_without_a_visible_bar() {
+    for no_color in [false, true] {
+        oracle_phases(no_color).await;
+    }
+}
+
+async fn oracle_phases(no_color: bool) {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Moved, ScrollDown, ScrollUp, Up};
+    let mut f = big(no_color).await;
+    let y = f.header() + 1;
+    let age = f.age_and_blank_padding();
+    let (x, c) = (PAD, CONTENT);
+    let mut got = Vec::new();
+    let mut state = |f: &mut Fixture, phase: &'static str| {
+        let state = f.state();
+        assert_eq!(f.age_and_blank_padding(), age, "{phase}: Age moved");
+        got.push((phase, state));
+    };
+    state(&mut f, "initial");
+    f.pointer(Up(Left), c, y + 4);
+    state(&mut f, "virgin-content-release");
+    f.press(KeyCode::Char('g'));
+    state(&mut f, "reset-after-virgin");
+    f.pointer(ScrollDown, c, y + 5);
+    state(&mut f, "content-wheel-down");
+    f.pointer(ScrollUp, c, y + 5);
+    state(&mut f, "content-wheel-up");
+    f.pointer(ScrollDown, x, y + 5);
+    state(&mut f, "padding-wheel-down");
+    f.pointer(ScrollUp, x, y + 5);
+    state(&mut f, "padding-wheel-up");
+    f.pointer(Moved, x, y);
+    f.pointer(Down(Left), x, y);
+    state(&mut f, "old-thumb-press");
+    f.pointer(Drag(Left), x, y + 5);
+    state(&mut f, "old-thumb-motion");
+    f.pointer(Up(Left), x, y + 5);
+    state(&mut f, "old-thumb-release");
+    f.pointer(Down(Left), x, y + 34);
+    state(&mut f, "old-track-below-press");
+    f.pointer(Up(Left), x, y + 34);
+    state(&mut f, "old-track-below-release");
+    f.pointer(Up(Left), x, y);
+    state(&mut f, "stray-padding-release");
+    f.pointer(Up(Left), c, y + 4);
+    state(&mut f, "unpaired-content-release-after-padding");
+    f.press(KeyCode::Char('g'));
+    state(&mut f, "reset-after-stray");
+    f.pointer(Down(Left), c, y + 4);
+    state(&mut f, "different-content-press");
+    f.pointer(Up(Left), c, y + 4);
+    state(&mut f, "different-content-release");
+    f.pointer(Down(Left), x, y + 4);
+    state(&mut f, "same-row-padding-press");
+    f.pointer(Up(Left), x, y + 4);
+    state(&mut f, "same-row-padding-release");
+    f.pointer(Down(Left), c, y + 4);
+    state(&mut f, "same-row-content-press");
+    f.pointer(Up(Left), c, y + 4);
+    state(&mut f, "same-row-content-release");
+    f.click(c, y + 4);
+    state(&mut f, "same-row-content-reopen");
+    f.pointer(Down(Left), x, y + 2);
+    f.pointer(Drag(Left), c, y + 7);
+    state(&mut f, "padding-to-content-motion");
+    f.pointer(Up(Left), c, y + 7);
+    state(&mut f, "padding-to-content-release");
+    f.pointer(Down(Left), c, y + 3);
+    f.pointer(Drag(Left), x, y + 8);
+    state(&mut f, "content-to-padding-motion");
+    f.pointer(Up(Left), x, y + 8);
+    state(&mut f, "content-to-padding-release");
+    f.pointer(Down(Left), c, y + 2);
+    f.pointer(Drag(Left), c, y + 6);
+    state(&mut f, "content-to-content-motion");
+    f.pointer(Up(Left), c, y + 6);
+    state(&mut f, "content-to-content-release");
+    f.press(KeyCode::Char('g'));
+    state(&mut f, "g");
+    f.press(KeyCode::Char('G'));
+    state(&mut f, "G");
+    f.press(KeyCode::Char('-'));
+    state(&mut f, "collapse");
+    let want: Vec<_> = ORACLE
+        .iter()
+        .map(|&(phase, state)| {
+            let limit = if phase == "collapse" { "21" } else { "41" };
+            (phase, format!("{state} limit={limit} of 320"))
+        })
+        .collect();
+    assert_eq!(got, want, "no_color={no_color}");
+    f.untouched();
+}
+
+/// The wheel moves the viewport two rows a notch anywhere on the table,
+/// header and padding included, and stops at either end; never the cursor
+/// or the details. A shifted or controlled wheel, a sideways one, and a
+/// wheel off the table do nothing; with fewer rows than the window there
+/// is nothing to scroll.
+#[tokio::test]
+async fn the_wheel_scrolls_only_the_viewport_and_stops_at_the_ends() {
+    use MouseEventKind::{ScrollDown, ScrollLeft, ScrollRight, ScrollUp};
+    let mut f = big(false).await;
+    let y = f.header();
+    let wheel = |f: &mut Fixture, kind, column, row, first: &str| {
+        f.pointer(kind, column, row);
+        assert_eq!(f.first_position(), first, "{kind:?} at {column},{row}");
+        assert_eq!(f.details().as_deref(), Some("BIG0319"));
+    };
+    wheel(&mut f, ScrollUp, CONTENT, y + 5, "1");
+    wheel(&mut f, ScrollDown, CONTENT, y, "3");
+    wheel(&mut f, ScrollDown, PAD, y + 20, "5");
+    wheel(&mut f, ScrollDown, 0, y + 36, "6");
+    wheel(&mut f, ScrollDown, CONTENT, y + 36, "6");
+    for modifiers in [KeyModifiers::SHIFT, KeyModifiers::CONTROL] {
+        f.pointer_with(ScrollUp, CONTENT, y + 5, modifiers);
+        assert_eq!(f.first_position(), "6", "{modifiers:?}");
+    }
+    for kind in [ScrollLeft, ScrollRight] {
+        wheel(&mut f, kind, CONTENT, y + 5, "6");
+    }
+    // The details pane and the query row.
+    wheel(&mut f, ScrollUp, CONTENT, y + 38, "6");
+    wheel(&mut f, ScrollUp, CONTENT, 1, "6");
+    wheel(&mut f, ScrollUp, PAD, y + 3, "4");
+    wheel(&mut f, ScrollUp, PAD, y + 3, "2");
+    wheel(&mut f, ScrollUp, PAD, y + 3, "1");
+    // Moving the cursor brings its row back into view.
+    wheel(&mut f, ScrollDown, CONTENT, y + 3, "3");
+    f.press(KeyCode::Char('j'));
+    assert_eq!(f.first_position(), "2");
+    assert_eq!(f.details().as_deref(), Some("BIG0318"));
+    f.press(KeyCode::Char('k'));
+    // The query keeps the focus under the wheel.
+    f.press(KeyCode::Char('/'));
+    assert!(f.query_focused());
+    f.pointer(ScrollDown, CONTENT, y + 5);
+    assert_eq!(f.first_position(), "3");
+    assert!(f.query_focused());
+    f.press(KeyCode::Esc);
+    f.press(KeyCode::Char('-'));
+    f.press(KeyCode::Char('-'));
+    let age = f.age_and_blank_padding();
+    f.pointer(ScrollDown, CONTENT, y + 5);
+    assert_eq!(f.first_position(), "1", "nothing to scroll");
+    assert!(f.paint().iter().any(|l| l.contains("1 of 320")));
+    f.press(KeyCode::Char('+'));
+    assert_eq!(f.age_and_blank_padding(), age);
+    f.untouched();
+}
+
+/// Reports the oracle's table does not act on, or that this port leaves
+/// out, neither scroll, move the cursor, toggle details, pick, nor grab:
+/// motion, other buttons, stray and repeated releases, presses and
+/// releases off the table, and anything a dialog or a notice covers.
+#[tokio::test]
+async fn pointer_input_the_table_does_not_take_does_nothing() {
+    use MouseButton::{Left, Middle, Right};
+    use MouseEventKind::{Down, Drag, Moved, Up};
+    let mut f = big(false).await;
+    let y = f.header();
+    let table = |f: &mut Fixture| f.paint()[..usize::from(y) + 38].to_vec();
+    let before = table(&mut f);
+    let unchanged = |f: &mut Fixture, what: &str| {
+        assert_eq!(table(f), before, "{what}");
+    };
+    for row in [y, y + 3, y + 6] {
+        f.pointer(Moved, CONTENT, row);
+        f.pointer(Moved, PAD, row);
+    }
+    unchanged(&mut f, "hover");
+    f.pointer(Up(Left), PAD, y + 1);
+    f.pointer(Up(Left), CONTENT, y + 6);
+    f.pointer(Drag(Left), PAD, y + 20);
+    f.pointer(Drag(Left), CONTENT, y + 6);
+    f.pointer(Up(Left), CONTENT, y + 6);
+    unchanged(&mut f, "a release or motion without a press");
+    // A click's second release: the click closed the details, the second
+    // release does not open them again.
+    f.click(CONTENT, y + 1);
+    let closed = table(&mut f);
+    assert_ne!(closed, before);
+    f.pointer(Up(Left), CONTENT, y + 1);
+    assert_eq!(table(&mut f), closed, "a repeated release");
+    f.press(KeyCode::Enter);
+    unchanged(&mut f, "details again");
+    for button in [Right, Middle] {
+        for (column, row) in [(PAD, y + 1), (CONTENT, y + 6), (CONTENT, y + 1)] {
+            f.pointer(Down(button), column, row);
+            f.pointer(Drag(button), column, row + 2);
+            f.pointer(Up(button), column, row + 2);
+            f.pointer(Down(button), column, row);
+            f.pointer(Up(button), column, row);
+        }
+        // Nor does another button's release end a left press.
+        f.pointer(Down(button), CONTENT, y + 6);
+        f.pointer(Up(Left), CONTENT, y + 6);
+    }
+    unchanged(&mut f, "another button");
+    // The details pane, the query row, the footer, and the header row.
+    for (column, row) in [(CONTENT, y + 38), (CONTENT, 1), (CONTENT, HEIGHT - 1)] {
+        f.click(column, row);
+        f.pointer(Down(Left), column, row);
+        f.pointer(Up(Left), CONTENT, y + 6);
+    }
+    f.click(CONTENT, y);
+    unchanged(&mut f, "off the rows");
+
+    f.press(KeyCode::Char('?'));
+    let help = f.paint();
+    assert!(help.iter().any(|l| l.contains("Keyboard shortcuts")));
+    for (column, row) in [(PAD, y + 1), (CONTENT, y + 6), (CONTENT, y + 1)] {
+        f.click(column, row);
+        f.pointer(MouseEventKind::ScrollDown, column, row);
+    }
+    assert_eq!(f.paint(), help, "a dialog covers the table");
+    f.press(KeyCode::Esc);
+    unchanged(&mut f, "after the dialog");
+
+    // A press in progress ends at a dialog; the confirmation takes no
+    // pointer input as an answer.
+    f.pointer(Down(Left), CONTENT, y + 6);
+    f.press(KeyCode::Char('d'));
+    let confirm = f.paint();
+    assert!(confirm.iter().any(|l| l.contains("Grab 1 release?")));
+    f.pointer(Up(Left), CONTENT, y + 6);
+    for (column, row) in [(WIDTH / 2, HEIGHT / 2), (WIDTH / 2, HEIGHT / 2 + 2)] {
+        f.click(column, row);
+    }
+    assert_eq!(f.paint(), confirm);
+    f.press(KeyCode::Char('n'));
+    f.pointer(Up(Left), CONTENT, y + 6);
+    unchanged(&mut f, "after cancelling");
+
+    // A notice covers the rows under it; with the details closed it sits
+    // over the table.
+    f.press(KeyCode::Esc);
+    f.press(KeyCode::Char('+'));
+    let lines = f.paint();
+    let (row, column) = lines
+        .iter()
+        .enumerate()
+        .find_map(|(row, l)| {
+            let at = l.find("showing 61 rows")?;
+            Some((row, l[..at].chars().count()))
+        })
+        .expect("a notice");
+    let (row, column) = (u16::try_from(row).unwrap(), u16::try_from(column).unwrap());
+    assert!(
+        lines[usize::from(row)].starts_with(&format!("  {} ", row - y)),
+        "over a row"
+    );
+    f.click(column, row);
+    f.click(column, row);
+    f.pointer(MouseEventKind::ScrollDown, column, row);
+    assert_eq!(f.first_position(), "1");
+    assert_eq!(f.details(), None);
+    f.press(KeyCode::Enter);
+    assert_eq!(f.details().as_deref(), Some("BIG0319"));
+    f.untouched();
+}
+
+/// A left press on the table (padding and header included) focuses it;
+/// the release on a row's cells moves the cursor there or toggles the
+/// details on the cursor's row. From the query the press keeps the draft.
+#[tokio::test]
+async fn a_release_on_a_row_selects_it_and_the_press_focuses_the_table() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, ScrollDown, Up};
+    let mut f = big(false).await;
+    let y = f.header();
+    let row = |n: u16| y + 1 + n;
+    // The first and last cells of a row, with modifiers.
+    f.click(0, row(4));
+    assert_eq!(f.details().as_deref(), Some("BIG0315"));
+    f.click(PAD - 1, row(4));
+    assert_eq!(f.details(), None);
+    f.pointer_with(Down(Left), CONTENT, row(2), KeyModifiers::CONTROL);
+    f.pointer_with(Up(Left), CONTENT, row(2), KeyModifiers::CONTROL);
+    assert_eq!(f.details(), None, "the cursor moved with details closed");
+    f.press(KeyCode::Enter);
+    assert_eq!(f.details().as_deref(), Some("BIG0317"));
+    // From a row to the header: no row.
+    f.pointer(Down(Left), CONTENT, row(5));
+    f.pointer(Up(Left), CONTENT, y);
+    assert_eq!(f.details().as_deref(), Some("BIG0317"));
+    // From the header to a row: the release's row.
+    f.pointer(Down(Left), CONTENT, y);
+    f.pointer(Up(Left), CONTENT, row(9));
+    assert_eq!(f.details().as_deref(), Some("BIG0310"));
+    // After a scroll a release addresses the row on screen.
+    f.pointer(ScrollDown, CONTENT, row(0));
+    assert_eq!(f.first_position(), "3");
+    f.click(CONTENT, row(0));
+    assert_eq!(f.details().as_deref(), Some("BIG0317"));
+    assert_eq!(f.first_position(), "3");
+
+    // From the query a press focuses the table and keeps the draft: the
+    // next key moves the cursor instead of typing.
+    f.press(KeyCode::Char('/'));
+    f.press(KeyCode::Char('x'));
+    assert!(f.query_focused());
+    let draft = f.paint()[..usize::from(y)].to_vec();
+    f.pointer(Down(Left), PAD, y);
+    assert!(
+        !f.query_focused(),
+        "a press on the padding focuses the table"
+    );
+    f.press(KeyCode::Char('j'));
+    assert_eq!(f.details().as_deref(), Some("BIG0316"));
+    f.pointer(Up(Left), PAD, y);
+    assert_eq!(f.paint()[..usize::from(y)], draft, "the draft stays");
+    // A press off the table leaves the focus where it is.
+    f.press(KeyCode::Char('/'));
+    f.pointer(Down(Left), CONTENT, y + 38);
+    assert!(f.query_focused());
+    f.press(KeyCode::Esc);
+
+    // Below the last row of a short table nothing is selected.
+    f.press(KeyCode::Char('g'));
+    for _ in 0..40 {
+        f.press(KeyCode::Char('-'));
+    }
+    assert!(f.paint().iter().any(|l| l.contains("1 of 320")));
+    f.click(CONTENT, row(3));
+    assert_eq!(f.details().as_deref(), Some("BIG0319"));
+    f.untouched();
+}
+
+/// A scrolled viewport may leave the cursor off screen, as in the oracle:
+/// a dialog keeps it; moving the cursor, rebuilt rows, a shrinking table
+/// or closed details bring the cursor back or clamp.
+#[tokio::test]
+async fn a_scrolled_viewport_returns_to_the_cursor_as_the_oracle_does() {
+    let mut f = big(false).await;
+    let y = f.header();
+    let wheel = |f: &mut Fixture, notches: usize, first: &str| {
+        for _ in 0..notches {
+            f.paint();
+            f.pointer(MouseEventKind::ScrollDown, CONTENT, y + 6);
+        }
+        assert_eq!(f.first_position(), first);
+    };
+    wheel(&mut f, 3, "6");
+    f.press(KeyCode::Char('?'));
+    f.press(KeyCode::Esc);
+    assert_eq!(f.first_position(), "6", "a dialog keeps the viewport");
+    f.press(KeyCode::Char('j'));
+    assert_eq!(f.first_position(), "2", "the cursor's row scrolls in");
+    assert_eq!(f.details().as_deref(), Some("BIG0318"));
+    f.press(KeyCode::Char('g'));
+    wheel(&mut f, 2, "5");
+    f.press(KeyCode::Char('s'));
+    assert_eq!(f.first_position(), "1", "a re-sort rebuilds the rows");
+    f.press(KeyCode::Char('g'));
+    wheel(&mut f, 2, "5");
+    for (height, last) in [(40, "30"), (HEIGHT, "36")] {
+        f.app.event(Event::Resize(WIDTH, height)).unwrap();
+        f.screen.backend_mut().resize(WIDTH, height);
+        let state = f.state();
+        assert!(
+            state.starts_with(&format!("first=1/BIG0319 last={last}/")),
+            "{height}: {state}"
+        );
+    }
+    wheel(&mut f, 1, "3");
+    f.press(KeyCode::Enter);
+    let state = f.state();
+    assert!(
+        state.starts_with("first=1/BIG0319 last=41/BIG0279 visible_cursor=1/BIG0319 detail=-"),
+        "{state}"
+    );
+    f.press(KeyCode::Enter);
+    assert_eq!(f.first_position(), "1");
+    f.untouched();
+}

@@ -1,12 +1,14 @@
-//! termina's key events as crossterm's: the app keeps crossterm's typed API.
+//! termina's key and pointer events as crossterm's: the app keeps
+//! crossterm's typed API.
 use crossterm::event::{
     Event as C, KeyCode as CK, KeyEvent as CE, KeyEventKind as CKind, KeyEventState as CState,
-    KeyModifiers as CM, MediaKeyCode as CMedia, ModifierKeyCode as CMod,
+    KeyModifiers as CM, MediaKeyCode as CMedia, ModifierKeyCode as CMod, MouseButton as CButton,
+    MouseEvent as CMouse, MouseEventKind as CMKind,
 };
 use termina::Event as T;
 use termina::event::{
     KeyCode as K, KeyEventKind as Kind, KeyEventState as State, MediaKeyCode as Media,
-    ModifierKeyCode as Mod, Modifiers as M,
+    ModifierKeyCode as Mod, Modifiers as M, MouseButton as Button, MouseEventKind as MKind,
 };
 
 macro_rules! same {
@@ -75,12 +77,39 @@ pub(super) fn convert(event: T) -> Option<C> {
             let kind = same!(key.kind, Kind => CKind: Press Release Repeat);
             C::Key(CE::new_with_kind_and_state(code, modifiers, kind, state))
         }
+        // A pointer report stays a pointer event, never a key.
+        T::Mouse(mouse) => {
+            let button = |b| same!(b, Button => CButton: Left Right Middle);
+            C::Mouse(CMouse {
+                kind: match mouse.kind {
+                    MKind::Down(b) => CMKind::Down(button(b)),
+                    MKind::Up(b) => CMKind::Up(button(b)),
+                    MKind::Drag(b) => CMKind::Drag(button(b)),
+                    MKind::Moved => CMKind::Moved,
+                    MKind::ScrollDown => CMKind::ScrollDown,
+                    MKind::ScrollUp => CMKind::ScrollUp,
+                    MKind::ScrollLeft => CMKind::ScrollLeft,
+                    MKind::ScrollRight => CMKind::ScrollRight,
+                },
+                column: mouse.column,
+                row: mouse.row,
+                modifiers: flags(
+                    |m| mouse.modifiers.contains(m),
+                    &[
+                        (M::SHIFT, CM::SHIFT),
+                        (M::ALT, CM::ALT),
+                        (M::CONTROL, CM::CONTROL),
+                    ],
+                    CM::NONE,
+                ),
+            })
+        }
         T::FocusIn => C::FocusGained,
         T::FocusOut => C::FocusLost,
         // Paste is framed before termina, which never sees a canonical start;
-        // mouse is not enabled; nothing is ever asked of the terminal, so a
-        // reply-shaped sequence is not app input.
-        T::Paste(_) | T::Mouse(_) | T::WindowResized(_) | T::Csi(_) | T::Osc(_) | T::Dcs(_) => {
+        // nothing is ever asked of the terminal, so a reply-shaped sequence
+        // is not app input.
+        T::Paste(_) | T::WindowResized(_) | T::Csi(_) | T::Osc(_) | T::Dcs(_) => {
             return None;
         }
     })

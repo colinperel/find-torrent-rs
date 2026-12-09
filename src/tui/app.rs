@@ -104,6 +104,17 @@ pub struct App {
     details: bool,
     cursor: usize,
     top: usize,
+    /// The wheel moved `top` off the cursor. Moving the cursor, rebuilt
+    /// rows, or a shrinking table bring the cursor back into view.
+    detached: bool,
+    /// Table body rows in the last frame.
+    body_rows: usize,
+    /// A left press on the results table awaits its release.
+    pressed: bool,
+    /// The results table (header and right padding included) and the
+    /// notice, as last drawn.
+    results_area: Rect,
+    notice_area: Rect,
     status: Option<Status>,
     notice: Option<Notice>,
     frame: usize,
@@ -184,6 +195,11 @@ impl App {
             details: false,
             cursor: 0,
             top: 0,
+            detached: false,
+            body_rows: 0,
+            pressed: false,
+            results_area: Rect::default(),
+            notice_area: Rect::default(),
             status: None,
             notice: None,
             frame: 0,

@@ -6,8 +6,16 @@ use crate::tui::{
     state::SearchRequest,
 };
 use crate::{formatting::terminal_text, models::Release, titles::query_season};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::style::{Color, Stylize};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::{
+    layout::Position,
+    style::{Color, Stylize},
+};
+
+/// Rows one wheel notch scrolls the results: Textual's default.
+const WHEEL_ROWS: usize = 2;
 
 /// Ctrl+G is Esc everywhere: an immediate Back on every terminal, where a
 /// raw ESC waits for the next byte to tell it from a key sequence. Alt is
@@ -106,12 +114,17 @@ impl App {
             self.resize(Rect::new(0, 0, width, height));
             return Ok(());
         }
+        if let Event::Mouse(pointer) = event {
+            return self.pointer(pointer);
+        }
         if matches!(&event, Event::Key(k) if k.kind==KeyEventKind::Release) {
             return Ok(());
         }
         let event = back_chord_as_esc(event);
         self.chrome_dirty = true;
         if self.workflows.is_open() {
+            // A press in progress ends at a dialog.
+            self.pressed = false;
             let cx = self.modal_cx();
             let effects = match event {
                 Event::Key(k) if controls::is_quit_shortcut(&k) => self.workflows.quit_guarded(),
@@ -179,6 +192,70 @@ impl App {
         Ok(())
     }
 
+    /// Pointer input on the results table as last drawn, where no dialog,
+    /// dropdown or notice covers it, as the oracle's table takes it. The
+    /// wheel scrolls the viewport alone. A left press focuses the table;
+    /// its release on a row's cells moves the cursor there or, on the
+    /// cursor's row, toggles the details. The header and the right padding
+    /// are the table's but no row's. A release counts only after a fresh
+    /// press on the table, and nothing else acts: other buttons, motion,
+    /// and a press or release anywhere else.
+    fn pointer(&mut self, pointer: MouseEvent) -> io::Result<()> {
+        let area = self.results_area;
+        let at = Position::new(pointer.column, pointer.row);
+        let covered = self.workflows.is_open()
+            || self.controls.dropdown().is_some()
+            || self.notice_area.contains(at);
+        let over = !covered && self.table_visible() && area.contains(at);
+        match pointer.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.pressed = over;
+                if over {
+                    self.chrome_dirty = true;
+                    self.controls.focus_results(true);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let pressed = std::mem::take(&mut self.pressed);
+                let cells = pressed && over && at.x + 1 < area.right();
+                // Body rows start below the header.
+                let index = usize::from(at.y.saturating_sub(area.y))
+                    .checked_sub(1)
+                    .map(|row| self.top + row)
+                    .filter(|&index| cells && index < self.rows.len());
+                if let Some(index) = index {
+                    self.chrome_dirty = true;
+                    self.action(if index == self.cursor {
+                        Action::ToggleDetails
+                    } else {
+                        Action::MoveCursor(CursorMove::Relative(
+                            index as isize - self.cursor as isize,
+                        ))
+                    })?;
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+                if over
+                    && !pointer
+                        .modifiers
+                        .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
+            {
+                let top = if pointer.kind == MouseEventKind::ScrollUp {
+                    self.top.saturating_sub(WHEEL_ROWS)
+                } else {
+                    let last = self.rows.len().saturating_sub(self.body_rows.max(1));
+                    (self.top + WHEEL_ROWS).min(last).max(self.top)
+                };
+                if top != self.top {
+                    self.top = top;
+                    self.detached = true;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn resize(&mut self, area: Rect) {
         if self.area != area {
             self.area = area;
@@ -241,6 +318,7 @@ impl App {
                 self.restored();
             }
             Action::MoveCursor(m) => {
+                self.detached = false;
                 let last = self.rows.len().saturating_sub(1);
                 let target = match m {
                     CursorMove::First => 0,

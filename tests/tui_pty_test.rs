@@ -41,6 +41,8 @@ const NO_WAIT: Timespec = Timespec {
     tv_nsec: 0,
 };
 const LEAVE_ALT: &str = "\x1b[?1049l";
+/// Normal pointer tracking in SGR form.
+const POINTER_ON: &str = "\x1b[?1000h\x1b[?1006h";
 const CHILD_BIN: &str = "FIND_TORRENT_PTY_CHILD_BIN";
 const CHILD_QUERY: &str = "FIND_TORRENT_PTY_CHILD_QUERY";
 const TITLE: &str = "Witness.Film.2024.1080p.WEB-DL";
@@ -245,6 +247,14 @@ impl Pty {
         );
         assert!(self.parser.screen().alternate_screen());
         assert!(self.parser.screen().bracketed_paste());
+        assert_eq!(
+            self.parser.screen().mouse_protocol_mode(),
+            vt100::MouseProtocolMode::PressRelease
+        );
+        assert_eq!(
+            self.parser.screen().mouse_protocol_encoding(),
+            vt100::MouseProtocolEncoding::Sgr
+        );
     }
 
     fn interrupt(&self) -> usize {
@@ -258,6 +268,8 @@ impl Pty {
         !screen.alternate_screen()
             && !screen.bracketed_paste()
             && !screen.hide_cursor()
+            && screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None
+            && screen.mouse_protocol_encoding() == vt100::MouseProtocolEncoding::Default
             && tcgetattr(&self.slave).unwrap() == self.initial
     }
 
@@ -311,9 +323,7 @@ impl Pty {
         self.send("q");
         let status = self.wait_for_exit("quit");
         assert!(status.success(), "exit {status}: {}", self.diagnostic());
-        let screen = self.parser.screen();
-        assert!(!screen.alternate_screen() && !screen.bracketed_paste() && !screen.hide_cursor());
-        assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
+        assert!(self.terminal_restored(), "{}", self.diagnostic());
         let output = String::from_utf8_lossy(&self.output);
         assert!(!output.contains("\x1b]52;"), "unexpected clipboard escape");
         output
@@ -372,6 +382,19 @@ async fn fixture_with_held_grab(
                         StatusCode::BAD_GATEWAY.into_response()
                     }
                     ("failure", _) => std::future::pending().await,
+                    ("big", _) => Json(
+                        (0..60)
+                            .map(|i| {
+                                json!({
+                                    "title": format!("Browse.Film.{i:03}.1080p.WEB-DL.x265.AAC"),
+                                    "indexer": "Witness", "indexerId": 1, "protocol": "torrent",
+                                    "guid": format!("big-{i}"), "seeders": 2000 + i * 13,
+                                    "size": 2_000_000_000_u64,
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .into_response(),
                     ("success", _) => Json(json!([{
                         "title": TITLE, "indexer": "Witness", "indexerId": 1,
                         "guid": GUID, "protocol": "torrent", "seeders": 42,
@@ -626,4 +649,138 @@ async fn external_sigint_drains_a_successful_grab_after_teardown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_sigint_reports_a_failed_grab_after_teardown() {
     interrupt_held_grab(StatusCode::FORBIDDEN, 1, "0 grabbed, 1 failed").await;
+}
+
+/// The results table's pointer input through the real binary: the terminal
+/// is asked for press-and-release reports in SGR form only; the wheel over
+/// the rows or the right padding moves the viewport, a release on a row
+/// after a press on the table moves the cursor and then toggles the
+/// details; motion, other buttons, stray releases and a key release act on
+/// nothing, and the padding is no row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn results_pointer_input_scrolls_and_selects_and_nothing_else_acts() {
+    let (server, requests) = fixture().await;
+    let launched = Instant::now();
+    let mut tui = Pty::start(&server.url, Some("big"));
+    tui.until_by(launched + COLD_RESULT_DEADLINE, "settled rows", |screen| {
+        let screen = screen.contents().to_lowercase();
+        screen.contains("of 60") && screen.contains("d grab") && !screen.contains("searching")
+    });
+    tui.assert_terminal_owned();
+    let output = String::from_utf8_lossy(&tui.output).into_owned();
+    assert_eq!(output.matches(POINTER_ON).count(), 1);
+    for mode in ["1002", "1003", "1005", "1015", "1016"] {
+        assert!(!output.contains(&format!("\x1b[?{mode}h")), "mode {mode}");
+    }
+    // Only the details show a whole title.
+    let details = |n: u32| format!("Browse.Film.{n:03}.1080p.WEB-DL.x265.AAC");
+    tui.send("\r");
+    tui.until("details", |screen| {
+        screen.contains(&details(59).to_lowercase())
+    });
+    let header = tui
+        .parser
+        .screen()
+        .contents()
+        .lines()
+        .position(|l| l.contains("Title") && l.contains("Age"))
+        .expect("table header");
+    let header = u16::try_from(header).unwrap();
+    let pad = COLS.get() - 1;
+    let first = |screen: &vt100::Screen| {
+        let line = screen
+            .contents()
+            .lines()
+            .nth(usize::from(header) + 1)?
+            .to_owned();
+        line.split_whitespace().next().map(str::to_owned)
+    };
+    // Header and body rows: the padding cell is blank.
+    for row in header..header + 10 {
+        let cell = tui.parser.screen().cell(row, pad).unwrap();
+        assert!(
+            cell.contents().trim().is_empty() && !cell.inverse(),
+            "row {row}"
+        );
+    }
+    assert_eq!(first(tui.parser.screen()).as_deref(), Some("1"));
+    let expect = |tui: &mut Pty, sent: String, state: &str, top: &str, open: Option<u32>| {
+        tui.send(&sent);
+        tui.until_by(Instant::now() + DEADLINE, state, |screen| {
+            let text = screen.contents();
+            first(screen).as_deref() == Some(top)
+                && open.is_none_or(|n| text.contains(&details(n)))
+                && (open.is_some() || !text.contains("1080p.WEB-DL.x265.AAC"))
+        });
+    };
+    // SGR rows and columns are one-based: body row n is at header + 2 + n,
+    // the padding at column COLS.
+    let (x, c, row) = (pad + 1, 31, |n: u16| header + 2 + n);
+    let click = |column: u16, row: u16| format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
+    // A stray release, motion, a right click and a shift wheel do nothing;
+    // the wheel scrolls two rows, the details staying on the cursor's row.
+    let strays = format!(
+        "\x1b[<0;{c};{r}m\x1b[<35;{c};{r}M\x1b[<2;{c};{r}M\x1b[<2;{c};{r}m\x1b[<69;{c};{r}M",
+        r = row(3)
+    );
+    expect(
+        &mut tui,
+        format!("{strays}\x1b[<65;{c};{}M", row(4)),
+        "wheel down",
+        "3",
+        Some(59),
+    );
+    expect(
+        &mut tui,
+        format!("\x1b[<64;{x};{}M", row(4)),
+        "wheel up over the padding",
+        "1",
+        Some(59),
+    );
+    expect(
+        &mut tui,
+        format!("\x1b[<65;{x};{}M", row(4)),
+        "wheel down over the padding",
+        "3",
+        Some(59),
+    );
+    // A key release (kitty flags would report it as `CSI 103;1:3 u`) is not
+    // a g: the next j moves the cursor from the first row into view.
+    expect(
+        &mut tui,
+        "\x1b[103;1:3uj".into(),
+        "cursor row scrolled in",
+        "2",
+        Some(58),
+    );
+    expect(&mut tui, "g".into(), "top restored", "1", Some(59));
+    // A release on a row selects it; on the cursor's row it closes the
+    // details, and a release on the padding is no row's.
+    expect(&mut tui, click(c, row(4)), "row click", "1", Some(55));
+    expect(&mut tui, click(x, row(4)), "padding click", "1", Some(55));
+    expect(&mut tui, click(c, row(4)), "second click", "1", None);
+    // A press on the padding released on a row selects the release's row;
+    // a press on a row released on the padding, and a stray release after
+    // it, select nothing.
+    tui.send(&format!(
+        "\x1b[<0;{c};{a}M\x1b[<32;{x};{b}M\x1b[<0;{x};{b}m\x1b[<0;{c};{b}m",
+        a = row(2),
+        b = row(6)
+    ));
+    expect(&mut tui, "\r".into(), "details again", "1", Some(55));
+    expect(
+        &mut tui,
+        format!(
+            "\x1b[<0;{x};{}M\x1b[<32;{c};{r}M\x1b[<0;{c};{r}m",
+            row(1),
+            r = row(7)
+        ),
+        "padding press, row release",
+        "1",
+        Some(52),
+    );
+    let screen = tui.quit();
+    assert!(!screen.contains('▪'), "a pick");
+    assert!(requests.grabs.lock().unwrap().is_empty());
+    assert_eq!(*requests.searches.lock().unwrap(), ["big"]);
 }

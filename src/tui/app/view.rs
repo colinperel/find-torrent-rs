@@ -57,7 +57,7 @@ impl App {
     fn comfortable(&self) -> bool {
         self.width() >= TuiWidth::COMFORTABLE
     }
-    fn table_visible(&self) -> bool {
+    pub(super) fn table_visible(&self) -> bool {
         self.session.searching().is_some() || !self.rows.is_empty()
     }
     fn chips(&self) -> Line<'static> {
@@ -234,6 +234,8 @@ impl App {
         if !self.table_visible() || self.table.is_some() {
             return;
         }
+        // Rebuilt rows re-anchor the viewport on the cursor, as a re-render does.
+        self.detached = false;
         let rows: Vec<_> = self
             .rows
             .rows()
@@ -402,11 +404,15 @@ impl App {
         let bottom = self.bottom(&chrome.picks);
         let plan = self.with_view(&chrome, &bottom, |v| v.measure(frame.area()));
         let visible = plan.table_body_rows.max(1);
-        self.top = self
-            .top
-            .min(self.cursor)
-            .max((self.cursor + 1).saturating_sub(visible))
-            .min(self.rows.len().saturating_sub(visible));
+        if !self.detached || visible < self.body_rows {
+            self.detached = false;
+            self.top = self
+                .top
+                .min(self.cursor)
+                .max((self.cursor + 1).saturating_sub(visible));
+        }
+        self.top = self.top.min(self.rows.len().saturating_sub(visible));
+        self.body_rows = visible;
         self.controls.update_viewport(Viewport {
             table: self.table_visible(),
             table_rows: plan.table_body_rows,
@@ -416,14 +422,18 @@ impl App {
             status_rows: usize::from(plan.status.height.saturating_sub(1)),
             status_max_scroll: plan.status_max_scroll,
         });
-        self.with_view(&chrome, &bottom, |v| {
-            layout::render(frame, v);
-        });
+        self.results_area = self
+            .with_view(&chrome, &bottom, |v| {
+                let plan = layout::render(frame, v);
+                matches!(v.body, Body::Table { .. }).then_some(plan.body)
+            })
+            .unwrap_or_default();
         self.chrome = Some(chrome);
         if self.workflows.is_open() {
             let cx = self.modal_cx();
             self.workflows.render(frame, &cx);
         }
+        self.notice_area = Rect::default();
         if let Some(notice) = &self.notice {
             let area = frame.area();
             let width = area.width.saturating_sub(2).min(52);
@@ -447,6 +457,7 @@ impl App {
                     .borders(Borders::ALL)
                     .border_style(if notice.warning { WARNING } else { ACCENT });
                 frame.render_widget(Paragraph::new(lines).block(block), rect);
+                self.notice_area = rect;
             }
         }
         if self.no_color {
