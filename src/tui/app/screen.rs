@@ -31,7 +31,11 @@ mod unix {
         fullscreen::{Job, Owner, Readiness, display_ours},
     };
     use crossterm::event::Event;
-    use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
+    use ratatui::{
+        Terminal, TerminalOptions, Viewport,
+        backend::{Backend, ClearType, CrosstermBackend},
+        layout::Rect,
+    };
     use std::{io, time::Duration};
     use tokio::time::{MissedTickBehavior, interval};
 
@@ -61,11 +65,11 @@ mod unix {
     ) -> io::Result<()> {
         let interrupted = || job.is_some_and(Job::interrupted);
         let handoff = || job.is_some_and(|job| job.interrupted() || job.stop_pending());
+        let mut area = display_area()?;
         if owner.owned() {
-            *screen = Some(Terminal::new(CrosstermBackend::new(io::stdout()))?);
+            *screen = Some(fixed(area)?);
         }
-        let mut size = crossterm::terminal::size()?;
-        app.mount(Rect::new(0, 0, size.0, size.1))?;
+        app.mount(area)?;
         let mut input = Readiness::start()?;
         let mut look = interval(LOOK);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -82,8 +86,10 @@ mod unix {
                     continue;
                 }
                 if owner.acquire()? {
-                    // A fresh backend: a full redraw on the new screen.
-                    *screen = Some(Terminal::new(CrosstermBackend::new(io::stdout()))?);
+                    // A fresh backend: a full redraw on the new screen, at
+                    // the size the display has now.
+                    refit(app, &mut area)?;
+                    *screen = Some(fixed(area)?);
                     dirty = true;
                     continue;
                 }
@@ -110,10 +116,12 @@ mod unix {
                 continue;
             }
             if let Some(terminal) = screen.as_mut() {
-                let now = crossterm::terminal::size()?;
-                if now != size {
-                    size = now;
-                    app.event(Event::Resize(size.0, size.1))?;
+                if refit(app, &mut area)? {
+                    // A cleared screen and a fresh backend: a full redraw on
+                    // the new grid. (Ratatui's own resize of a fixed
+                    // viewport would ask the controlling terminal's size.)
+                    terminal.backend_mut().clear_region(ClearType::All)?;
+                    *terminal = fixed(area)?;
                     dirty = true;
                 }
                 if dirty {
@@ -136,6 +144,37 @@ mod unix {
                 _ = look.tick() => {}
             }
         }
+    }
+
+    /// The display's grid: standard output's window size, which may differ
+    /// from standard input's, the controlling terminal's or both. Asking
+    /// writes nothing, so it is safe while the display is not ours.
+    fn display_area() -> io::Result<Rect> {
+        let size = rustix::termios::tcgetwinsize(io::stdout())?;
+        Ok(Rect::new(0, 0, size.ws_col, size.ws_row))
+    }
+
+    /// Resize the app to the display if its size changed. Whether it did.
+    fn refit(app: &mut App, area: &mut Rect) -> io::Result<bool> {
+        let now = display_area()?;
+        if now == *area {
+            return Ok(false);
+        }
+        *area = now;
+        app.event(Event::Resize(now.width, now.height))?;
+        Ok(true)
+    }
+
+    /// A Ratatui terminal drawing exactly `area` of the display. It never
+    /// measures the terminal itself: Ratatui's backend measures the
+    /// controlling terminal, which may be the input rather than the
+    /// display. Constructing it writes nothing.
+    fn fixed(area: Rect) -> io::Result<Screen> {
+        let viewport = Viewport::Fixed(area);
+        Terminal::with_options(
+            CrosstermBackend::new(io::stdout()),
+            TerminalOptions { viewport },
+        )
     }
 
     /// End the Ratatui terminal before the terminal is handed back. Its

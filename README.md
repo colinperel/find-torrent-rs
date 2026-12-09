@@ -67,8 +67,10 @@ selection needs the terminal's bypass modifier (often Shift).
 The standalone interface restores the terminal before stopping on an
 external SIGTSTP. On foreground resume it repaints the same dialog. If
 input and display are on different terminals, it checks both before
-taking either. If either is the job's controlling terminal, the job must
-be in its foreground; a borrowed terminal is also supported. A job
+taking either, and lays out for the display (standard output) alone,
+at its size on entry, on each resize and on each resume. If either is
+the job's controlling terminal, the job must be in its foreground; a
+borrowed terminal is also supported. A job
 started or continued in the background waits while another job is in the
 foreground. If the operating system reports that the display is lost,
 the app exits with an error rather than waiting for foreground access.

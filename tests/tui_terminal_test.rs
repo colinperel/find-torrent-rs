@@ -204,6 +204,10 @@ enum Split {
 
 const SPLITS: [Split; 2] = [Split::Input, Split::Display];
 
+/// A window size: rows, then columns.
+type Grid = (u16, u16);
+const GRID: Grid = (ROWS, COLS);
+
 /// A PTY as the test made it, closed on exec.
 struct Pty {
     master: File,
@@ -214,10 +218,10 @@ struct Pty {
 }
 
 impl Pty {
-    fn open(tostop: bool) -> Self {
+    fn open(tostop: bool, (rows, cols): Grid) -> Self {
         let size = Winsize {
-            ws_row: ROWS,
-            ws_col: COLS,
+            ws_row: rows,
+            ws_col: cols,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
@@ -271,6 +275,22 @@ impl Session {
     }
 
     fn open(mode: &str, split: Option<Split>, env: &[(&str, &OsStr)]) -> Self {
+        let mut session = Self::launch(mode, split, env, GRID, GRID);
+        if !mode.starts_with("background") {
+            session.until("the first frame", |s| s.contains("^q quit"));
+        }
+        session
+    }
+
+    /// [`Session::open`] with the display and the input terminal (if a
+    /// second one) of the sizes given, without waiting for a frame.
+    fn launch(
+        mode: &str,
+        split: Option<Split>,
+        env: &[(&str, &OsStr)],
+        display_grid: Grid,
+        input_grid: Grid,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
         fs::create_dir_all(config.join("find-torrent")).unwrap();
@@ -311,8 +331,8 @@ impl Session {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // TOSTOP belongs to the shell's terminal, its standard input.
         let tostop = mode.ends_with("-tostop");
-        let display = Pty::open(tostop && split != Some(Split::Display));
-        let input = split.map(|split| Pty::open(tostop && split == Split::Display));
+        let display = Pty::open(tostop && split != Some(Split::Display), display_grid);
+        let input = split.map(|split| Pty::open(tostop && split == Split::Display, input_grid));
         let (shell, other) = match (split, &input) {
             (Some(Split::Input), Some(input)) => (&display, Some(input)),
             (Some(Split::Display), Some(input)) => (input, Some(&display)),
@@ -336,20 +356,17 @@ impl Session {
             .spawn()
             .unwrap();
         drop(spawn);
-        let mut session = Self {
+        let (rows, cols) = display_grid;
+        Self {
             child,
             root,
             master: display.master,
             slave: display.slave,
             initial: display.initial,
-            parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 0),
+            parser: vt100::Parser::new(nonzero(rows), nonzero(cols), 0),
             output: Vec::new(),
             input,
-        };
-        if !mode.starts_with("background") {
-            session.until("the first frame", |s| s.contains("^q quit"));
         }
-        session
     }
 
     /// Type `keys` on the binary's standard input.
@@ -801,6 +818,121 @@ fn a_job_on_two_terminals_continued_in_the_background_waits_for_both() {
         session.assert_restored();
         session.resume();
         assert!(session.wait().success());
+    }
+}
+
+/// Give `terminal` a window of `grid`.
+fn set_grid(terminal: &File, (rows, cols): Grid) {
+    let size = rustix::termios::Winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    rustix::termios::tcsetwinsize(terminal, size).unwrap();
+}
+
+impl Session {
+    /// Resize the display, and the screen that models it.
+    fn resize_display(&mut self, grid: Grid) {
+        set_grid(&self.slave, grid);
+        self.parser
+            .screen_mut()
+            .set_size(nonzero(grid.0), nonzero(grid.1));
+    }
+
+    /// The furthest row and column (from 1) that any cursor position in
+    /// the output from byte `since` addresses.
+    fn furthest_position(&self, since: usize) -> Grid {
+        let positions = regex::bytes::Regex::new(r"\x1b\[(\d+);(\d+)H").unwrap();
+        let number = |m: Option<regex::bytes::Match>| -> u16 {
+            std::str::from_utf8(m.unwrap().as_bytes())
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        positions
+            .captures_iter(&self.output[since..])
+            .map(|c| (number(c.get(1)), number(c.get(2))))
+            .fold((0, 0), |(r, c), (row, col)| (r.max(row), c.max(col)))
+    }
+
+    /// The footer is on the last row of the display, `grid`.
+    fn footer_on_last_row(&self, (rows, cols): Grid) -> bool {
+        let screen = self.parser.screen();
+        let last = screen.rows(0, cols).nth(usize::from(rows) - 1);
+        last.unwrap_or_default().contains("q quit")
+    }
+
+    /// Wait for a frame drawn on the whole display, `grid`, and on nothing
+    /// beyond it: the footer on its last row, and every cursor position in
+    /// the output from byte `since` inside it, one on its last row.
+    fn until_fitted(&mut self, state: &str, grid: Grid, since: usize) {
+        self.until(state, |_| true);
+        let deadline = Instant::now() + DEADLINE;
+        while !self.footer_on_last_row(grid) {
+            assert!(
+                Instant::now() < deadline,
+                "{state}: no footer on the last row of {grid:?}: {}",
+                self.diagnostic()
+            );
+            self.pump(&TICK);
+        }
+        let (row, col) = self.furthest_position(since);
+        assert!(
+            row == grid.0 && col <= grid.1,
+            "{state}: drew up to row {row}, column {col} on {grid:?}: {}",
+            self.diagnostic()
+        );
+    }
+}
+
+/// The interface takes its size from its display, standard output, at
+/// entry, on a resize of the display and when it takes the terminal back
+/// after a stop: never from the input terminal, which may be another of
+/// another size, and which may be the job's controlling terminal.
+#[test]
+fn the_display_sizes_the_interface_whichever_terminal_is_the_input() {
+    let input_grid = (23, 86);
+    for split in SPLITS {
+        let mut display_grid = (31, 49);
+        let mut session = Session::launch("job", Some(split), &[], display_grid, input_grid);
+        session.until_fitted(&format!("{split:?} entry"), display_grid, 0);
+        // Only the display changes.
+        display_grid = (36, 107);
+        let since = session.output.len();
+        session.resize_display(display_grid);
+        session.until_fitted(&format!("{split:?} display resized"), display_grid, since);
+        // Only the input changes: nothing is drawn beyond the display.
+        let since = session.output.len();
+        set_grid(&session.input.as_ref().unwrap().slave, (40, 120));
+        session.settle(Duration::from_millis(500));
+        let (row, col) = session.furthest_position(since);
+        assert!(
+            row <= display_grid.0 && col <= display_grid.1,
+            "{split:?} input resized: drew up to row {row}, column {col}: {}",
+            session.diagnostic()
+        );
+        assert!(
+            session.footer_on_last_row(display_grid),
+            "{split:?} input resized: {}",
+            session.diagnostic()
+        );
+        // Resized while stopped: the display's new size on return.
+        let job = session.job();
+        kill_process_group(job, Signal::TSTP).unwrap();
+        session.until_reported("STOPPED");
+        session.assert_restored();
+        session.output.clear();
+        display_grid = (27, 64);
+        session.resize_display(display_grid);
+        session.resume();
+        session.until_fitted(&format!("{split:?} resumed"), display_grid, 0);
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success(), "{split:?}");
     }
 }
 
