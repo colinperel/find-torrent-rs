@@ -6,8 +6,27 @@ use crate::tui::{
     state::SearchRequest,
 };
 use crate::{formatting::terminal_text, models::Release, titles::query_season};
-use crossterm::event::KeyEventKind;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::style::{Color, Stylize};
+
+/// Ctrl+G is Esc everywhere: an immediate Back on every terminal, where a
+/// raw ESC waits for the next byte to tell it from a key sequence. Alt is
+/// allowed, so a held ESC followed by Ctrl+G is a single Back.
+fn back_chord_as_esc(event: Event) -> Event {
+    match event {
+        Event::Key(k)
+            if k.code == KeyCode::Char('g')
+                && k.modifiers.difference(KeyModifiers::ALT) == KeyModifiers::CONTROL =>
+        {
+            Event::Key(KeyEvent::new_with_kind(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+                k.kind,
+            ))
+        }
+        event => event,
+    }
+}
 
 impl App {
     pub(super) fn link_availability(&self) -> (bool, bool) {
@@ -90,6 +109,7 @@ impl App {
         if matches!(&event, Event::Key(k) if k.kind==KeyEventKind::Release) {
             return Ok(());
         }
+        let event = back_chord_as_esc(event);
         self.chrome_dirty = true;
         if self.workflows.is_open() {
             let cx = self.modal_cx();

@@ -36,9 +36,10 @@ unicode-width = "0.2"
 url = "2"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["term", "user"] }
+nix = { version = "0.32", default-features = false, features = ["fs", "process", "signal", "term", "user"] }
 readline-ffi = { path = "crates/readline-ffi", optional = true }
-rustix = { version = "1", default-features = false, features = ["std", "termios"] }
+rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios"] }
+termina = { version = "=0.3.3", default-features = false }
 
 [features]
 default = ["readline"]
@@ -58,6 +59,10 @@ name = "terminal_prompt_test"
 required-features = ["readline"]
 # The prompt child must start from a real `main` with no other threads.
 harness = false
+
+[[test]]
+name = "tui_terminal_test"
+required-features = ["readline"]
 
 [dev-dependencies]
 axum = "0.8"

@@ -11,19 +11,34 @@ fn main() -> ExitCode {
         Err(code) => return code.into(),
     };
     // The fullscreen UI owns its terminal; it never reads a CLI prompt.
-    // It and any local browser opener inherit the caller's original mask.
     #[cfg(unix)]
     let tui = args.tui;
     let program = move || cli::run_command(args, &HostDefaults::default());
     #[cfg(unix)]
     let code = if tui {
-        program()
+        fullscreen(program)
     } else {
         with_readline(program)
     };
     #[cfg(not(unix))]
     let code = program();
     code.into()
+}
+
+/// Run `program` as the fullscreen find-torrent program, which owns
+/// SIGTSTP and SIGINT while fullscreen. Called on the original thread
+/// before any other starts, as [`find_torrent::tui::fullscreen::standalone`]
+/// requires.
+#[cfg(unix)]
+fn fullscreen<T>(program: impl FnOnce() -> T) -> T {
+    use find_torrent::tui::fullscreen::{SignalQueries, standalone};
+    use readline_ffi::signals::{is_ignored, is_pending};
+
+    let queries = SignalQueries {
+        pending: is_pending,
+        ignored: is_ignored,
+    };
+    standalone(queries, program)
 }
 
 /// Run `program` as the find-torrent program, which owns its signal

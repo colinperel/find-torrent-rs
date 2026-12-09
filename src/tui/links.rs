@@ -5,6 +5,15 @@ use percent_encoding::percent_decode_str;
 use std::io::{self, Write};
 use url::Url;
 
+#[cfg(unix)]
+mod opener;
+#[cfg(unix)]
+use opener::page as open_page;
+#[cfg(not(unix))]
+fn open_page(page: &str) -> bool {
+    open::that_detached(page).is_ok()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Allowed {
     Magnet,
@@ -129,9 +138,7 @@ impl LinkSession {
         clipboard: &mut String,
         out: &mut dyn Write,
     ) -> io::Result<Option<LinkNotice>> {
-        self.activate(page, release, key, clipboard, out, |page| {
-            open::that_detached(page).is_ok()
-        })
+        self.activate(page, release, key, clipboard, out, open_page)
     }
 
     fn copy(self, out: &mut dyn Write, link: &str) -> io::Result<()> {

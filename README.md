@@ -29,6 +29,36 @@ and 2 means invalid arguments or settings. A closed listing pipe is normal;
 if you requested a grab, a broken pipe exits 141 rather than claiming success.
 Run `find-torrent --help` for all switches.
 
+## Fullscreen interface
+
+`find-torrent --tui` opens the fullscreen interface. Esc or Ctrl+G backs
+out one level: it closes a dialog, leaves a field, or cancels a search. On
+Unix the interface never queries the terminal. On entry it asks the
+terminal to report Esc distinctly (it pushes kitty keyboard flag 1) and
+pops that request on exit. A terminal that ignores the request sends Esc
+as a raw ESC byte, which could begin a key sequence. That Esc acts when
+the next byte arrives, while Ctrl+G always acts at once. Typed Ctrl-C and
+Ctrl-Q quit; Ctrl-Z is not a key there.
+
+The interface also owns the terminal's job-control signals. SIGTSTP from
+outside (`kill -TSTP`) restores the terminal before the process stops. On
+resume in the foreground, the interface takes the terminal back and
+repaints it, with any dialog still open. In the background it waits and
+leaves the terminal alone. SIGINT restores the terminal and exits as
+quitting would, with the same report and exit status. A signal that the
+invoking program blocked or ignored stays that way. A browser opened from
+the interface starts with the signal mask that `find-torrent` was started
+with.
+
+Pastes belong to the interface. When the interface quits, stops, or is
+interrupted, it first reads any paste in progress through its end, so no
+pasted text reaches the shell. Input sent after that paste stays queued
+for the shell. Typing queued behind an exit with no paste after it may be
+consumed. Until the next byte arrives, a held raw ESC or `ESC [` delays a
+stop, interrupt, or exit. A paste that never ends delays them until the
+terminal closes. SIGKILL or an abort skips the restore. When the display
+is lost, only the input terminal's settings are guaranteed to be restored.
+
 ## CLI verification
 
 `just cli` builds the debug binary and runs the 293-check black-box suite.
@@ -80,9 +110,10 @@ ambiguous or unavailable schedule does not block an ordinary release search.
 ## Differences from the Python version
 
 Usage errors exit 2, but clap's wording and choice of which invalid argument
-to report can differ from argparse. Outside editable prompts, an unhandled
-SIGINT terminates the process by signal rather than printing Python's
-`Aborted.` message; the shell reports status 130 in either case.
+to report can differ from argparse. Outside editable prompts and the
+fullscreen interface, an unhandled SIGINT terminates the process by
+signal rather than printing Python's `Aborted.` message; the shell
+reports status 130 in either case.
 
 Counts, categories, request limits, sizes and Prowlarr IDs use exact
 nonnegative integers. Decimal integer options and incoming JSON integer tokens

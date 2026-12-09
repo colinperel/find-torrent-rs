@@ -706,6 +706,7 @@ dependencies = [
  "serde_json",
  "signal-hook",
  "tempfile",
+ "termina",
  "tokio",
  "tokio-util",
  "toml",

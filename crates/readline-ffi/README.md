@@ -3,7 +3,10 @@
 A private binding to the installed GNU Readline 8 for find-torrent's
 selection and confirmation prompts. It is the only crate in the workspace
 that uses `unsafe`; the application crate forbids it. The design and safety
-rules are at the top of `src/lib.rs`.
+rules are at the top of `src/lib.rs`. Its `signals` module also answers two
+read-only questions, whether a signal is pending and whether it is ignored,
+for the program's fullscreen interface, which owns SIGTSTP and SIGINT
+without `unsafe` of its own.
 
 ## How a prompt runs
 

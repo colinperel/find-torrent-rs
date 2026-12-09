@@ -125,6 +125,47 @@ async fn confirmation_keys_live_on_the_buttons_and_enter_cancels() {
     assert_eq!(fake.posts().len(), 2);
 }
 
+/// Press the keys a terminal's bytes decode to, as the fullscreen loop does.
+#[cfg(unix)]
+fn type_bytes(h: &mut Harness, bytes: &[u8]) {
+    let mut decoder = crate::tui::decode::Decoder::default();
+    let mut events = Vec::new();
+    decoder.push(bytes, &mut events);
+    let keys: Vec<_> = events
+        .into_iter()
+        .filter_map(|e| match e {
+            crossterm::event::Event::Key(k) => Some(k),
+            _ => None,
+        })
+        .collect();
+    h.press(&keys);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn decoded_confirmation_keys_cancel_or_grab_exactly_once() {
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    // Shift+y, in every encoding, is not y.
+    for shifted in [&b"Y"[..], b"\x1b[121;2u", b"\x1b[89;2u", b"\x1b[121:89;2u"] {
+        type_bytes(&mut h, shifted);
+        assert_eq!(top(&h), "confirm", "{shifted:?}");
+    }
+    // Tab to Grab, Shift+Tab back to Cancel, a physical Enter cancels.
+    type_bytes(&mut h, b"\t\x1b[Z\r");
+    assert_eq!(top(&h), "main");
+    assert!(h.workflows.grabs().reports().is_empty() && fake.posts().is_empty());
+    // A plain y grabs, once.
+    h.workflows.confirm_grab(&picks, &no_match);
+    type_bytes(&mut h, b"y");
+    h.until(finished).await;
+    h.settle().await;
+    assert_eq!(fake.posts().len(), 2);
+    assert_eq!(h.workflows.grabs().reports().len(), 1);
+}
+
 // Oracle: test_progress_closes_itself_only_when_every_grab_succeeds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn progress_closes_itself_only_when_every_grab_succeeds() {

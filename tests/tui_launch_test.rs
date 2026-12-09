@@ -259,3 +259,82 @@ async fn restore_without_refetch() {
     assert_eq!(searches.load(Ordering::SeqCst), 2);
     gate.notify_one();
 }
+
+// Ctrl+G is Back wherever Esc is: in details, a dialog, help and a field.
+#[tokio::test]
+async fn ctrl_g_backs_out_of_every_layer() {
+    tokio::time::timeout(Duration::from_secs(30), ctrl_g_back())
+        .await
+        .unwrap();
+}
+async fn ctrl_g_back() {
+    use crossterm::event::{KeyEventKind, KeyEventState};
+    let fixture = server::Server::start(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async { Json(json!([{"id":1,"name":"Fixture","enable":true}])) }),
+            )
+            .route(
+                "/api/v1/search",
+                get(|| async {
+                    Json(
+                        json!([{"title":"Fixture Film 2025","guid":"fixture","indexerId":1,"protocol":"torrent","seeders":30}]),
+                    )
+                }),
+            ),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app(settings(&fixture.url, root.path()), "movie");
+    let mut screen = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    app.mount(Rect::new(0, 0, 120, 32)).unwrap();
+    loop {
+        let visible = paint(&mut app, &mut screen);
+        if visible.contains("1 of 1") && !visible.contains("Esc cancels") {
+            break;
+        }
+        app.update().await;
+    }
+    let rows = paint(&mut app, &mut screen);
+    let back = |mods: KeyModifiers, kind: KeyEventKind| {
+        Event::Key(KeyEvent::new_with_kind_and_state(
+            KeyCode::Char('g'),
+            mods,
+            kind,
+            KeyEventState::NONE,
+        ))
+    };
+    let layers = [
+        (KeyCode::Enter, "infohash"),
+        (KeyCode::Char('d'), "Grab 1 release?"),
+        (KeyCode::Char('?'), "Keyboard shortcuts"),
+        (KeyCode::Char('/'), "esc leave box"),
+    ];
+    for (open, shown) in layers {
+        app.event(key(open)).unwrap();
+        let opened = paint(&mut app, &mut screen);
+        assert!(opened.contains(shown), "{shown}: {opened}");
+        // A release is not a press.
+        app.event(back(KeyModifiers::CONTROL, KeyEventKind::Release))
+            .unwrap();
+        assert!(paint(&mut app, &mut screen).contains(shown), "{shown}");
+        app.event(back(KeyModifiers::CONTROL, KeyEventKind::Press))
+            .unwrap();
+        let after = paint(&mut app, &mut screen);
+        assert!(!after.contains(shown), "{shown}: {after}");
+    }
+    // A raw ESC held before Ctrl+G arrives as Alt: still one Back.
+    app.event(key(KeyCode::Char('?'))).unwrap();
+    app.event(back(
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+        KeyEventKind::Press,
+    ))
+    .unwrap();
+    assert!(!paint(&mut app, &mut screen).contains("Keyboard shortcuts"));
+    assert!(!app.exiting());
+    assert_eq!(
+        paint(&mut app, &mut screen).lines().nth(3),
+        rows.lines().nth(3)
+    );
+}

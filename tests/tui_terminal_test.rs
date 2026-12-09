@@ -1,0 +1,578 @@
+//! The fullscreen binary's terminal ownership through a real PTY: external
+//! stops and interrupts, pastes queued with an exit, Esc and Ctrl+G, and
+//! resizes, and a release page opened from it. Every service is a loopback
+//! fixture or unreachable; the page opener is a stand-in.
+#![cfg(unix)]
+
+#[cfg(target_os = "linux")]
+#[path = "support/server.rs"]
+mod server;
+
+use nix::pty::{Winsize, openpty};
+use nix::sys::signal::{SigSet, Signal as NixSignal};
+use nix::sys::termios::{SetArg, SpecialCharacterIndices, Termios, tcgetattr, tcsetattr};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+const ROWS: u16 = 30;
+const COLS: u16 = 100;
+const DEADLINE: Duration = Duration::from_secs(20);
+const TICK: Timespec = Timespec {
+    tv_sec: 0,
+    tv_nsec: 20_000_000,
+};
+const SHELL: &str = "FIND_TORRENT_TERMINAL_SHELL";
+/// Another build of the binary to run, such as the release build.
+const BINARY: &str = "FIND_TORRENT_TUI_BIN";
+const REPORT: &str = "FIND_TORRENT_TERMINAL_REPORT";
+const PASTE_START: &str = "\x1b[200~";
+const PASTE_END: &str = "\x1b[201~";
+const CTRL_Q: &str = "\x11";
+const HELP: &str = "keyboard shortcuts";
+const PUSH: &str = "\x1b[>1u";
+const POP: &str = "\x1b[<1u";
+const LEAVE_ALT: &str = "\x1b[?1049l";
+static SPAWN: Mutex<()> = Mutex::new(());
+
+fn nonzero(n: u16) -> NonZeroU16 {
+    NonZeroU16::new(n).unwrap()
+}
+
+/// How the binary gets the terminal. `borrowed`: standard streams only, in
+/// a new session with no controlling terminal (no job control).
+/// `borrowed-blocking-stop`: the same, started with SIGTSTP blocked. `job`: as
+/// the foreground job of a job-control shell, which records each stop and
+/// the job's exit, and waits for the test's `resume` file before continuing
+/// the job in the foreground or exiting. `job-blocking-stop`: the same, with SIGTSTP blocked by the
+/// shell before it starts the job.
+#[test]
+#[ignore = "the shell the other tests run the binary from"]
+fn shell() {
+    let Ok(mode) = std::env::var(SHELL) else {
+        return;
+    };
+    rustix::process::setsid().unwrap();
+    let binary =
+        std::env::var_os(BINARY).unwrap_or_else(|| env!("CARGO_BIN_EXE_find-torrent").into());
+    let mut binary = Command::new(binary);
+    binary
+        .arg("--tui")
+        .env_remove(SHELL)
+        .env_remove(REPORT)
+        .env_remove(BINARY);
+    if mode.ends_with("-blocking-stop") {
+        SigSet::from(NixSignal::SIGTSTP).thread_block().unwrap();
+    }
+    if mode.starts_with("borrowed") {
+        panic!("exec find-torrent: {}", binary.exec());
+    }
+    let stdin = std::io::stdin();
+    rustix::process::ioctl_tiocsctty(&stdin).unwrap();
+    let report = PathBuf::from(std::env::var_os(REPORT).unwrap());
+    let resume = report.with_file_name("resume");
+    let note = |line: String| {
+        let mut file = File::options()
+            .append(true)
+            .create(true)
+            .open(&report)
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    #[expect(clippy::zombie_processes, reason = "reaped below with waitpid")]
+    let job = binary.process_group(0).spawn().unwrap();
+    let job = Pid::from_child(&job);
+    rustix::termios::tcsetpgrp(&stdin, job).unwrap();
+    // Taking the terminal back from the background would stop a shell
+    // that did not block SIGTTOU.
+    SigSet::from(NixSignal::SIGTTOU).thread_block().unwrap();
+    note(format!("PID {}", job.as_raw_nonzero()));
+    loop {
+        use rustix::process::{WaitOptions, getpgrp, waitpid};
+        let (_, status) = waitpid(Some(job), WaitOptions::UNTRACED).unwrap().unwrap();
+        rustix::termios::tcsetpgrp(&stdin, getpgrp()).unwrap();
+        if status.stopping_signal().is_some() {
+            note("STOPPED".to_owned());
+            while fs::remove_file(&resume).is_err() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            rustix::termios::tcsetpgrp(&stdin, job).unwrap();
+            kill_process_group(job, Signal::CONT).unwrap();
+            continue;
+        }
+        note(format!("EXIT {:?}", status.exit_status()));
+        // The terminal is hung up when this session leader exits: wait
+        // until the test has examined it.
+        while fs::remove_file(&resume).is_err() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::process::exit(status.exit_status().unwrap_or(1));
+    }
+}
+
+struct Session {
+    child: Child,
+    root: TempDir,
+    master: File,
+    slave: File,
+    initial: Termios,
+    parser: vt100::Parser,
+    output: Vec<u8>,
+}
+
+impl Session {
+    fn start(mode: &str) -> Self {
+        Self::with(mode, &[])
+    }
+
+    /// [`Session::start`] with environment variables added or replaced.
+    fn with(mode: &str, env: &[(&str, &OsStr)]) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        fs::create_dir_all(config.join("find-torrent")).unwrap();
+        fs::write(
+            config.join("find-torrent/config.toml"),
+            "airdates = false\nhistory = false\n",
+        )
+        .unwrap();
+        let media = root.path().join("media");
+        for dir in ["Movies", "TV Shows"] {
+            fs::create_dir_all(media.join(dir)).unwrap();
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .current_dir(root.path())
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", config)
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("FIND_TORRENT_MOVIES_DIR", media.join("Movies"))
+            .env("FIND_TORRENT_TV_DIR", media.join("TV Shows"))
+            // Nothing listens on the discard port: the indexer probe fails.
+            .env("PROWLARR_URL", "http://127.0.0.1:9/")
+            .env("PROWLARR_API_KEY", "fixture-key")
+            .env("TERM", "xterm-256color")
+            .env("NO_COLOR", "1")
+            .env(SHELL, mode)
+            .env(REPORT, root.path().join("report"))
+            .envs(std::env::var_os(BINARY).map(|b| (BINARY, std::path::absolute(b).unwrap())))
+            .envs(env.iter().copied())
+            .args(["--exact", "shell", "--ignored", "--quiet"]);
+        // Until the child is started: no other session's PTY descriptors,
+        // open before they are marked close-on-exec, reach this child.
+        let spawn = SPAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let size = Winsize {
+            ws_row: ROWS,
+            ws_col: COLS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pair = openpty(Some(&size), None).unwrap();
+        for fd in [&pair.master, &pair.slave] {
+            fcntl_setfd(fd, FdFlags::CLOEXEC).unwrap();
+        }
+        let slave = File::from(pair.slave);
+        let mut initial = tcgetattr(&slave).unwrap();
+        // A non-default erase byte must survive the session as well as the flags.
+        let erase = &mut initial.control_chars[SpecialCharacterIndices::VERASE as usize];
+        *erase = if *erase == 0x08 { 0x7f } else { 0x08 };
+        tcsetattr(&slave, SetArg::TCSANOW, &initial).unwrap();
+        let initial = tcgetattr(&slave).unwrap();
+        let child = command
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave.try_clone().unwrap())
+            .stderr(File::create(root.path().join("stderr")).unwrap())
+            .spawn()
+            .unwrap();
+        drop(spawn);
+        let mut session = Self {
+            child,
+            root,
+            master: pair.master.into(),
+            slave,
+            initial,
+            parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 0),
+            output: Vec::new(),
+        };
+        session.until("the first frame", |s| s.contains("^q quit"));
+        session
+    }
+
+    fn send(&mut self, keys: &str) {
+        self.master.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn pump(&mut self, timeout: &Timespec) -> bool {
+        let mut fds = [PollFd::new(&self.master, PollFlags::IN)];
+        match poll(&mut fds, Some(timeout)) {
+            Ok(0) | Err(rustix::io::Errno::INTR) => return false,
+            Ok(_) => {}
+            Err(err) => panic!("PTY poll: {err}"),
+        }
+        let mut buf = [0; 8192];
+        let Ok(n) = self.master.read(&mut buf) else {
+            return false;
+        };
+        assert!(self.output.len() + n < 4 << 20, "PTY output limit");
+        self.parser.process(&buf[..n]);
+        self.output.extend_from_slice(&buf[..n]);
+        n != 0
+    }
+
+    /// Pump output for `duration`.
+    fn settle(&mut self, duration: Duration) {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            self.pump(&TICK);
+        }
+    }
+
+    fn screen(&self) -> String {
+        self.parser.screen().contents().to_lowercase()
+    }
+
+    /// Wait until the fullscreen interface shows `ready`.
+    fn until(&mut self, state: &str, ready: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            if self.parser.screen().alternate_screen() && ready(&self.screen()) {
+                return;
+            }
+            if let Some(status) = self.child.try_wait().unwrap() {
+                while self.pump(&TICK) {}
+                panic!("exited {status} waiting for {state}: {}", self.diagnostic());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {state}: {}",
+                self.diagnostic()
+            );
+            self.pump(&TICK);
+        }
+    }
+
+    fn report(&self) -> String {
+        fs::read_to_string(self.root.path().join("report")).unwrap_or_default()
+    }
+
+    fn until_reported(&mut self, line: &str) {
+        let deadline = Instant::now() + DEADLINE;
+        while !self.report().lines().any(|l| l == line) {
+            assert!(
+                Instant::now() < deadline,
+                "waiting for {line}: {}",
+                self.diagnostic()
+            );
+            self.pump(&TICK);
+        }
+    }
+
+    /// The job's process group, in the job-control modes.
+    fn job(&mut self) -> Pid {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            if let Some(pid) = self.report().lines().find_map(|l| l.strip_prefix("PID ")) {
+                return Pid::from_raw(pid.parse().unwrap()).unwrap();
+            }
+            assert!(Instant::now() < deadline, "no job: {}", self.diagnostic());
+            self.pump(&TICK);
+        }
+    }
+
+    fn resume(&self) {
+        File::create(self.root.path().join("resume")).unwrap();
+    }
+
+    fn diagnostic(&self) -> String {
+        format!(
+            "screen:\n{}\nreport:\n{}\nstderr:\n{}",
+            self.parser.screen().contents(),
+            self.report(),
+            fs::read_to_string(self.root.path().join("stderr")).unwrap_or_default()
+        )
+    }
+
+    /// The terminal as the program found it: the same attributes, the
+    /// alternate screen, bracketed paste and the keyboard entry left, the
+    /// cursor shown.
+    fn assert_restored(&mut self) {
+        while self.pump(&TICK) {}
+        assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
+        let screen = self.parser.screen();
+        assert!(
+            !screen.alternate_screen() && !screen.bracketed_paste() && !screen.hide_cursor(),
+            "{}",
+            self.diagnostic()
+        );
+        let output = String::from_utf8_lossy(&self.output);
+        for query in [
+            "\x1b[6n", "\x1b[5n", "\x1b[c", "\x1b[0c", "\x1b[>c", "\x1b[?u",
+        ] {
+            assert!(!output.contains(query), "asked the terminal {query:?}");
+        }
+        let pop = output.rfind(POP).expect("no keyboard pop");
+        assert!(pop < output.rfind(LEAVE_ALT).unwrap());
+        assert_eq!(output.matches(PUSH).count(), output.matches(POP).count());
+    }
+
+    fn wait(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "no exit: {}", self.diagnostic());
+            self.pump(&TICK);
+        }
+    }
+
+    /// What the next reader of the terminal gets, in the attributes the
+    /// program restored.
+    fn next_reader_input(&self) -> Vec<u8> {
+        let mut fds = [PollFd::new(&self.slave, PollFlags::IN)];
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 200_000_000,
+        };
+        if poll(&mut fds, Some(&wait)).unwrap() == 0 {
+            return Vec::new();
+        }
+        let mut buf = [0; 4096];
+        let n = (&self.slave).read(&mut buf).unwrap();
+        buf[..n].to_vec()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(pid) = self.report().lines().find_map(|l| l.strip_prefix("PID ")) {
+            let pid = Pid::from_raw(pid.parse().unwrap()).unwrap();
+            let _ = kill_process_group(pid, Signal::KILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn open_help(session: &mut Session) {
+    // Ctrl+G (Esc) leaves the query field; then ? opens help.
+    session.send("\x07?");
+    session.until("help", |s| s.contains(HELP));
+}
+
+#[test]
+fn quitting_with_a_paste_queued_leaves_later_input_for_the_shell() {
+    for payload in ["", "q", "paste payload\r\nmore", &"x".repeat(300)] {
+        let mut session = Session::start("borrowed");
+        session.send(&format!("{CTRL_Q}{PASTE_START}{payload}{PASTE_END}zz\n"));
+        let status = session.wait();
+        assert_eq!(status.code(), Some(0), "{}", session.diagnostic());
+        let input = String::from_utf8_lossy(&session.next_reader_input()).into_owned();
+        assert_eq!(input, "zz\n", "payload {payload:?}");
+        session.assert_restored();
+    }
+}
+
+#[test]
+fn an_interrupt_restores_the_terminal_and_exits() {
+    let mut session = Session::start("borrowed");
+    open_help(&mut session);
+    kill_process(Pid::from_child(&session.child), Signal::INT).unwrap();
+    let status = session.wait();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "{status:?}: {}",
+        session.diagnostic()
+    );
+    session.assert_restored();
+}
+
+#[test]
+fn an_external_stop_hands_back_a_cooked_terminal_and_resuming_repaints() {
+    let mut session = Session::start("job");
+    open_help(&mut session);
+    let job = session.job();
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.until_reported("STOPPED");
+    session.assert_restored();
+    session.output.clear();
+    session.resume();
+    session.until("the help again", |s| s.contains(HELP));
+    assert!(String::from_utf8_lossy(&session.output).contains(PUSH));
+    session.send(CTRL_Q);
+    session.until_reported("EXIT Some(0)");
+    session.assert_restored();
+    session.resume();
+    assert!(session.wait().success());
+}
+
+#[test]
+fn a_stop_the_caller_blocks_is_left_pending() {
+    let mut session = Session::start("job-blocking-stop");
+    let job = session.job();
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.settle(Duration::from_millis(500));
+    assert!(!session.report().contains("STOPPED"));
+    open_help(&mut session);
+    session.send(CTRL_Q);
+    session.until_reported("EXIT Some(0)");
+    session.assert_restored();
+    session.resume();
+    assert!(session.wait().success());
+}
+
+#[test]
+fn escape_and_ctrl_g_back_out() {
+    let mut session = Session::start("borrowed");
+    open_help(&mut session);
+    // A raw ESC may begin a key sequence: it waits for the next byte.
+    session.send("\x1b");
+    session.settle(Duration::from_millis(300));
+    assert!(session.screen().contains(HELP));
+    // Ctrl+G after it is one Back, at once.
+    session.send("\x07");
+    session.until("help closed", |s| !s.contains(HELP));
+    session.send("?");
+    session.until("help", |s| s.contains(HELP));
+    // A terminal that took the pushed keyboard mode reports Esc distinctly.
+    session.send("\x1b[27u");
+    session.until("help closed", |s| !s.contains(HELP));
+    session.send("?");
+    session.until("help", |s| s.contains(HELP));
+    session.send("\x07");
+    session.until("help closed", |s| !s.contains(HELP));
+    session.send(CTRL_Q);
+    assert!(session.wait().success(), "{}", session.diagnostic());
+    session.assert_restored();
+}
+
+#[test]
+fn a_resize_redraws_at_the_new_size() {
+    let mut session = Session::start("borrowed");
+    let footer = |s: &Session| s.parser.screen().rows(0, COLS).last().unwrap_or_default();
+    let before = footer(&session);
+    assert!(!before.trim().is_empty(), "{}", session.diagnostic());
+    let (rows, cols) = (24, 80);
+    rustix::termios::tcsetwinsize(
+        &session.slave,
+        rustix::termios::Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        },
+    )
+    .unwrap();
+    session
+        .parser
+        .screen_mut()
+        .set_size(nonzero(rows), nonzero(cols));
+    let deadline = Instant::now() + DEADLINE;
+    while session
+        .parser
+        .screen()
+        .rows(0, cols)
+        .last()
+        .unwrap_or_default()
+        .trim()
+        != before.trim()
+    {
+        assert!(Instant::now() < deadline, "{}", session.diagnostic());
+        session.pump(&TICK);
+    }
+    session.send(CTRL_Q);
+    assert!(session.wait().success());
+    session.assert_restored();
+}
+
+/// The page opener starts with the signal mask find-torrent was started
+/// with, not the one it runs the interface under. Linux: the stand-in
+/// `xdg-open` reads its mask from `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_page_opens_with_the_signal_mask_find_torrent_started_with() {
+    use axum::{Json, Router, routing::get};
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let prowlarr = runtime.block_on(server::Server::start(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async { Json(json!([{"id": 1, "name": "Fixture", "enable": true}])) }),
+            )
+            .route(
+                "/api/v1/search",
+                get(|| async {
+                    Json(json!([{
+                        "title": "Fixture Film 2025", "guid": "fixture", "indexerId": 1,
+                        "protocol": "torrent", "seeders": 30,
+                        "infoUrl": "https://fixture.invalid/page"
+                    }]))
+                }),
+            ),
+    ));
+    let bin = tempfile::tempdir().unwrap();
+    let launcher = bin.path().join("xdg-open");
+    fs::write(
+        &launcher,
+        // The shell changes its own mask as it runs; what it execs gets
+        // the mask the shell started with.
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >\"$OPENED.url\"\n\
+         exec grep '^SigBlk' /proc/self/status >\"$OPENED\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.path().display());
+    // SIGINT is signal 2, SIGTSTP 20: bits 1 and 19 of the mask.
+    for (mode, blocked) in [("borrowed", 0u64), ("borrowed-blocking-stop", 1 << 19)] {
+        let opened = bin.path().join(format!("opened-{mode}"));
+        let mut session = Session::with(
+            mode,
+            &[
+                ("PROWLARR_URL", prowlarr.url.as_ref()),
+                ("PATH", path.as_ref()),
+                ("OPENED", opened.as_os_str()),
+            ],
+        );
+        session.send("fixture\r");
+        session.until("the result", |s| {
+            s.contains("1 of 1") && !s.contains("esc cancels")
+        });
+        session.send("\ro");
+        let deadline = Instant::now() + DEADLINE;
+        while !fs::read_to_string(&opened).is_ok_and(|r| r.ends_with('\n')) {
+            assert!(
+                Instant::now() < deadline,
+                "{mode}: {}",
+                session.diagnostic()
+            );
+            session.pump(&TICK);
+        }
+        let url = fs::read_to_string(opened.with_extension("url")).unwrap();
+        assert_eq!(url, "https://fixture.invalid/page\n");
+        let report = fs::read_to_string(&opened).unwrap();
+        let mask = report.trim_start_matches("SigBlk:").trim();
+        let mask = u64::from_str_radix(mask, 16).unwrap();
+        assert_eq!(mask & (1 << 1 | 1 << 19), blocked, "{mode}: {report}");
+        session.send(CTRL_Q);
+        assert!(session.wait().success(), "{}", session.diagnostic());
+        session.assert_restored();
+    }
+}

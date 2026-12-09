@@ -2,8 +2,12 @@
 
 pub mod app;
 pub mod controls;
+#[cfg(unix)]
+pub mod decode;
 pub mod dialogs;
 pub mod footer;
+#[cfg(unix)]
+pub mod fullscreen;
 pub mod grabbing;
 pub mod history;
 pub mod layout;

@@ -78,6 +78,24 @@ mod wire;
 pub use editor::Editor;
 pub use standalone::standalone;
 
+/// Read-only queries of this process's signal state, for a program that
+/// owns its job-control signals outside a prompt (the fullscreen
+/// interface) without `unsafe` of its own.
+pub mod signals {
+    use std::ffi::c_int;
+
+    /// `signal` is pending for the calling thread or its process: generated
+    /// while blocked, and neither delivered nor withdrawn since.
+    pub fn is_pending(signal: c_int) -> bool {
+        crate::os::is_pending(signal)
+    }
+
+    /// `signal`'s disposition is to ignore it.
+    pub fn is_ignored(signal: c_int) -> bool {
+        crate::os::is_ignored(signal)
+    }
+}
+
 /// The argument that starts this binary as a prompt child.
 const CHILD_ARGUMENT: &str = "--find-torrent-readline-prompt-child";
 

@@ -1,0 +1,344 @@
+//! The fullscreen interface's terminal owner on Unix: raw input, alternate
+//! screen, bracketed paste, hidden cursor, and one pushed keyboard mode.
+//!
+//! Keyboard: nothing is asked of the terminal, so no reply can reach the
+//! app or the shell. Entering pushes the kitty keyboard flag that reports
+//! Esc distinctly (`CSI > 1 u`) right after switching to the alternate
+//! screen; leaving pops exactly that one entry (`CSI < 1 u`) before
+//! switching back. A terminal that implements it sends Esc as `CSI 27 u`,
+//! decoded at once; others ignore both and send a raw ESC, which is held
+//! until the next byte (see [`crate::tui::decode`]).
+//!
+//! Reads: no read extends past a paste's closing marker, and the events of
+//! a read are acted on before the next read, so input after an exit
+//! decided at or before a paste's end stays unread for the next reader.
+//!
+//! Leaving: every exit (quit, an interrupt, end of input, an error, an
+//! unwind) first consumes whatever paste or paste-start prefix was begun,
+//! through its end and no further, so neither its payload nor its markers
+//! reach the shell; then every restoring step is attempted, so a failing
+//! display never leaves the input terminal raw. The input terminal is read
+//! and changed only while it is ours: this process group is its foreground
+//! group, or it is not our controlling terminal at all (a terminal lent as
+//! standard input, with no job control).
+mod job;
+
+pub(crate) use job::{Job, job, original_mask};
+pub use job::{SignalQueries, standalone};
+
+use crate::tui::decode::{Decoder, Held};
+use crossterm::{
+    cursor::{Hide, Show},
+    event::{DisableBracketedPaste, EnableBracketedPaste, Event},
+    execute,
+    style::ResetColor,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen},
+};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
+    process::getpgrp,
+    termios::{OptionalActions, Termios, tcgetattr, tcgetpgrp, tcsetattr},
+};
+use std::{
+    io::{self, Write},
+    os::unix::net::UnixStream,
+    sync::mpsc,
+    thread::JoinHandle,
+};
+use termina::escape::csi::{Csi, Keyboard, KittyKeyboardFlags};
+
+/// While a paste or a paste-start prefix is held at an exit, how long each
+/// wait for the rest of it lasts before waiting again.
+const HELD_WAIT_MS: i64 = 50;
+
+/// The terminal, owned while fullscreen.
+pub(crate) struct Owner {
+    cooked: Termios,
+    decoder: Decoder,
+    /// Input is raw and the modes were requested by this owner.
+    owned: bool,
+    /// The keyboard-flags entry reached the terminal (its write was flushed).
+    pushed: bool,
+}
+
+impl Owner {
+    /// Make standard input raw and switch the display to fullscreen modes.
+    pub(crate) fn enter() -> io::Result<Self> {
+        let mut owner = Self {
+            cooked: tcgetattr(io::stdin())?,
+            decoder: Decoder::default(),
+            owned: false,
+            pushed: false,
+        };
+        owner.take()?;
+        Ok(owner)
+    }
+
+    pub(crate) fn owned(&self) -> bool {
+        self.owned
+    }
+
+    pub(crate) fn held(&self) -> Held {
+        self.decoder.held()
+    }
+
+    /// Take the terminal (again, after a stop): raw input, then the modes.
+    pub(crate) fn take(&mut self) -> io::Result<()> {
+        let mut raw = self.cooked.clone();
+        raw.make_raw();
+        tcsetattr(io::stdin(), OptionalActions::Now, &raw)?;
+        self.owned = true;
+        let mut out = io::stdout();
+        let modes = (|| -> io::Result<()> {
+            execute!(out, EnterAlternateScreen)?;
+            // After the switch, so the entry lands on the alternate screen's
+            // stack and is popped from the same stack.
+            let flags = KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES;
+            write!(out, "{}", Csi::Keyboard(Keyboard::PushFlags(flags)))?;
+            out.flush()?;
+            self.pushed = true;
+            execute!(out, EnableBracketedPaste, Hide)
+        })();
+        if let Err(error) = modes {
+            let _ = self.hand_back();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Read what has arrived, without waiting, until it yields events (for
+    /// the caller to act on before reading again) or nothing is left.
+    /// `stop` (an exit is pending) is checked before each read outside a
+    /// paste, so input after it stays unread. `false`: end of input.
+    pub(crate) fn read(
+        &mut self,
+        events: &mut Vec<Event>,
+        stop: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        let mut buf = [0u8; 64];
+        // Bytes known to be queued, so capped reads need not poll each time.
+        let mut queued = 0usize;
+        loop {
+            if self.decoder.held() != Held::Paste && stop() {
+                return Ok(true);
+            }
+            if queued == 0 {
+                if !readable(0)? {
+                    return Ok(true);
+                }
+                queued = rustix::io::ioctl_fionread(io::stdin())
+                    .map_or(1, |n| usize::try_from(n).unwrap_or(1).max(1));
+            }
+            let cap = self.decoder.read_cap().min(buf.len()).min(queued);
+            match rustix::io::read(io::stdin(), &mut buf[..cap]) {
+                Ok(0) | Err(Errno::IO) => return Ok(false),
+                Ok(n) => {
+                    queued = queued.saturating_sub(n);
+                    self.decoder.push(&buf[..n], events);
+                    if !events.is_empty() {
+                        return Ok(true);
+                    }
+                }
+                Err(Errno::INTR | Errno::AGAIN) => queued = 0,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Give the terminal back for good: consume what was sent to this owner
+    /// up to the exit, then [`Owner::hand_back`]. What is consumed (and
+    /// discarded): a begun paste or paste-start prefix through its end,
+    /// waiting for it, then input already queued through the first paste
+    /// end. Input after that end stays for the next reader. A paste that
+    /// never ends holds the exit until the terminal closes.
+    pub(crate) fn exit(&mut self) -> io::Result<()> {
+        let settled = if self.owned && input_ours() {
+            self.settle()
+        } else {
+            Ok(())
+        };
+        settled.and(self.hand_back())
+    }
+
+    fn settle(&mut self) -> io::Result<()> {
+        let mut buf = [0u8; 64];
+        let mut discard = Vec::new();
+        loop {
+            let waiting = self.decoder.held() != Held::Nothing;
+            if !readable(if waiting { HELD_WAIT_MS } else { 0 })? {
+                if waiting {
+                    continue;
+                }
+                return Ok(());
+            }
+            let cap = self.decoder.read_cap().min(buf.len());
+            match rustix::io::read(io::stdin(), &mut buf[..cap]) {
+                Ok(0) | Err(Errno::IO) => return Ok(()),
+                Ok(n) => {
+                    self.decoder.push(&buf[..n], &mut discard);
+                    if discard.iter().any(|e| matches!(e, Event::Paste(_))) {
+                        return Ok(());
+                    }
+                    discard.clear();
+                }
+                Err(Errno::INTR | Errno::AGAIN) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    /// Restore the terminal, for an exit or a stop. Every step is attempted
+    /// and the first error returned. Input modes are restored only while
+    /// the input terminal is ours (from the background that would stop the
+    /// process).
+    pub(crate) fn hand_back(&mut self) -> io::Result<()> {
+        if !self.owned {
+            return Ok(());
+        }
+        let ours = input_ours();
+        let mut first: Option<io::Error> = None;
+        let mut keep = |result: io::Result<()>| {
+            if let Err(error) = result {
+                first.get_or_insert(error);
+            }
+        };
+        self.decoder.forget_ordinary();
+        let mut out = io::stdout();
+        if self.pushed {
+            // Never pop an entry this owner is not sure it pushed.
+            self.pushed = false;
+            keep(
+                write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1))).and_then(|()| out.flush()),
+            );
+        }
+        keep(execute!(
+            out,
+            DisableBracketedPaste,
+            ResetColor,
+            Show,
+            LeaveAlternateScreen
+        ));
+        if ours {
+            keep(
+                tcsetattr(io::stdin(), OptionalActions::Now, &self.cooked).map_err(io::Error::from),
+            );
+            // macOS sets PENDIN on a raw-to-canonical change until the input
+            // queue is next examined; a query that consumes nothing clears
+            // it, so the next reader finds exactly the original attributes.
+            #[cfg(target_os = "macos")]
+            let _ = rustix::io::ioctl_fionread(io::stdin());
+        }
+        self.owned = false;
+        first.map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for Owner {
+    /// An unwind or an early return: best effort, never panics.
+    fn drop(&mut self) {
+        let _ = self.exit();
+    }
+}
+
+/// Standard input is ours to read and change now: this process group is
+/// the foreground group of its terminal, or it is not our controlling
+/// terminal at all (no job control applies). Any other answer: not ours.
+pub(crate) fn input_ours() -> bool {
+    match tcgetpgrp(io::stdin()) {
+        Ok(group) => group == getpgrp(),
+        Err(error) => error == Errno::NOTTY,
+    }
+}
+
+fn readable(timeout_ms: i64) -> io::Result<bool> {
+    let stdin = io::stdin();
+    let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: timeout_ms * 1_000_000,
+    };
+    match poll(&mut fds, Some(&timeout)) {
+        Ok(n) => Ok(n > 0),
+        Err(Errno::INTR) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Wakes the fullscreen loop when standard input has something to read,
+/// without reading it: a thread polls it once per [`Readiness::arm`], so
+/// all reading stays on the loop's thread, in step with acting on events.
+pub(crate) struct Readiness {
+    ready: tokio::sync::mpsc::Receiver<()>,
+    arm: Option<mpsc::Sender<()>>,
+    wake: UnixStream,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Readiness {
+    pub(crate) fn start() -> io::Result<Self> {
+        let (wake, quit) = UnixStream::pair()?;
+        let (ready_tx, ready) = tokio::sync::mpsc::channel(1);
+        let (arm, armed) = mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("fullscreen-input".to_owned())
+            .spawn(move || {
+                while armed.recv().is_ok() {
+                    let stdin = io::stdin();
+                    let mut fds = [
+                        PollFd::new(&stdin, PollFlags::IN),
+                        PollFd::new(&quit, PollFlags::IN),
+                    ];
+                    loop {
+                        match poll(&mut fds, None) {
+                            Ok(_) | Err(Errno::INTR) => {}
+                            Err(_) => return,
+                        }
+                        if !fds[1].revents().is_empty() {
+                            return;
+                        }
+                        if !fds[0].revents().is_empty() {
+                            break;
+                        }
+                    }
+                    if ready_tx.blocking_send(()).is_err() {
+                        return;
+                    }
+                }
+            })?;
+        let mut readiness = Self {
+            ready,
+            arm: Some(arm),
+            wake,
+            thread: Some(thread),
+        };
+        readiness.arm();
+        Ok(readiness)
+    }
+
+    /// Standard input has something to read (or has ended).
+    pub(crate) async fn ready(&mut self) -> io::Result<()> {
+        self.ready
+            .recv()
+            .await
+            .ok_or_else(|| io::Error::other("the input watcher stopped"))
+    }
+
+    /// Watch again, after reading what was ready.
+    pub(crate) fn arm(&mut self) {
+        if let Some(arm) = &self.arm {
+            let _ = arm.send(());
+        }
+    }
+}
+
+impl Drop for Readiness {
+    fn drop(&mut self) {
+        self.arm = None;
+        let _ = (&self.wake).write_all(&[0]);
+        self.ready.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
