@@ -73,10 +73,12 @@ the job's controlling terminal, the job must be in its foreground; a
 borrowed terminal is also supported. A job started or continued in the
 background waits while another job is in the foreground; so does one
 stopped by SIGSTOP and continued in the background, which starts no new
-read or write until it is in the foreground again, then repaints. One
-read or write already under way when it was stopped (including one just
-past its foreground check) can finish once continued, or on the
-controlling terminal be stopped again until the foreground.
+read or write until it is in the foreground again, then repaints. A
+write already under way when it was stopped can finish once continued,
+or on the controlling terminal be stopped again until the foreground.
+Input from the controlling terminal is never read in the background;
+borrowed input read with the display as the controlling terminal can
+take one more read when a stop lands just after its foreground check.
 If the operating system reports that the display is lost, the app exits
 with an error rather than waiting for foreground access.
 

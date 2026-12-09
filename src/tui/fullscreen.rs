@@ -32,12 +32,14 @@
 //! once it is continued; with TOSTOP set, the kernel can instead stop it
 //! again until the foreground. Input is read one capped read at a time,
 //! each right after its own check, so a paste spanning a stop is read no
-//! further until both are ours again. A stop landing between a check and
-//! its read lets that one capped read through: from the background, a
-//! controlling input stops the process again (SIGTTIN) until the
-//! foreground. Giving back restores each one that is still ours,
-//! independently, so a lost display or one no longer ours never
-//! leaves the input raw.
+//! further until both are ours again. A controlling input's foreground is
+//! checked by the kernel at the read itself, with SIGTTIN blocked on the
+//! reading thread for just that read: from the background it is refused
+//! (`EIO`), never stops the process, and is read again in the foreground.
+//! A lent input on a controlling display has only the check before the
+//! read: a stop landing between them lets that one capped read through.
+//! Giving back restores each one that is still ours, independently, so a
+//! lost display or one no longer ours never leaves the input raw.
 //!
 //! Reads: no read extends past a paste's closing marker, and the events of
 //! a read are acted on before the next read, so input after an exit
@@ -66,6 +68,7 @@ use crossterm::{
     style::ResetColor,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen},
 };
+use nix::sys::signal::{SigSet, SigmaskHow, Signal};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
@@ -100,6 +103,8 @@ pub(crate) struct Owner {
     /// Standard input and the display, each lent (see [`lent`]), as found
     /// on taking: neither ever changes.
     lent: (bool, bool),
+    /// The last read was refused while input was found ours.
+    refused: bool,
 }
 
 impl Owner {
@@ -113,6 +118,7 @@ impl Owner {
             modes: Modes::default(),
             boundary: false,
             lent: (false, false),
+            refused: false,
         };
         owner.acquire()?;
         Ok(owner)
@@ -157,9 +163,8 @@ impl Owner {
     /// cannot extend past a paste's closing marker; the decoder keeps what
     /// it has not yet framed, for the next call. One read per call lets the
     /// caller check that both terminals are still ours before each one.
-    /// Its foreground part is repeated here, last, just before the read, so
-    /// nothing else (the readiness poll included) comes between it and the
-    /// read.
+    /// The foreground of the controlling terminal is checked again at the
+    /// read itself (or, when that is only the display, right before it).
     /// `exit` (an exit is pending) is checked before reading outside a
     /// paste, so input after it stays unread. `handoff` (an exit or a stop
     /// is pending) is checked when a read ends a paste: if so, that end is
@@ -182,21 +187,22 @@ impl Owner {
         }
         let mut buf = [0u8; 64];
         let cap = self.decoder.read_cap().min(buf.len());
-        // Only the controlling terminal, standard input or the display or
-        // both, can stop being ours (a lent one was checked this pass, for
-        // failure), so one check covers both. A stop landing after it can
-        // still let this one read through, but no other.
-        let ours = match self.lent {
-            (false, _) => input_ours()?,
-            (true, false) => display_ours()?,
-            (true, true) => true,
+        let read = match self.lent {
+            // Input is the controlling terminal (perhaps the display too):
+            // the kernel checks its foreground at the read itself.
+            (false, _) => read_controlling(&mut buf[..cap])?,
+            // Only the display is: its foreground is checked right before
+            // the read. A stop landing after that check can still let this
+            // one read through, but no other.
+            (true, false) if !display_ours()? => return Ok(Read::NotOurs),
+            _ => rustix::io::read(io::stdin(), &mut buf[..cap]),
         };
-        if !ours {
-            return Ok(Read::NotOurs);
-        }
-        match rustix::io::read(io::stdin(), &mut buf[..cap]) {
-            Ok(0) | Err(Errno::IO) => Ok(Read::End),
+        match read {
+            Ok(0) => Ok(Read::End),
+            Err(Errno::IO) if !self.lent.0 => Ok(self.refused()),
+            Err(Errno::IO) => Ok(Read::End),
             Ok(n) => {
+                self.refused = false;
                 let before = events.len();
                 self.decoder.push(&buf[..n], events);
                 // A read never extends past a paste's end, so a paste it
@@ -209,6 +215,21 @@ impl Owner {
             }
             Err(Errno::INTR | Errno::AGAIN) => Ok(Read::Idle),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Standard input, the controlling terminal, refused a read (`EIO`).
+    /// Another group's foreground: the kernel's refusal of a background
+    /// read; read again once it is ours. Ours again (the foreground may
+    /// have come back before this look): read again, once. Refused again
+    /// while ours, or no answer (hung up): input has ended.
+    fn refused(&mut self) -> Read {
+        let ours = input_ours();
+        let retried = std::mem::replace(&mut self.refused, matches!(ours, Ok(true)));
+        match ours {
+            Ok(false) => Read::NotOurs,
+            Ok(true) if !retried => Read::NotOurs,
+            Ok(true) | Err(_) => Read::End,
         }
     }
 
@@ -308,7 +329,9 @@ pub(crate) enum Read {
     /// Not read: an exit is pending outside a paste, or the handoff
     /// boundary was read.
     Deferred,
-    /// Not read: a terminal stopped being ours since the caller's check.
+    /// Not read: a terminal stopped being ours since the caller's check,
+    /// or the read was refused (see [`Owner::refused`]). Read again on a
+    /// later pass that finds both ours.
     NotOurs,
     /// Input ended.
     End,
@@ -429,6 +452,22 @@ fn ours(terminal: impl AsFd) -> io::Result<bool> {
             Err(error) => return Err(error.into()),
         }
     }
+}
+
+/// Read standard input, the controlling terminal, with SIGTTIN blocked on
+/// this thread for just the read: from the background, Linux and macOS then
+/// refuse it with `EIO` (as for a caller that blocks or ignores SIGTTIN)
+/// instead of stopping the process group, and nothing is read. No signal is
+/// generated, so none is left pending; the thread's mask is restored as
+/// found, and other threads and child processes never see the block.
+fn read_controlling(buf: &mut [u8]) -> io::Result<rustix::io::Result<usize>> {
+    let ttin = SigSet::from(Signal::SIGTTIN);
+    let before = ttin.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
+    let read = rustix::io::read(io::stdin(), buf);
+    if !before.contains(Signal::SIGTTIN) {
+        ttin.thread_unblock()?;
+    }
+    Ok(read)
 }
 
 /// `terminal` is lent: not our controlling terminal, so no job control
