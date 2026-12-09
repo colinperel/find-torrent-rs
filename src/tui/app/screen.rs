@@ -82,15 +82,22 @@ mod unix {
         let mut parted = false;
         // Standard input was found readable and not yet read.
         let mut readable = false;
+        // The display's grid changed and the screen is yet to be cleared.
+        let mut resized = false;
         // The screen was cleared; the backend, which still holds the old
         // frame, is yet to be replaced.
         let mut stale = false;
-        // Each pass checks whether the terminals are ours, then does at most
-        // one piece of terminal I/O, which a SIGSTOP can hold up for any
-        // time; the next piece waits for the next pass's check.
+        // Each pass looks at what there is to do, checks whether the
+        // terminals are ours, then does at most one piece of terminal I/O,
+        // which a SIGSTOP can hold up for any time; the next piece waits for
+        // the next pass's check. What a pass finds after its check (a grid
+        // changed during a stop there) waits for the next pass too.
         loop {
             if app.exiting() || interrupted() {
                 return Ok(());
+            }
+            if screen.is_some() {
+                resized |= refit(app, &mut area)?;
             }
             if !owner.owned() {
                 if job.is_some_and(Job::stop_pending) {
@@ -105,6 +112,7 @@ mod unix {
                     *screen = Some(fixed(area)?);
                     dirty = true;
                     parted = false;
+                    resized = false;
                     stale = false;
                     continue;
                 }
@@ -146,8 +154,7 @@ mod unix {
                 }
                 continue;
             } else if let Some(terminal) = screen.as_mut() {
-                let resized = refit(app, &mut area)?;
-                if resized | std::mem::take(&mut parted) {
+                if std::mem::take(&mut resized) | std::mem::take(&mut parted) {
                     // A cleared screen, then a fresh backend: a full redraw
                     // on the new grid. (Ratatui's own resize of a fixed
                     // viewport would ask the controlling terminal's size.)

@@ -1061,6 +1061,71 @@ fn hard_stop(session: &Session, job: Pid, state: &str) {
     }
 }
 
+/// A SIGSTOP just after a frame is complete, then a display resize and a
+/// continue in the background: the program finds the new grid only after
+/// the terminals stopped being ours, and writes nothing for it until the
+/// foreground.
+#[test]
+fn a_resize_during_a_hard_stop_after_a_frame_waits_for_the_foreground() {
+    const HIDE: &[u8] = b"\x1b[?25l";
+    for (mode, split) in ["job", "job-tostop"]
+        .into_iter()
+        .flat_map(|mode| SPLITS.map(|split| (mode, split)))
+    {
+        let state = format!("{mode} {split:?}");
+        let display_grid = (31, 49);
+        let mut session = Session::launch(mode, Some(split), &[], display_grid, (23, 86));
+        session.until_fitted(&format!("{state} entry"), display_grid, 0);
+        session.until("startup done", |s| {
+            s.contains("cannot reach prowlarr") && s.contains("episodes)")
+        });
+        session.settle(Duration::from_millis(200));
+        let job = session.job();
+        // Stopped as soon as the help's frame is complete: its last write,
+        // hiding the cursor, has reached the display.
+        // Read straight off the display, the screen parsed only after the
+        // stop: the stop comes right after the frame, not a parse later.
+        session.send("?");
+        let mut frame = Vec::new();
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let mut fds = [PollFd::new(&session.master, PollFlags::IN)];
+            if poll(&mut fds, Some(&TICK)).unwrap() > 0 {
+                let mut buf = [0; 65536];
+                let n = session.master.read(&mut buf).unwrap();
+                frame.extend_from_slice(&buf[..n]);
+                let help = frame.windows(18).any(|w| w == b"Keyboard shortcuts");
+                if help && frame.ends_with(HIDE) {
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "{state}: no help frame");
+        }
+        kill_process_group(job, Signal::STOP).unwrap();
+        session.parser.process(&frame);
+        session.output.extend_from_slice(&frame);
+        hard_stop(&session, job, &state);
+        while session.pump(&TICK) {}
+        let display_grid = (36, 107);
+        session.resize_display(display_grid);
+        let since = session.output.len();
+        session.command("bg");
+        session.settle(Duration::from_millis(550));
+        let stops = session.report().matches("STOPPED").count();
+        assert_eq!(stops, 1, "{state}: {}", session.diagnostic());
+        let held = String::from_utf8_lossy(&session.output[since..]).into_owned();
+        assert_eq!(held, "", "{state}: written in the background");
+        session.command("fg");
+        session.until_fitted(&format!("{state} foreground"), display_grid, since);
+        session.until("the help", |s| s.contains(HELP));
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success(), "{state}");
+    }
+}
+
 /// A write held up by a full display when a SIGSTOP comes can finish once
 /// continued in the background; nothing new starts after it. Here the
 /// clear for a display resize is held up: neither the cursor shown again
