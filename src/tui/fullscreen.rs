@@ -61,8 +61,8 @@
 //! foreground or not, either terminal hanging up ends the wait with an
 //! error. A hung-up display is lost, not another group's: input that is
 //! still ours (and needs no display to check that) is then read only as
-//! far as what had already arrived, through the first paste end, and
-//! nothing more is waited for.
+//! far as what had arrived when the loss was seen, through the first
+//! paste end, and nothing more is waited for.
 mod job;
 
 pub(crate) use job::{Job, job, original_mask};
@@ -85,7 +85,10 @@ use rustix::{
 };
 use std::{
     io::{self, Write},
-    os::{fd::AsFd, unix::net::UnixStream},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::net::UnixStream,
+    },
     sync::mpsc,
     thread::JoinHandle,
     time::Duration,
@@ -558,23 +561,40 @@ enum Standing {
     Lost,
 }
 
-/// Whether `terminal` hung up, or else [`ours`]. A failure to answer that
-/// is not a hangup stays an error.
+/// Whether `terminal` hung up, or else [`ours`].
 fn standing(terminal: impl AsFd) -> io::Result<Standing> {
-    let terminal = terminal.as_fd();
+    classify(terminal.as_fd(), ours)
+}
+
+/// [`standing`], given the ownership query. The query is asked first and
+/// the hangup looked for after it, so a hangup at any point up to that
+/// look is a loss, whether the query answered (perhaps before it) or
+/// failed (perhaps because of it). Without a hangup seen, a failed query's
+/// error is returned unchanged: an unanswered query is not a loss.
+fn classify<'a>(
+    terminal: BorrowedFd<'a>,
+    query: impl FnOnce(BorrowedFd<'a>) -> io::Result<bool>,
+) -> io::Result<Standing> {
+    let owned = query(terminal);
+    match (hung_up(terminal), owned) {
+        (Ok(true), _) => Ok(Standing::Lost),
+        (_, Err(error)) | (Err(error), Ok(_)) => Err(error),
+        (Ok(false), Ok(true)) => Ok(Standing::Ours),
+        (Ok(false), Ok(false)) => Ok(Standing::Others),
+    }
+}
+
+/// `terminal` has hung up (or its descriptor failed), by a poll that
+/// consumes nothing.
+fn hung_up(terminal: BorrowedFd<'_>) -> io::Result<bool> {
     let mut fds = [PollFd::new(&terminal, PollFlags::PRI)];
-    match poll(&mut fds, Some(&Timespec::default())) {
-        Ok(_) | Err(Errno::INTR) => {}
-        Err(error) => return Err(error.into()),
+    loop {
+        match poll(&mut fds, Some(&Timespec::default())) {
+            Ok(_) => return Ok(fds[0].revents().intersects(LOST)),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
-    if fds[0].revents().intersects(LOST) {
-        return Ok(Standing::Lost);
-    }
-    Ok(if ours(terminal)? {
-        Standing::Ours
-    } else {
-        Standing::Others
-    })
 }
 
 /// What `poll` reports for a terminal that hung up (or a failed descriptor).
@@ -878,6 +898,63 @@ mod tests {
                 );
             }
             assert!(written.ends_with(outer), "op {fail}: {written:?}");
+        }
+    }
+
+    /// A PTY's master and its slave, which is never a controlling terminal.
+    fn lent_pty() -> (std::os::fd::OwnedFd, std::fs::File) {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, os::unix::fs::OpenOptionsExt};
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let slave = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NOCTTY)
+            .open(OsStr::from_bytes(name.as_bytes()))
+            .unwrap();
+        (master, slave)
+    }
+
+    /// The far end closes while the ownership query is being asked (here,
+    /// right before the real one): a loss, whatever the query then
+    /// answers (Linux: `EIO`; macOS: still not controlling).
+    #[test]
+    fn a_hangup_during_the_ownership_query_is_a_loss() {
+        let (master, slave) = lent_pty();
+        let mut master = Some(master);
+        let standing = classify(slave.as_fd(), |terminal| {
+            drop(master.take());
+            ours(terminal)
+        });
+        assert_eq!(standing.unwrap(), Standing::Lost);
+    }
+
+    /// With no hangup, the query's own answer stands, and its error is
+    /// returned unchanged rather than taken for a loss.
+    #[test]
+    fn without_a_hangup_the_ownership_query_decides() {
+        let (_master, slave) = lent_pty();
+        let terminal = slave.as_fd();
+        assert_eq!(classify(terminal, |_| Ok(true)).unwrap(), Standing::Ours);
+        assert_eq!(classify(terminal, |_| Ok(false)).unwrap(), Standing::Others);
+        assert_eq!(classify(terminal, ours).unwrap(), Standing::Ours);
+        for errno in [Errno::IO, Errno::NXIO] {
+            let error = classify(terminal, |_| Err(errno.into())).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(errno.raw_os_error()));
+        }
+    }
+
+    /// A hangup already there is a loss even when the query answers.
+    #[test]
+    fn a_terminal_that_hung_up_is_lost_whatever_the_query_says() {
+        let (master, slave) = lent_pty();
+        drop(master);
+        for answer in [Ok(true), Ok(false), Err(Errno::IO)] {
+            let standing = classify(slave.as_fd(), |_| answer.map_err(io::Error::from));
+            assert_eq!(standing.unwrap(), Standing::Lost);
         }
     }
 }
