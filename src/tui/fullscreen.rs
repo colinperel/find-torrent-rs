@@ -26,10 +26,12 @@
 //! answer (one hung up, say) is an error, never a wait, even while the
 //! other terminal is another group's. A taken terminal can also stop
 //! being ours with no stop this owner took (a SIGSTOP, then a continue in
-//! the background): the fullscreen loop then reads and draws nothing, and
-//! changes no mode, until both are ours again. Giving back restores each
-//! one that is still ours, independently, so a lost display or one no
-//! longer ours never leaves the input raw.
+//! the background): the fullscreen loop then starts no read, write or
+//! mode change until both are ours again. One already under way when the
+//! process was stopped (a frame held up by a full display, say) finishes
+//! once it is continued. Giving back restores each one that is still
+//! ours, independently, so a lost display or one no longer ours never
+//! leaves the input raw.
 //!
 //! Reads: no read extends past a paste's closing marker, and the events of
 //! a read are acted on before the next read, so input after an exit

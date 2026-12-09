@@ -1002,6 +1002,74 @@ fn a_hard_stop_continued_in_the_background_leaves_both_terminals_alone() {
     }
 }
 
+/// Hold up the program's writes to the display: fill the display's
+/// output queue, through a descriptor of the test's own.
+fn fill_display(session: &Session) {
+    let path = rustix::pty::ptsname(&session.master, Vec::new()).unwrap();
+    let mut display = File::options()
+        .write(true)
+        .custom_flags(nix::libc::O_NOCTTY | nix::libc::O_NONBLOCK)
+        .open(OsStr::from_bytes(path.as_bytes()))
+        .unwrap();
+    // NULs: nothing on the screen.
+    let block = [0u8; 4096];
+    loop {
+        match display.write(&block) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return,
+            Err(err) => panic!("filling the display: {err}"),
+        }
+    }
+}
+
+/// A repaint held up by a full display when a SIGSTOP comes finishes once
+/// continued in the background, but the program starts nothing new after
+/// it: input already waiting stays unread until the foreground.
+#[test]
+fn a_repaint_held_up_across_a_hard_stop_starts_no_read_after_it() {
+    for split in SPLITS {
+        let display_grid = (31, 49);
+        let mut session = Session::launch("job", Some(split), &[], display_grid, (23, 86));
+        session.until_fitted(&format!("{split:?} entry"), display_grid, 0);
+        session.until("startup done", |s| {
+            s.contains("cannot reach prowlarr") && s.contains("episodes)")
+        });
+        session.settle(Duration::from_millis(200));
+        let job = session.job();
+        // The display resized and input waiting: the repaint for the
+        // resize blocks on the full display, with a read still to come.
+        fill_display(&session);
+        let display_grid = (36, 107);
+        session.resize_display(display_grid);
+        session.send("?");
+        std::thread::sleep(Duration::from_millis(300));
+        kill_process_group(job, Signal::STOP).unwrap();
+        let deadline = Instant::now() + DEADLINE;
+        while !session.report().contains("STOPPED") {
+            assert!(Instant::now() < deadline, "{split:?}: no stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Drained while stopped; the repaint finishes once continued.
+        while session.pump(&TICK) {}
+        let since = session.output.len();
+        session.command("bg");
+        session.settle(Duration::from_millis(500));
+        let stops = session.report().matches("STOPPED").count();
+        assert_eq!(stops, 1, "{split:?}: {}", session.diagnostic());
+        let input = &session.input.as_ref().unwrap().slave;
+        let unread = rustix::io::ioctl_fionread(input).unwrap();
+        assert_eq!(unread, 1, "{split:?}: input read in the background");
+        session.command("fg");
+        session.until_fitted(&format!("{split:?} foreground"), display_grid, since);
+        session.until("the help", |s| s.contains(HELP));
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success(), "{split:?}");
+    }
+}
+
 #[test]
 fn losing_the_display_still_restores_the_input_terminal() {
     let mut session = Session::split("job", Split::Display);

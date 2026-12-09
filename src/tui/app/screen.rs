@@ -73,20 +73,22 @@ mod unix {
         let mut input = Readiness::start()?;
         let mut look = interval(LOOK);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // Input read and not yet acted on: acted on by a pass that finds
+        // both terminals ours, as acting can write to the display.
         let mut events = Vec::new();
         let mut dirty = true;
         // The terminal stayed taken while another group had its foreground:
         // whatever that group drew is on the screen.
         let mut parted = false;
-        // Standard input was found readable and not yet read: it is read
-        // on a pass that finds both terminals ours.
+        // Standard input was found readable and not yet read.
         let mut readable = false;
+        // Each pass checks whether the terminals are ours, then does at most
+        // one piece of terminal I/O, which a SIGSTOP can hold up for any
+        // time; the next piece waits for the next pass's check.
         loop {
             if app.exiting() || interrupted() {
                 return Ok(());
             }
-            // The taken terminal is ours to read and draw on now.
-            let mut live = owner.owned();
             if !owner.owned() {
                 if job.is_some_and(Job::stop_pending) {
                     // Stopped (again) before the terminal was ours.
@@ -104,11 +106,10 @@ mod unix {
                 }
             } else if !both_ours()? {
                 // Taken, but no longer ours without a stop this loop took
-                // (a SIGSTOP, then a continue in the background): read and
-                // write nothing, the modes left as they are, until both are
-                // ours again; then repaint whole. A stop now could restore
-                // nothing: it is taken as it comes.
-                live = false;
+                // (a SIGSTOP, then a continue in the background): start no
+                // read, write or mode change until both are ours again;
+                // then repaint whole. A stop now could restore nothing: it
+                // is taken as it comes.
                 parted = true;
                 if let Some(job) = job
                     && job.stop_pending()
@@ -116,6 +117,10 @@ mod unix {
                     job.take_stop()?;
                     continue;
                 }
+            } else if !events.is_empty() {
+                dispatch(app, &mut events, &interrupted)?;
+                dirty = true;
+                continue;
             } else if let Some(job) = job
                 && job.stop_pending()
                 && owner.held() == Held::Nothing
@@ -132,13 +137,9 @@ mod unix {
                     retire(screen);
                     let _ = owner.hand_back();
                     job.take_stop()?;
-                    continue;
                 }
-                dispatch(app, &mut events, &interrupted)?;
-                dirty = true;
                 continue;
-            }
-            if let Some(terminal) = screen.as_mut().filter(|_| live) {
+            } else if let Some(terminal) = screen.as_mut() {
                 let resized = refit(app, &mut area)?;
                 if resized | std::mem::take(&mut parted) {
                     // A cleared screen and a fresh backend: a full redraw on
@@ -147,26 +148,28 @@ mod unix {
                     terminal.backend_mut().clear_region(ClearType::All)?;
                     *terminal = fixed(area)?;
                     dirty = true;
+                    continue;
                 }
                 if dirty {
                     terminal.draw(|f| app.draw(f))?;
                     dirty = false;
+                    continue;
+                }
+                if std::mem::take(&mut readable) {
+                    if !owner.read(&mut events, &interrupted, &handoff)? {
+                        // Input ended: act on what came before its end
+                        // and leave, with no terminal left to check.
+                        dispatch(app, &mut events, &interrupted)?;
+                        return Ok(());
+                    }
+                    input.arm();
+                    continue;
                 }
             }
-            if live && std::mem::take(&mut readable) {
-                let open = owner.read(&mut events, &interrupted, &handoff)?;
-                dispatch(app, &mut events, &interrupted)?;
-                dirty = true;
-                if !open {
-                    return Ok(());
-                }
-                input.arm();
-                continue;
-            }
+            // Input is waited for only while the terminals were ours at
+            // this pass, and not read on waking: the next pass checks.
+            let live = owner.owned() && !parted;
             tokio::select! {
-                // Not read here: by the time it is ready, the terminals may
-                // no longer be ours (a SIGSTOP while waiting, then a
-                // continue in the background). The next pass checks first.
                 ready = input.ready(), if live => {
                     ready?;
                     readable = true;
