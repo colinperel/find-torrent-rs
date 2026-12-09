@@ -28,7 +28,7 @@ mod unix {
     use super::{App, Screen};
     use crate::tui::{
         decode::Held,
-        fullscreen::{Job, Owner, Readiness, both_ours, display_ours},
+        fullscreen::{Job, Owner, Read, Readiness, both_ours, display_ours},
     };
     use crossterm::event::Event;
     use ratatui::{
@@ -80,7 +80,9 @@ mod unix {
         // The terminal stayed taken while another group had its foreground:
         // whatever that group drew is on the screen.
         let mut parted = false;
-        // Standard input was found readable and not yet read.
+        // Standard input may have something to read: found so by the
+        // watcher (which waits again only once it is found empty), or left
+        // after a read.
         let mut readable = false;
         // The display's grid changed and the screen is yet to be cleared.
         let mut resized = false;
@@ -140,17 +142,20 @@ mod unix {
                 && owner.held() == Held::Nothing
             {
                 // Keys already queued were typed to this owner: act on them
-                // first, up to the handoff boundary. A held prefix or paste
-                // defers the stop.
-                if !owner.read(&mut events, &interrupted, &handoff)? {
-                    return Ok(());
-                }
-                if events.is_empty() && owner.held() == Held::Nothing {
-                    // The input terminal is restored even if the display
-                    // fails; the stop goes ahead either way.
-                    retire(screen);
-                    let _ = owner.hand_back();
-                    job.take_stop()?;
+                // first, up to the handoff boundary, one read per pass. A
+                // held prefix or paste defers the stop.
+                match owner.read(&mut events, &interrupted, &handoff)? {
+                    Read::End => return Ok(()),
+                    Read::Consumed => {}
+                    Read::Idle | Read::Deferred => {
+                        if owner.held() == Held::Nothing {
+                            // The input terminal is restored even if the
+                            // display fails; the stop goes ahead either way.
+                            retire(screen);
+                            let _ = owner.hand_back();
+                            job.take_stop()?;
+                        }
+                    }
                 }
                 continue;
             } else if let Some(terminal) = screen.as_mut() {
@@ -175,14 +180,22 @@ mod unix {
                     continue;
                 }
                 if std::mem::take(&mut readable) {
-                    if !owner.read(&mut events, &interrupted, &handoff)? {
-                        // Input ended: act on what came before its end
-                        // and leave, with no terminal left to check.
-                        dispatch(app, &mut events, &interrupted)?;
-                        return Ok(());
+                    // One capped read: more may be waiting (the rest of a
+                    // paste, say), read on a later pass after its check.
+                    match owner.read(&mut events, &interrupted, &handoff)? {
+                        Read::End => return Ok(()),
+                        Read::Consumed => {
+                            readable = true;
+                            continue;
+                        }
+                        Read::Idle => {
+                            input.arm();
+                            continue;
+                        }
+                        // The pending exit or stop is taken first; until
+                        // then the input is waiting still, unwatched.
+                        Read::Deferred => readable = true,
                     }
-                    input.arm();
-                    continue;
                 }
             }
             // Input is waited for only while the terminals were ours at
@@ -243,22 +256,6 @@ mod unix {
                 std::mem::forget(terminal);
             }
         }
-    }
-
-    /// Act on decoded events in order. Input already read when an interrupt
-    /// is found pending is dropped, never applied.
-    fn dispatch(
-        app: &mut App,
-        events: &mut Vec<Event>,
-        interrupted: &dyn Fn() -> bool,
-    ) -> io::Result<()> {
-        if interrupted() {
-            events.clear();
-        }
-        for event in events.drain(..) {
-            app.event(event)?;
-        }
-        Ok(())
     }
 }
 

@@ -28,8 +28,11 @@
 //! being ours with no stop this owner took (a SIGSTOP, then a continue in
 //! the background): the fullscreen loop then starts no read, write or
 //! mode change until both are ours again. One already under way when the
-//! process was stopped (a write held up by a full display, say) finishes
-//! once it is continued. Giving back restores each one that is still
+//! process was stopped (a write held up by a full display, say) can finish
+//! once it is continued; with TOSTOP set, the kernel can instead stop it
+//! again until the foreground. Input is read one capped read at a time,
+//! each after its own check, so a paste spanning a stop is read no further
+//! until both are ours again. Giving back restores each one that is still
 //! ours, independently, so a lost display or one no longer ours never
 //! leaves the input raw.
 //!
@@ -142,55 +145,47 @@ impl Owner {
         Ok(())
     }
 
-    /// Read what has arrived, without waiting, until it yields events (for
-    /// the caller to act on before reading again) or nothing is left.
-    /// `exit` (an exit is pending) is checked before each read outside a
+    /// At most one read of what has arrived, without waiting, capped so it
+    /// cannot extend past a paste's closing marker; the decoder keeps what
+    /// it has not yet framed, for the next call. One read per call lets the
+    /// caller check that both terminals are still ours before each one.
+    /// `exit` (an exit is pending) is checked before reading outside a
     /// paste, so input after it stays unread. `handoff` (an exit or a stop
     /// is pending) is checked when a read ends a paste: if so, that end is
-    /// the handoff boundary (see the module notes). `false`: end of input.
+    /// the handoff boundary (see the module notes).
     pub(crate) fn read(
         &mut self,
         events: &mut Vec<Event>,
         exit: &dyn Fn() -> bool,
         handoff: &dyn Fn() -> bool,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Read> {
         if self.boundary && !handoff() {
             // The stop was withdrawn: input continues to be this owner's.
             self.boundary = false;
         }
+        if self.decoder.held() != Held::Paste && (self.boundary || exit()) {
+            return Ok(Read::Deferred);
+        }
+        if !readable(0)? {
+            return Ok(Read::Idle);
+        }
         let mut buf = [0u8; 64];
-        // Bytes known to be queued, so capped reads need not poll each time.
-        let mut queued = 0usize;
-        loop {
-            if self.decoder.held() != Held::Paste && (self.boundary || exit()) {
-                return Ok(true);
-            }
-            if queued == 0 {
-                if !readable(0)? {
-                    return Ok(true);
+        let cap = self.decoder.read_cap().min(buf.len());
+        match rustix::io::read(io::stdin(), &mut buf[..cap]) {
+            Ok(0) | Err(Errno::IO) => Ok(Read::End),
+            Ok(n) => {
+                let before = events.len();
+                self.decoder.push(&buf[..n], events);
+                // A read never extends past a paste's end, so a paste it
+                // ended is its last event.
+                let ended = events.len() > before && matches!(events.last(), Some(Event::Paste(_)));
+                if ended && handoff() {
+                    self.boundary = true;
                 }
-                queued = rustix::io::ioctl_fionread(io::stdin())
-                    .map_or(1, |n| usize::try_from(n).unwrap_or(1).max(1));
+                Ok(Read::Consumed)
             }
-            let cap = self.decoder.read_cap().min(buf.len()).min(queued);
-            match rustix::io::read(io::stdin(), &mut buf[..cap]) {
-                Ok(0) | Err(Errno::IO) => return Ok(false),
-                Ok(n) => {
-                    queued = queued.saturating_sub(n);
-                    self.decoder.push(&buf[..n], events);
-                    if !events.is_empty() {
-                        // A read never extends past a paste's end, so a
-                        // paste it ended is its last event.
-                        let ended = matches!(events.last(), Some(Event::Paste(_)));
-                        if ended && handoff() {
-                            self.boundary = true;
-                        }
-                        return Ok(true);
-                    }
-                }
-                Err(Errno::INTR | Errno::AGAIN) => queued = 0,
-                Err(error) => return Err(error.into()),
-            }
+            Err(Errno::INTR | Errno::AGAIN) => Ok(Read::Idle),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -277,6 +272,21 @@ impl Drop for Owner {
     fn drop(&mut self) {
         let _ = self.exit();
     }
+}
+
+/// What one [`Owner::read`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Read {
+    /// Bytes were read (and decoded into events, or held by the decoder
+    /// until more arrive): more may be waiting.
+    Consumed,
+    /// Nothing was waiting to be read (or a signal cut the read short).
+    Idle,
+    /// Not read: an exit is pending outside a paste, or the handoff
+    /// boundary was read.
+    Deferred,
+    /// Input ended.
+    End,
 }
 
 /// The display modes one take asked for, each recorded so that leaving
