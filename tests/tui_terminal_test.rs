@@ -169,7 +169,9 @@ fn shell() {
             continue;
         };
         tcsetpgrp(&stdin, getpgrp()).unwrap();
-        if status.stopping_signal().is_some() {
+        if let Some(signal) = status.stopping_signal() {
+            // The signal first: once STOPPED is seen, it is there too.
+            note(format!("STOP SIGNAL {signal}"));
             note("STOPPED".to_owned());
             loop {
                 if command("resume") {
@@ -1082,52 +1084,102 @@ fn hard_stop(session: &Session, job: Pid, state: &str) {
     }
 }
 
+/// The paste payload of
+/// [`a_paste_being_read_at_a_hard_stop_is_read_no_further_in_the_background`].
+const PAYLOAD: usize = 840;
+
+/// How many fresh setups
+/// [`a_paste_being_read_at_a_hard_stop_is_read_no_further_in_the_background`]
+/// may make per stream orientation, each after one missed its window.
+const SETUPS: usize = 5;
+
+/// Launch the program on `split`, open a paste in the query, and stop the
+/// job twice: with the paste open while [`PAYLOAD`] bytes of it are
+/// queued, then, back in the foreground, once it has begun reading them.
+/// The session, its job stopped, and the bytes of the payload still
+/// unread, strictly between none and all of it.
+///
+/// `Err`: the second stop took effect only after the program had read the
+/// whole payload, with the signals and reports exactly as expected
+/// otherwise (two stops, each by SIGSTOP, no exit). That window is a
+/// matter of scheduling, so the setup is abandoned for a fresh one.
+/// Anything else panics.
+fn stopped_while_reading_a_paste(split: Split, state: &str) -> Result<(Session, u64), String> {
+    let display_grid = (31, 49);
+    let mut session = Session::launch("job", Some(split), &[], display_grid, (23, 86));
+    session.until_fitted(&format!("{state} entry"), display_grid, 0);
+    session.until("startup done", |s| {
+        s.contains("cannot reach prowlarr") && s.contains("episodes)")
+    });
+    session.settle(Duration::from_millis(200));
+    let job = session.job();
+    // Into the query, so what is read shows, in order.
+    session.send("/");
+    session.until("the query", |s| s.contains("esc leave box"));
+    session.send(&format!("{PASTE_START}start"));
+    session.settle(Duration::from_millis(150));
+    until_unread(&session, 0, &format!("{state}: paste opened"));
+    // Stopped with the paste open; its payload queued meanwhile; back
+    // in the foreground until the first of it is read, then stopped
+    // again in the middle of reading it.
+    hard_stop(&session, job, state);
+    session.send(&"v".repeat(PAYLOAD));
+    until_unread(&session, PAYLOAD as i32, &format!("{state}: payload"));
+    let input = &session.input.as_ref().unwrap().slave;
+    session.resume();
+    let deadline = Instant::now() + DEADLINE;
+    while rustix::io::ioctl_fionread(input).unwrap() >= PAYLOAD as u64 {
+        assert!(Instant::now() < deadline, "{state}: the paste is not read");
+    }
+    kill_process_group(job, Signal::STOP).unwrap();
+    let deadline = Instant::now() + DEADLINE;
+    while session.report().matches("STOPPED").count() < 2 {
+        assert!(Instant::now() < deadline, "{state}: no second stop");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let left = rustix::io::ioctl_fionread(input).unwrap();
+    let report = session.report();
+    let stop = format!("STOP SIGNAL {}", Signal::STOP.as_raw());
+    let stops: Vec<&str> = report.lines().filter(|l| l.starts_with("STOP")).collect();
+    if left == 0 && stops == [&*stop, "STOPPED", &*stop, "STOPPED"] && !report.contains("EXIT") {
+        return Err(format!(
+            "{state}: whole payload read before the second stop; report:\n{report}"
+        ));
+    }
+    assert!(
+        0 < left && left < PAYLOAD as u64,
+        "{state}: not stopped while reading the paste ({left} left)"
+    );
+    Ok((session, left))
+}
+
 /// A SIGSTOP while a paste is being read, a continue in the background
 /// with the rest of the paste, its end and a key typed while stopped: the
 /// program reads none of it until the foreground, then the paste through
 /// its end (a Ctrl+Q inside it is text) and the key after it.
 #[test]
 fn a_paste_being_read_at_a_hard_stop_is_read_no_further_in_the_background() {
-    const PAYLOAD: usize = 840;
     for split in SPLITS {
         let state = format!("{split:?}");
-        let display_grid = (31, 49);
-        let mut session = Session::launch("job", Some(split), &[], display_grid, (23, 86));
-        session.until_fitted(&format!("{state} entry"), display_grid, 0);
-        session.until("startup done", |s| {
-            s.contains("cannot reach prowlarr") && s.contains("episodes)")
-        });
-        session.settle(Duration::from_millis(200));
-        let job = session.job();
-        // Into the query, so what is read shows, in order.
-        session.send("/");
-        session.until("the query", |s| s.contains("esc leave box"));
-        session.send(&format!("{PASTE_START}start"));
-        session.settle(Duration::from_millis(150));
-        until_unread(&session, 0, &format!("{state}: paste opened"));
-        // Stopped with the paste open; its payload queued meanwhile; back
-        // in the foreground until the first of it is read, then stopped
-        // again in the middle of reading it.
-        hard_stop(&session, job, &state);
-        session.send(&"v".repeat(PAYLOAD));
-        until_unread(&session, PAYLOAD as i32, &format!("{state}: payload"));
-        let input = &session.input.as_ref().unwrap().slave;
-        session.resume();
-        let deadline = Instant::now() + DEADLINE;
-        while rustix::io::ioctl_fionread(input).unwrap() >= PAYLOAD as u64 {
-            assert!(Instant::now() < deadline, "{state}: the paste is not read");
+        let mut missed = Vec::new();
+        let (mut session, left) = loop {
+            match stopped_while_reading_a_paste(split, &state) {
+                Ok(setup) => break setup,
+                Err(miss) => missed.push(miss),
+            }
+            assert!(
+                missed.len() < SETUPS,
+                "{state}: no setup of {SETUPS} stopped the paste being read:\n{}",
+                missed.join("\n")
+            );
+        };
+        if !missed.is_empty() {
+            eprintln!(
+                "{state}: {} setup(s) missed the window:\n{}",
+                missed.len(),
+                missed.join("\n")
+            );
         }
-        kill_process_group(job, Signal::STOP).unwrap();
-        let deadline = Instant::now() + DEADLINE;
-        while session.report().matches("STOPPED").count() < 2 {
-            assert!(Instant::now() < deadline, "{state}: no second stop");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let left = rustix::io::ioctl_fionread(input).unwrap();
-        assert!(
-            0 < left && left < PAYLOAD as u64,
-            "{state}: not stopped while reading the paste ({left} left)"
-        );
         // Typed while stopped, the shell in the foreground.
         let rest = format!("END-while-stopped{CTRL_Q}{PASTE_END}?");
         session.send(&rest);
