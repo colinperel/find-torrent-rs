@@ -66,6 +66,10 @@ pub enum CursorMove {
     Relative(isize),
     First,
     Last,
+    /// A page or half page: relative, but it first shows the row the
+    /// cursor leaves, even where it cannot move, as the oracle's half page
+    /// does.
+    Page(isize),
 }
 
 /// Facts about the running app needed to decide which bindings are active.
@@ -568,10 +572,10 @@ impl Controls {
                 bindings::Back::Details => Action::ToggleDetails,
             },
             Move(move_by) => Action::MoveCursor(move_by),
-            Page(direction) => Action::MoveCursor(CursorMove::Relative(
+            Page(direction) => Action::MoveCursor(CursorMove::Page(
                 direction * (self.viewport.table_rows / 2).max(1) as isize,
             )),
-            FullPage(direction) => Action::MoveCursor(CursorMove::Relative(
+            FullPage(direction) => Action::MoveCursor(CursorMove::Page(
                 direction * self.viewport.table_rows.clamp(1, isize::MAX as usize) as isize,
             )),
             Scroll(movement) => {

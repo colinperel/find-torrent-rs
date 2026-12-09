@@ -104,16 +104,17 @@ pub struct App {
     details: bool,
     cursor: usize,
     top: usize,
-    /// The wheel moved `top` off the cursor. Moving the cursor, rebuilt
+    /// The wheel moved `top` off the cursor. Moving the cursor, re-rendered
     /// rows, or a shrinking table bring the cursor back into view.
     detached: bool,
     /// Table body rows in the last frame.
     body_rows: usize,
     /// A left press on the results table awaits its release.
     pressed: bool,
-    /// The results table (header and right padding included) and the
-    /// notice, as last drawn.
+    /// The results table (header and right padding included), the open
+    /// dropdown and the notice, as last drawn.
     results_area: Rect,
+    dropdown_area: Rect,
     notice_area: Rect,
     status: Option<Status>,
     notice: Option<Notice>,
@@ -199,6 +200,7 @@ impl App {
             body_rows: 0,
             pressed: false,
             results_area: Rect::default(),
+            dropdown_area: Rect::default(),
             notice_area: Rect::default(),
             status: None,
             notice: None,
@@ -332,7 +334,14 @@ impl App {
             });
         self.cursor = self.rows.anchor_index(anchor.as_ref());
         self.table = None;
+        self.reanchor();
         self.sync_browse_cue();
+    }
+    /// Re-rendered rows bring the cursor's row back into view, as the
+    /// oracle's re-render does; a row repainted in place (a pick, a grab's
+    /// progress) leaves a scrolled viewport alone.
+    fn reanchor(&mut self) {
+        self.detached = false;
     }
     fn sync_browse_cue(&mut self) {
         if !self.session.request().browse

@@ -185,7 +185,8 @@ impl Fixture {
         let mut rows = Vec::new();
         let mut cursor = Vec::new();
         for (y, line) in lines.iter().enumerate().skip(h + 1) {
-            let mut words = line.split_whitespace();
+            // A picked row's mark sits between its position and title.
+            let mut words = line.split_whitespace().filter(|w| *w != "▪");
             let (Some(Ok(position)), Some(Ok(film))) = (
                 words.next().map(str::parse::<u32>),
                 words.next().map(str::parse::<u32>),
@@ -748,5 +749,180 @@ async fn a_scrolled_viewport_returns_to_the_cursor_as_the_oracle_does() {
     );
     f.press(KeyCode::Enter);
     assert_eq!(f.first_position(), "1");
+    f.untouched();
+}
+
+/// An open dropdown covers only its own cells, as in the oracle: the
+/// wheel over the uncovered table scrolls it with the dropdown still open,
+/// and a press there closes the dropdown and focuses the table, its
+/// release doing nothing; the next click selects. The dropdown itself
+/// takes no pointer input, even over the table.
+#[tokio::test]
+async fn an_open_dropdown_covers_only_its_own_cells() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, ScrollDown, ScrollUp, Up};
+    let mut f = big(false).await;
+    f.press(KeyCode::Char('f'));
+    for _ in 0..3 {
+        f.press(KeyCode::Tab);
+    }
+    f.press(KeyCode::Down);
+    let open = |f: &mut Fixture| {
+        f.paint()
+            .last()
+            .is_some_and(|l| l.contains("esc close dropdown"))
+    };
+    assert!(open(&mut f), "the sort dropdown");
+    let menu = f.state();
+    assert!(
+        menu.starts_with("first=1/BIG0319 last=31/BIG0289 visible_cursor=- detail=BIG0319"),
+        "{menu}"
+    );
+    // An option drawn over a table row.
+    let y = f.header();
+    let lines = f.paint();
+    let (row, column) = lines
+        .iter()
+        .enumerate()
+        .find_map(|(row, l)| {
+            let at = l.find("sort: indexer")?;
+            Some((row, l[..at].chars().count()))
+        })
+        .expect("an option");
+    let (row, column) = (u16::try_from(row).unwrap(), u16::try_from(column).unwrap());
+    assert!(row > y, "over the rows");
+    let drawn = f.paint();
+    for kind in [ScrollDown, ScrollUp, Down(Left), Up(Left)] {
+        f.pointer(kind, column, row);
+    }
+    f.click(column, y + 1);
+    assert_eq!(f.paint(), drawn, "the dropdown takes no pointer input");
+
+    f.pointer(ScrollDown, 20, 24);
+    assert!(open(&mut f), "the wheel leaves the dropdown open");
+    let wheeled = f.state();
+    assert!(
+        wheeled.starts_with("first=3/BIG0317 last=33/BIG0287 visible_cursor=- detail=BIG0319"),
+        "{wheeled}"
+    );
+    f.pointer(Down(Left), 20, 24);
+    assert!(!open(&mut f), "a press on the table closes the dropdown");
+    assert!(
+        f.paint()
+            .last()
+            .is_some_and(|l| l.contains("esc close filters")),
+        "and focuses the table"
+    );
+    f.pointer(Up(Left), 20, 24);
+    assert_eq!(f.state(), wheeled, "its release does nothing");
+    f.click(20, 26);
+    let clicked = f.state();
+    assert!(
+        clicked.starts_with("first=3/BIG0317 last=33/BIG0287 visible_cursor=20/BIG0300"),
+        "{clicked}"
+    );
+    f.untouched();
+}
+
+/// A key the cursor cannot follow keeps a scrolled viewport, as in the
+/// oracle: Up, k, g and Home on the first row, Down, j, G, End and a pick
+/// on the last. Page keys, half pages and clearing the picks bring the
+/// cursor's row into view even there.
+#[tokio::test]
+async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
+    use MouseEventKind::{ScrollDown, ScrollUp};
+    let mut f = big(false).await;
+    let y = f.header();
+    let wheel = |f: &mut Fixture, kind: MouseEventKind, notches: usize, first: &str| {
+        for _ in 0..notches {
+            f.paint();
+            f.pointer(kind, CONTENT, y + 3);
+        }
+        assert_eq!(f.first_position(), first);
+    };
+    let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    wheel(&mut f, ScrollDown, 1, "3");
+    for code in [
+        KeyCode::Char('k'),
+        KeyCode::Up,
+        KeyCode::Char('g'),
+        KeyCode::Home,
+    ] {
+        f.press(code);
+        let state = f.state();
+        assert!(
+            state.starts_with("first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319"),
+            "{code:?}: {state}"
+        );
+    }
+    for page in [key(KeyCode::PageUp), ctrl('u'), key(KeyCode::Char('A'))] {
+        f.app.event(page.clone()).unwrap();
+        let state = f.state();
+        assert!(
+            state.starts_with("first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319"),
+            "{page:?}: {state}"
+        );
+        wheel(&mut f, ScrollDown, 1, "3");
+    }
+
+    f.press(KeyCode::Char('G'));
+    assert_eq!(f.first_position(), "6");
+    wheel(&mut f, ScrollUp, 1, "4");
+    for code in [
+        KeyCode::Char('j'),
+        KeyCode::Down,
+        KeyCode::Char('G'),
+        KeyCode::End,
+    ] {
+        f.press(code);
+        let state = f.state();
+        assert!(
+            state.starts_with("first=4/BIG0316 last=39/BIG0281 visible_cursor=- detail=BIG0279"),
+            "{code:?}: {state}"
+        );
+    }
+    for page in [key(KeyCode::PageDown), ctrl('d')] {
+        f.app.event(page.clone()).unwrap();
+        let state = f.state();
+        assert!(
+            state.starts_with("first=6/BIG0314 last=41/BIG0279 visible_cursor=41/BIG0279"),
+            "{page:?}: {state}"
+        );
+        wheel(&mut f, ScrollUp, 1, "4");
+    }
+
+    // A pick on the last row repaints it in place. Picking shows the
+    // selection line, and the shorter table brings the cursor back.
+    f.press(KeyCode::Char('+'));
+    f.press(KeyCode::Char('G'));
+    assert_eq!(f.first_position(), "26");
+    wheel(&mut f, ScrollUp, 5, "16");
+    f.press(KeyCode::Char(' '));
+    assert!(f.paint().iter().any(|l| l.contains("1 selected")));
+    assert_eq!(f.first_position(), "28");
+    wheel(&mut f, ScrollUp, 5, "18");
+    f.press(KeyCode::Char(' '));
+    assert_eq!(f.first_position(), "18", "unpicked in place");
+
+    // A half page, and a pick that steps the cursor, first show the row
+    // the cursor leaves, then its new row.
+    f.press(KeyCode::Char('g'));
+    wheel(&mut f, ScrollDown, 10, "21");
+    f.app.event(ctrl('d')).unwrap();
+    let state = f.state();
+    assert!(
+        state.starts_with("first=1/BIG0319 last=36/BIG0284 visible_cursor=19/BIG0301"),
+        "{state}"
+    );
+    f.press(KeyCode::Char('g'));
+    f.press(KeyCode::Char(' '));
+    wheel(&mut f, ScrollDown, 5, "11");
+    f.press(KeyCode::Char(' '));
+    let state = f.state();
+    assert!(
+        state.starts_with("first=2/BIG0318 last=35/BIG0285 visible_cursor=3/BIG0317"),
+        "{state}"
+    );
+    f.press(KeyCode::Char('A'));
     f.untouched();
 }

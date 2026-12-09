@@ -550,7 +550,7 @@ fn overflow_focus_is_a_tab_stop_only_while_it_can_scroll() {
     let event = Event::Key(KeyEvent::new(Char('d'), KeyModifiers::CONTROL));
     assert_eq!(
         app.event(event, |cx| cx.real_rows = true),
-        Action::MoveCursor(CursorMove::Relative(4))
+        Action::MoveCursor(CursorMove::Page(4))
     );
 }
 

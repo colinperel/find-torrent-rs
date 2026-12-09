@@ -43,12 +43,17 @@ Ctrl+Z is not a fullscreen key binding.
 The results table has no visible scrollbar: its last column is blank
 padding, so Age stays in place whether or not the rows overflow. The
 wheel over the table scrolls it two rows a notch without moving the
-cursor; moving the cursor brings it back into view. A left press on the
-table focuses it, keeping any query or filter draft, and the release on a
-row moves the cursor there, or opens or closes the details on the
-cursor's row, as Enter does. The header and the padding are no row's.
-Nothing under a dialog, an open dropdown, or a notice takes the mouse, and
-pointer input never picks, grabs, copies, or opens a page. For this the
+cursor; moving the cursor, a page key, or re-sorted or re-filtered rows
+bring the cursor back into view, while a move the cursor cannot make
+(Up on the first row, End or a pick on the last) leaves the view where
+it is. A left press on the table focuses it, keeping any query or filter
+draft, and the release on a row moves the cursor there, or opens or
+closes the details on the cursor's row, as Enter does. The header and
+the padding are no row's. With a dropdown open, the wheel over the
+uncovered table scrolls it and leaves the dropdown open, and a press
+there only closes the dropdown and focuses the table. Nothing under a
+dialog, an open dropdown, or a notice takes the mouse, and pointer input
+never picks, grabs, copies, or opens a page. For this the
 interface asks for press-and-release mouse reports in SGR form (modes
 1000 and 1006, never motion) whenever it takes the terminal, and resets
 both whenever it hands the terminal back, so a mode set before it
@@ -166,12 +171,14 @@ plain `y`: it confirms, even where the Python TUI reads the sequence as
 text. A multiplexer can also discard a modifier before the app sees it.
 
 Pointer input acts only on the results table, and only for the left
-button and the plain wheel. A release counts only after a fresh left
-press on the table: the Python TUI also counts a release with no press
-of its own, after earlier presses on the table, as a click, takes right
-and middle presses as left ones, and shades the row under a hovering
-pointer. It requests any-motion reports (1003) and urxvt coordinates
-(1015) as well.
+button and the wheel; Shift or Ctrl with the wheel does nothing, while
+Alt with it scrolls as the Python TUI does. An open dropdown takes no
+pointer input, where the Python TUI picks the option clicked. A release
+counts only after a fresh left press on the table: the Python TUI also
+counts a release with no press of its own, after earlier presses on the
+table, as a click, takes right and middle presses as left ones, and
+shades the row under a hovering pointer. It requests any-motion reports
+(1003) and urxvt coordinates (1015) as well.
 
 Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice,
 read once per process. Third-party notices for the adapted width tables and date

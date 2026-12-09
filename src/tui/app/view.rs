@@ -57,6 +57,13 @@ impl App {
     fn comfortable(&self) -> bool {
         self.width() >= TuiWidth::COMFORTABLE
     }
+    /// Scroll the least that shows the cursor's row in `visible` rows.
+    pub(super) fn show_cursor_row(&mut self, visible: usize) {
+        self.top = self
+            .top
+            .min(self.cursor)
+            .max((self.cursor + 1).saturating_sub(visible.max(1)));
+    }
     pub(super) fn table_visible(&self) -> bool {
         self.session.searching().is_some() || !self.rows.is_empty()
     }
@@ -234,8 +241,6 @@ impl App {
         if !self.table_visible() || self.table.is_some() {
             return;
         }
-        // Rebuilt rows re-anchor the viewport on the cursor, as a re-render does.
-        self.detached = false;
         let rows: Vec<_> = self
             .rows
             .rows()
@@ -406,10 +411,7 @@ impl App {
         let visible = plan.table_body_rows.max(1);
         if !self.detached || visible < self.body_rows {
             self.detached = false;
-            self.top = self
-                .top
-                .min(self.cursor)
-                .max((self.cursor + 1).saturating_sub(visible));
+            self.show_cursor_row(visible);
         }
         self.top = self.top.min(self.rows.len().saturating_sub(visible));
         self.body_rows = visible;
@@ -422,12 +424,16 @@ impl App {
             status_rows: usize::from(plan.status.height.saturating_sub(1)),
             status_max_scroll: plan.status_max_scroll,
         });
-        self.results_area = self
-            .with_view(&chrome, &bottom, |v| {
-                let plan = layout::render(frame, v);
-                matches!(v.body, Body::Table { .. }).then_some(plan.body)
-            })
-            .unwrap_or_default();
+        let (results, dropdown) = self.with_view(&chrome, &bottom, |v| {
+            let plan = layout::render(frame, v);
+            let table = matches!(v.body, Body::Table { .. });
+            (
+                if table { plan.body } else { Rect::default() },
+                plan.dropdown,
+            )
+        });
+        self.results_area = results;
+        self.dropdown_area = dropdown;
         self.chrome = Some(chrome);
         if self.workflows.is_open() {
             let cx = self.modal_cx();

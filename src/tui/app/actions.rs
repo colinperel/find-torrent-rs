@@ -194,22 +194,24 @@ impl App {
 
     /// Pointer input on the results table as last drawn, where no dialog,
     /// dropdown or notice covers it, as the oracle's table takes it. The
-    /// wheel scrolls the viewport alone. A left press focuses the table;
-    /// its release on a row's cells moves the cursor there or, on the
-    /// cursor's row, toggles the details. The header and the right padding
-    /// are the table's but no row's. A release counts only after a fresh
-    /// press on the table, and nothing else acts: other buttons, motion,
-    /// and a press or release anywhere else.
+    /// wheel scrolls the viewport alone, an open dropdown staying open. A
+    /// left press focuses the table; its release on a row's cells moves the
+    /// cursor there or, on the cursor's row, toggles the details. A press
+    /// that closes a dropdown ends there: its release does nothing. The
+    /// header and the right padding are the table's but no row's. A release
+    /// counts only after a fresh press on the table, and nothing else acts:
+    /// other buttons, motion, and a press or release anywhere else.
     fn pointer(&mut self, pointer: MouseEvent) -> io::Result<()> {
         let area = self.results_area;
         let at = Position::new(pointer.column, pointer.row);
+        let dropdown = self.controls.dropdown().is_some();
         let covered = self.workflows.is_open()
-            || self.controls.dropdown().is_some()
+            || dropdown && self.dropdown_area.contains(at)
             || self.notice_area.contains(at);
         let over = !covered && self.table_visible() && area.contains(at);
         match pointer.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.pressed = over;
+                self.pressed = over && !dropdown;
                 if over {
                     self.chrome_dirty = true;
                     self.controls.focus_results(true);
@@ -318,13 +320,23 @@ impl App {
                 self.restored();
             }
             Action::MoveCursor(m) => {
-                self.detached = false;
                 let last = self.rows.len().saturating_sub(1);
                 let target = match m {
                     CursorMove::First => 0,
                     CursorMove::Last => last,
-                    CursorMove::Relative(n) => self.cursor.saturating_add_signed(n).min(last),
+                    CursorMove::Relative(n) | CursorMove::Page(n) => {
+                        self.cursor.saturating_add_signed(n).min(last)
+                    }
                 };
+                // A page first shows the row it leaves, as the oracle's
+                // move_cursor does; any other move the cursor cannot make
+                // leaves a scrolled viewport alone.
+                if matches!(m, CursorMove::Page(_)) {
+                    self.show_cursor_row(self.body_rows);
+                    self.reanchor();
+                } else if self.cursor != target {
+                    self.reanchor();
+                }
                 if self.cursor != target {
                     self.cursor = target;
                     self.controls.reset_details_scroll();
@@ -335,6 +347,7 @@ impl App {
                 if self.rows.toggle_group(self.cursor) {
                     self.cursor = self.rows.anchor_index(anchor.as_ref());
                     self.table = None;
+                    self.reanchor();
                     self.sync_browse_cue();
                 }
             }
@@ -344,7 +357,15 @@ impl App {
                         self.not_grabbable(row.position);
                     } else {
                         self.rows.set_selected(self.cursor, !row.selected);
-                        self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
+                        let next = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
+                        // The row is repainted in place; only the cursor's
+                        // step scrolls, first to the row it leaves, as the
+                        // oracle's move_cursor does.
+                        if next != self.cursor {
+                            self.show_cursor_row(self.body_rows);
+                            self.cursor = next;
+                            self.reanchor();
+                        }
                         self.table = None;
                         self.controls.reset_details_scroll();
                     }
@@ -360,6 +381,7 @@ impl App {
             Action::ClearPicks => {
                 self.rows.clear_marks();
                 self.table = None;
+                self.reanchor();
                 self.notify("selection cleared", false, 2);
             }
             Action::BumpShow(delta) => {
