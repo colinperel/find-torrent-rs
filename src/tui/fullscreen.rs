@@ -296,20 +296,13 @@ const POINTER: [DecPrivateModeCode; 2] = [
     DecPrivateModeCode::SGRMouse,
 ];
 
-fn pointer(out: &mut impl Write, set: bool) -> io::Result<()> {
-    let mut modes = POINTER.map(DecPrivateMode::Code);
-    if !set {
-        modes.reverse();
-    }
-    for mode in modes {
-        let mode = if set {
-            Mode::SetDecPrivateMode(mode)
-        } else {
-            Mode::ResetDecPrivateMode(mode)
-        };
-        write!(out, "{}", Csi::Mode(mode))?;
-    }
-    out.flush()
+fn pointer(code: DecPrivateModeCode, set: bool) -> Csi {
+    let mode = DecPrivateMode::Code(code);
+    Csi::Mode(if set {
+        Mode::SetDecPrivateMode(mode)
+    } else {
+        Mode::ResetDecPrivateMode(mode)
+    })
 }
 
 impl Modes {
@@ -324,7 +317,10 @@ impl Modes {
         self.pushed = true;
         // Resetting a mode never set is harmless; leaving one set is not.
         self.pointer = true;
-        pointer(out, true)?;
+        for code in POINTER {
+            write!(out, "{}", pointer(code, true))?;
+        }
+        out.flush()?;
         execute!(out, EnableBracketedPaste, Hide)
     }
 
@@ -338,7 +334,15 @@ impl Modes {
             );
         }
         if self.pointer {
-            kept(first, pointer(out, false));
+            // Each mode on its own: a failed reset of one never skips the
+            // other, least of all normal tracking, which would keep sending
+            // clicks to the shell.
+            for code in POINTER.into_iter().rev() {
+                kept(
+                    first,
+                    write!(out, "{}", pointer(code, false)).and_then(|()| out.flush()),
+                );
+            }
         }
         kept(
             first,
@@ -546,6 +550,88 @@ mod tests {
             let pushed = String::from_utf8_lossy(&taken).contains(push);
             let popped = String::from_utf8_lossy(&left).matches("\x1b[<1u").count();
             assert_eq!(popped, usize::from(pushed), "{room} bytes");
+        }
+    }
+
+    /// A display that fails one write or flush, the `fail`th, and takes
+    /// everything else.
+    struct Glitch {
+        fail: usize,
+        ops: usize,
+        written: Vec<u8>,
+        /// Bytes taken before each write or flush.
+        at: Vec<usize>,
+    }
+
+    impl Glitch {
+        fn op(&mut self) -> io::Result<()> {
+            self.at.push(self.written.len());
+            self.ops += 1;
+            if self.ops - 1 == self.fail {
+                return Err(io::Error::other("display busy"));
+            }
+            Ok(())
+        }
+    }
+
+    impl Write for Glitch {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.op()?;
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.op()
+        }
+    }
+
+    /// One failed write or flush while leaving skips nothing after it:
+    /// each pointer mode reset and the screen restoration are still
+    /// written, and the failure is reported.
+    #[test]
+    fn leaving_goes_on_after_one_failed_reset() {
+        let leave = |fail| {
+            let mut modes = Modes::default();
+            modes.set(&mut Vec::new()).unwrap();
+            let mut display = Glitch {
+                fail,
+                ops: 0,
+                written: Vec::new(),
+                at: Vec::new(),
+            };
+            let mut first = None;
+            modes.reset(&mut display, &mut first);
+            (display, first)
+        };
+        let (clean, first) = leave(usize::MAX);
+        assert!(first.is_none());
+        let text = String::from_utf8(clean.written).unwrap();
+        let sequences = ["\x1b[<1u", "\x1b[?1006l", "\x1b[?1000l"];
+        let spans = sequences.map(|sequence| {
+            let start = text.find(sequence).unwrap();
+            (sequence, start..start + sequence.len())
+        });
+        let outer = &text[spans[2].1.end..];
+        assert!(outer.contains("\x1b[?1049l"), "{text:?}");
+        // Pop, then the pointer modes, then the screen.
+        assert!(
+            spans.windows(2).all(|w| w[0].1.end <= w[1].1.start),
+            "{text:?}"
+        );
+        for (fail, &at) in clean.at.iter().enumerate() {
+            if at >= spans[2].1.end {
+                break;
+            }
+            let (display, first) = leave(fail);
+            assert!(first.is_some(), "op {fail} at byte {at}");
+            let written = String::from_utf8(display.written).unwrap();
+            for (sequence, span) in &spans {
+                assert!(
+                    span.contains(&at) || written.contains(sequence),
+                    "op {fail} at byte {at}: {sequence:?} missing from {written:?}"
+                );
+            }
+            assert!(written.ends_with(outer), "op {fail}: {written:?}");
         }
     }
 }
