@@ -4,7 +4,6 @@
 //! fixture or unreachable; the page opener is a stand-in.
 #![cfg(unix)]
 
-#[cfg(target_os = "linux")]
 #[path = "support/server.rs"]
 mod server;
 
@@ -1003,7 +1002,8 @@ fn a_hard_stop_continued_in_the_background_leaves_both_terminals_alone() {
 }
 
 /// Hold up the program's writes to the display: fill the display's
-/// output queue, through a descriptor of the test's own.
+/// output queue, through a descriptor of the test's own, until a byte
+/// more would block even once the kernel has moved what it can along.
 fn fill_display(session: &Session) {
     let path = rustix::pty::ptsname(&session.master, Vec::new()).unwrap();
     let mut display = File::options()
@@ -1012,21 +1012,63 @@ fn fill_display(session: &Session) {
         .open(OsStr::from_bytes(path.as_bytes()))
         .unwrap();
     // NULs: nothing on the screen.
-    let block = [0u8; 4096];
+    let mut written = 0;
     loop {
-        match display.write(&block) {
-            Ok(_) => {}
+        for block in [&[0u8; 4096][..], &[0]] {
+            loop {
+                match display.write(block) {
+                    Ok(n) => written += n,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(err) => panic!("filling the display: {err}"),
+                }
+                assert!(written < 4 << 20, "the display never filled");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        match display.write(&[0]) {
+            Ok(n) => written += n,
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return,
             Err(err) => panic!("filling the display: {err}"),
         }
     }
 }
 
-/// A repaint held up by a full display when a SIGSTOP comes finishes once
-/// continued in the background, but the program starts nothing new after
-/// it: input already waiting stays unread until the foreground.
+/// Wait until `n` bytes are waiting on the binary's separate input
+/// terminal (the count can lag what was typed).
+fn until_unread(session: &Session, n: i32, state: &str) {
+    let input = &session.input.as_ref().unwrap().slave;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let unread = rustix::io::ioctl_fionread(input).unwrap();
+        if unread == n as u64 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{state}: {unread} bytes unread, not {n}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Stop the job with SIGSTOP and wait for the shell to see it.
+fn hard_stop(session: &Session, job: Pid, state: &str) {
+    kill_process_group(job, Signal::STOP).unwrap();
+    let deadline = Instant::now() + DEADLINE;
+    while !session.report().contains("STOPPED") {
+        assert!(Instant::now() < deadline, "{state}: no stop");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A write held up by a full display when a SIGSTOP comes can finish once
+/// continued in the background; nothing new starts after it. Here the
+/// clear for a display resize is held up: neither the cursor shown again
+/// as the old frame is dropped nor a read of input already waiting
+/// follows it until the foreground.
 #[test]
-fn a_repaint_held_up_across_a_hard_stop_starts_no_read_after_it() {
+fn a_resize_held_up_across_a_hard_stop_starts_nothing_after_it() {
+    const SHOW: &[u8] = b"\x1b[?25h";
     for split in SPLITS {
         let display_grid = (31, 49);
         let mut session = Session::launch("job", Some(split), &[], display_grid, (23, 86));
@@ -1036,29 +1078,30 @@ fn a_repaint_held_up_across_a_hard_stop_starts_no_read_after_it() {
         });
         session.settle(Duration::from_millis(200));
         let job = session.job();
-        // The display resized and input waiting: the repaint for the
-        // resize blocks on the full display, with a read still to come.
+        // The display full, then resized: the clear for the resize is
+        // held up before the key is typed.
         fill_display(&session);
         let display_grid = (36, 107);
         session.resize_display(display_grid);
-        session.send("?");
         std::thread::sleep(Duration::from_millis(300));
-        kill_process_group(job, Signal::STOP).unwrap();
-        let deadline = Instant::now() + DEADLINE;
-        while !session.report().contains("STOPPED") {
-            assert!(Instant::now() < deadline, "{split:?}: no stop");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Drained while stopped; the repaint finishes once continued.
+        session.send("?");
+        until_unread(&session, 1, &format!("{split:?}: typed"));
+        std::thread::sleep(Duration::from_millis(200));
+        hard_stop(&session, job, &format!("{split:?}"));
+        until_unread(&session, 1, &format!("{split:?}: read before the stop"));
+        // Drained while stopped; the clear finishes once continued.
+        let stopped = session.output.len();
         while session.pump(&TICK) {}
-        let since = session.output.len();
         session.command("bg");
         session.settle(Duration::from_millis(500));
         let stops = session.report().matches("STOPPED").count();
         assert_eq!(stops, 1, "{split:?}: {}", session.diagnostic());
-        let input = &session.input.as_ref().unwrap().slave;
-        let unread = rustix::io::ioctl_fionread(input).unwrap();
-        assert_eq!(unread, 1, "{split:?}: input read in the background");
+        until_unread(&session, 1, &format!("{split:?}: read in the background"));
+        let held = &session.output[stopped..];
+        let shown = held.windows(SHOW.len()).filter(|w| *w == SHOW).count();
+        let held = String::from_utf8_lossy(held).replace('\0', "");
+        assert_eq!(shown, 0, "{split:?}: written in the background: {held:?}");
+        let since = session.output.len();
         session.command("fg");
         session.until_fitted(&format!("{split:?} foreground"), display_grid, since);
         session.until("the help", |s| s.contains(HELP));
@@ -1067,6 +1110,100 @@ fn a_repaint_held_up_across_a_hard_stop_starts_no_read_after_it() {
         session.assert_restored();
         session.resume();
         assert!(session.wait().success(), "{split:?}");
+    }
+}
+
+/// Keys read together are acted on one at a time, each only while both
+/// terminals are ours: of copies typed together, one held up by a full
+/// display when a SIGSTOP comes can finish once continued in the
+/// background; the rest wait for the foreground, as does a read.
+#[test]
+fn copies_typed_together_wait_out_a_hard_stop_after_the_first() {
+    use axum::{Json, Router, routing::get};
+    use serde_json::json;
+    const COPY: &[u8] = b"\x1b]52;c;";
+    let copies = |output: &[u8]| output.windows(COPY.len()).filter(|w| *w == COPY).count();
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let prowlarr = runtime.block_on(server::Server::start(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async { Json(json!([{"id": 1, "name": "Fixture", "enable": true}])) }),
+            )
+            .route(
+                "/api/v1/search",
+                get(|| async {
+                    Json(json!([{
+                        "title": "Fixture Film 2025", "guid": "fixture", "indexerId": 1,
+                        "protocol": "torrent", "seeders": 30,
+                        "downloadUrl": "https://fixture.invalid/file.torrent"
+                    }]))
+                }),
+            ),
+    ));
+    for split in SPLITS {
+        let env = [("PROWLARR_URL", prowlarr.url.as_ref())];
+        let display_grid = (36, 107);
+        let mut session = Session::launch("job", Some(split), &env, display_grid, (23, 86));
+        session.until_fitted(&format!("{split:?} entry"), display_grid, 0);
+        session.send("fixture\r");
+        session.until("the result", |s| {
+            s.contains("1 of 1") && !s.contains("esc cancels")
+        });
+        session.send("\r");
+        session.settle(Duration::from_millis(300));
+        let start = session.output.len();
+        session.send("c");
+        let deadline = Instant::now() + DEADLINE;
+        while copies(&session.output[start..]) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "{split:?}: no copy: {}",
+                session.diagnostic()
+            );
+            session.pump(&TICK);
+        }
+        session.settle(Duration::from_millis(200));
+        let job = session.job();
+        // The display full, then four copies read at once: the first is
+        // held up, the others still to be acted on.
+        fill_display(&session);
+        let start = session.output.len();
+        session.send("cccc");
+        until_unread(&session, 0, &format!("{split:?}: copies typed"));
+        std::thread::sleep(Duration::from_millis(200));
+        hard_stop(&session, job, &format!("{split:?}"));
+        session.send("?");
+        until_unread(&session, 1, &format!("{split:?}: typed while stopped"));
+        while session.pump(&TICK) {}
+        session.command("bg");
+        session.settle(Duration::from_millis(500));
+        let stops = session.report().matches("STOPPED").count();
+        assert_eq!(stops, 1, "{split:?}: {}", session.diagnostic());
+        until_unread(&session, 1, &format!("{split:?}: read in the background"));
+        let early = copies(&session.output[start..]);
+        assert!(
+            early <= 1,
+            "{split:?}: {early} copies before the foreground"
+        );
+        session.command("fg");
+        session.until("the help", |s| s.contains(HELP));
+        let deadline = Instant::now() + DEADLINE;
+        while copies(&session.output[start..]) < 4 {
+            assert!(
+                Instant::now() < deadline,
+                "{split:?}: copies lost: {}",
+                session.diagnostic()
+            );
+            session.pump(&TICK);
+        }
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success(), "{split:?}");
+        assert_eq!(copies(&session.output[start..]), 4, "{split:?}");
     }
 }
 

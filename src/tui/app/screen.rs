@@ -82,6 +82,9 @@ mod unix {
         let mut parted = false;
         // Standard input was found readable and not yet read.
         let mut readable = false;
+        // The screen was cleared; the backend, which still holds the old
+        // frame, is yet to be replaced.
+        let mut stale = false;
         // Each pass checks whether the terminals are ours, then does at most
         // one piece of terminal I/O, which a SIGSTOP can hold up for any
         // time; the next piece waits for the next pass's check.
@@ -102,6 +105,7 @@ mod unix {
                     *screen = Some(fixed(area)?);
                     dirty = true;
                     parted = false;
+                    stale = false;
                     continue;
                 }
             } else if !both_ours()? {
@@ -118,7 +122,9 @@ mod unix {
                     continue;
                 }
             } else if !events.is_empty() {
-                dispatch(app, &mut events, &interrupted)?;
+                // One at a time, in order: acting on one can write to the
+                // display (a copied link).
+                app.event(events.remove(0))?;
                 dirty = true;
                 continue;
             } else if let Some(job) = job
@@ -142,12 +148,18 @@ mod unix {
             } else if let Some(terminal) = screen.as_mut() {
                 let resized = refit(app, &mut area)?;
                 if resized | std::mem::take(&mut parted) {
-                    // A cleared screen and a fresh backend: a full redraw on
-                    // the new grid. (Ratatui's own resize of a fixed
+                    // A cleared screen, then a fresh backend: a full redraw
+                    // on the new grid. (Ratatui's own resize of a fixed
                     // viewport would ask the controlling terminal's size.)
                     terminal.backend_mut().clear_region(ClearType::All)?;
-                    *terminal = fixed(area)?;
+                    stale = true;
                     dirty = true;
+                    continue;
+                }
+                if std::mem::take(&mut stale) {
+                    // A piece of its own: dropping the old backend shows the
+                    // cursor it hid.
+                    *terminal = fixed(area)?;
                     continue;
                 }
                 if dirty {

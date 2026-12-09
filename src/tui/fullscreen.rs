@@ -28,7 +28,7 @@
 //! being ours with no stop this owner took (a SIGSTOP, then a continue in
 //! the background): the fullscreen loop then starts no read, write or
 //! mode change until both are ours again. One already under way when the
-//! process was stopped (a frame held up by a full display, say) finishes
+//! process was stopped (a write held up by a full display, say) finishes
 //! once it is continued. Giving back restores each one that is still
 //! ours, independently, so a lost display or one no longer ours never
 //! leaves the input raw.
