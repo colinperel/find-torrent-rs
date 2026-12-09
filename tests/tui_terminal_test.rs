@@ -936,6 +936,53 @@ fn the_display_sizes_the_interface_whichever_terminal_is_the_input() {
     }
 }
 
+/// A SIGSTOP leaves the terminal taken. Continued in the background, with
+/// the display resized meanwhile, the program neither reads nor writes
+/// either terminal; in the foreground again, it reads the keys queued for
+/// it and repaints whole, at the display's size, then leaves as usual.
+#[test]
+fn a_hard_stop_continued_in_the_background_leaves_both_terminals_alone() {
+    for mode in ["job", "job-tostop"] {
+        for split in SPLITS {
+            let case = format!("{mode} {split:?}");
+            let display_grid = (31, 49);
+            let mut session = Session::launch(mode, Some(split), &[], display_grid, (23, 86));
+            session.until_fitted(&format!("{case} entry"), display_grid, 0);
+            // Startup's own repaints are over before the stop.
+            session.until("startup done", |s| {
+                s.contains("cannot reach prowlarr") && s.contains("episodes)")
+            });
+            let job = session.job();
+            kill_process_group(job, Signal::STOP).unwrap();
+            session.until_reported("STOPPED");
+            // Everything written before the stop has been read.
+            while session.pump(&TICK) {}
+            let display_grid = (36, 107);
+            session.resize_display(display_grid);
+            let since = session.output.len();
+            session.command("bg");
+            session.settle(Duration::from_millis(300));
+            session.send("\x07?");
+            session.settle(Duration::from_millis(500));
+            assert_eq!(
+                String::from_utf8_lossy(&session.output[since..]),
+                "",
+                "{case}: {}",
+                session.diagnostic()
+            );
+            assert_eq!(session.report().matches("STOPPED").count(), 1, "{case}");
+            session.command("fg");
+            session.until_fitted(&format!("{case} foreground"), display_grid, since);
+            session.until("the help", |s| s.contains(HELP));
+            session.send(CTRL_Q);
+            session.until_reported("EXIT Some(0)");
+            session.assert_restored();
+            session.resume();
+            assert!(session.wait().success(), "{case}");
+        }
+    }
+}
+
 #[test]
 fn losing_the_display_still_restores_the_input_terminal() {
     let mut session = Session::split("job", Split::Display);

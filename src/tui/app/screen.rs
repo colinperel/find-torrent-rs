@@ -28,7 +28,7 @@ mod unix {
     use super::{App, Screen};
     use crate::tui::{
         decode::Held,
-        fullscreen::{Job, Owner, Readiness, display_ours},
+        fullscreen::{Job, Owner, Readiness, both_ours, display_ours},
     };
     use crossterm::event::Event;
     use ratatui::{
@@ -75,10 +75,15 @@ mod unix {
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut events = Vec::new();
         let mut dirty = true;
+        // The terminal stayed taken while another group had its foreground:
+        // whatever that group drew is on the screen.
+        let mut parted = false;
         loop {
             if app.exiting() || interrupted() {
                 return Ok(());
             }
+            // The taken terminal is ours to read and draw on now.
+            let mut live = owner.owned();
             if !owner.owned() {
                 if job.is_some_and(Job::stop_pending) {
                     // Stopped (again) before the terminal was ours.
@@ -91,6 +96,21 @@ mod unix {
                     refit(app, &mut area)?;
                     *screen = Some(fixed(area)?);
                     dirty = true;
+                    parted = false;
+                    continue;
+                }
+            } else if !both_ours()? {
+                // Taken, but no longer ours without a stop this loop took
+                // (a SIGSTOP, then a continue in the background): read and
+                // write nothing, the modes left as they are, until both are
+                // ours again; then repaint whole. A stop now could restore
+                // nothing: it is taken as it comes.
+                live = false;
+                parted = true;
+                if let Some(job) = job
+                    && job.stop_pending()
+                {
+                    job.take_stop()?;
                     continue;
                 }
             } else if let Some(job) = job
@@ -115,8 +135,9 @@ mod unix {
                 dirty = true;
                 continue;
             }
-            if let Some(terminal) = screen.as_mut() {
-                if refit(app, &mut area)? {
+            if let Some(terminal) = screen.as_mut().filter(|_| live) {
+                let resized = refit(app, &mut area)?;
+                if resized | std::mem::take(&mut parted) {
                     // A cleared screen and a fresh backend: a full redraw on
                     // the new grid. (Ratatui's own resize of a fixed
                     // viewport would ask the controlling terminal's size.)
@@ -130,7 +151,7 @@ mod unix {
                 }
             }
             tokio::select! {
-                ready = input.ready(), if owner.owned() => {
+                ready = input.ready(), if live => {
                     ready?;
                     let open = owner.read(&mut events, &interrupted, &handoff)?;
                     dispatch(app, &mut events, &interrupted)?;

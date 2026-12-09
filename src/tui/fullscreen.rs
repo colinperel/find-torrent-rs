@@ -24,9 +24,12 @@
 //! the background takes nothing until it is in the foreground of each.
 //! Another group in the foreground is waited out; a terminal that cannot
 //! answer (one hung up, say) is an error, never a wait, even while the
-//! other terminal is another group's. Giving back restores each one that
-//! is still ours, independently, so a lost display or one no longer ours
-//! never leaves the input raw.
+//! other terminal is another group's. A taken terminal can also stop
+//! being ours with no stop this owner took (a SIGSTOP, then a continue in
+//! the background): the fullscreen loop then reads and draws nothing, and
+//! changes no mode, until both are ours again. Giving back restores each
+//! one that is still ours, independently, so a lost display or one no
+//! longer ours never leaves the input raw.
 //!
 //! Reads: no read extends past a paste's closing marker, and the events of
 //! a read are acted on before the next read, so input after an exit
@@ -106,13 +109,8 @@ impl Owner {
     /// Take the terminal if it is not taken and both standard input and the
     /// display are ours (see the module notes). Whether it is taken.
     pub(crate) fn acquire(&mut self) -> io::Result<bool> {
-        if !self.owned {
-            // Both answers are checked for failure before either counts, so
-            // a failed terminal is reported even while the other is not ours.
-            let (input, display) = (input_ours()?, display_ours()?);
-            if input && display {
-                self.take()?;
-            }
+        if !self.owned && both_ours()? {
+            self.take()?;
         }
         Ok(self.owned)
     }
@@ -360,6 +358,14 @@ impl Modes {
 /// The value, or `None` after keeping the error if it is the first.
 fn kept<T>(first: &mut Option<io::Error>, result: io::Result<T>) -> Option<T> {
     result.map_err(|error| _ = first.get_or_insert(error)).ok()
+}
+
+/// Standard input and the display are both ours now (see [`ours`]). Both
+/// answers are checked for failure before either counts, so a failed
+/// terminal is reported even while the other is not ours.
+pub(crate) fn both_ours() -> io::Result<bool> {
+    let (input, display) = (input_ours()?, display_ours()?);
+    Ok(input && display)
 }
 
 /// Standard input is ours to read and change now (see [`ours`]).
