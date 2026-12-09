@@ -802,6 +802,26 @@ fn losing_the_display_still_restores_the_input_terminal() {
     assert_eq!(session.wait().code(), Some(1));
 }
 
+#[test]
+fn a_display_lost_while_stopped_ends_the_program_when_resumed() {
+    let mut session = Session::split("job", Split::Display);
+    open_help(&mut session);
+    let job = session.job();
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.until_reported("STOPPED");
+    session.assert_restored();
+    // Hang up the display only; the input stays the job's terminal.
+    session.master = File::open("/dev/null").unwrap();
+    session.resume();
+    // No key: taking the terminal back fails, rather than waiting for a
+    // display that will never be in the foreground.
+    session.until_reported("EXIT Some(1)");
+    session.assert_input_attributes();
+    assert!(session.report().matches("STOPPED").count() == 1);
+    session.resume();
+    assert_eq!(session.wait().code(), Some(1));
+}
+
 /// Open a paste into the query field and let the program read into it.
 fn open_paste(session: &mut Session) {
     // The failed startup probe moves focus off the query field: after it,

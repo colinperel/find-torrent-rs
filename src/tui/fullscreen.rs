@@ -16,8 +16,11 @@
 //! lent with no job control). One policy governs every take, at entry and
 //! on each return: both must be ours. A program started or continued in
 //! the background takes nothing until it is in the foreground of each.
-//! Giving back restores each one that is still ours, independently, so a
-//! lost display or one no longer ours never leaves the input raw.
+//! Another group in the foreground is waited out; a terminal that cannot
+//! answer (one hung up, say) is an error, never a wait, even while the
+//! other terminal is another group's. Giving back restores each one that
+//! is still ours, independently, so a lost display or one no longer ours
+//! never leaves the input raw.
 //!
 //! Reads: no read extends past a paste's closing marker, and the events of
 //! a read are acted on before the next read, so input after an exit
@@ -95,8 +98,13 @@ impl Owner {
     /// Take the terminal if it is not taken and both standard input and the
     /// display are ours (see the module notes). Whether it is taken.
     pub(crate) fn acquire(&mut self) -> io::Result<bool> {
-        if !self.owned && input_ours() && display_ours() {
-            self.take()?;
+        if !self.owned {
+            // Both are asked before either answer counts, so a failed
+            // terminal is reported even while the other is not ours.
+            let (input, display) = (input_ours(), display_ours());
+            if input? && display? {
+                self.take()?;
+            }
         }
         Ok(self.owned)
     }
@@ -197,10 +205,10 @@ impl Owner {
     /// end stays for the next reader. A paste that never ends holds the
     /// exit until the terminal closes.
     pub(crate) fn exit(&mut self) -> io::Result<()> {
-        let settled = if self.owned && input_ours() {
-            self.settle()
-        } else {
-            Ok(())
+        let settled = match self.owned.then(input_ours) {
+            Some(Ok(true)) => self.settle(),
+            Some(Err(error)) => Err(error),
+            Some(Ok(false)) | None => Ok(()),
         };
         settled.and(self.hand_back())
     }
@@ -239,7 +247,8 @@ impl Owner {
     /// and the first error returned. The display is reset only while it is
     /// still ours, and input's settings restored only while input is: from
     /// the background either step could stop the process or reach another
-    /// job's screen. Neither depends on the other.
+    /// job's screen. A terminal that cannot answer whether it is ours is
+    /// left alone (its error returned). Neither depends on the other.
     pub(crate) fn hand_back(&mut self) -> io::Result<()> {
         if !self.owned {
             return Ok(());
@@ -250,29 +259,30 @@ impl Owner {
         // Never pop an entry this owner is not sure it pushed.
         let pushed = std::mem::take(&mut self.pushed);
         let mut first: Option<io::Error> = None;
-        let mut keep = |result: io::Result<()>| {
-            if let Err(error) = result {
-                first.get_or_insert(error);
-            }
-        };
-        if display_ours() {
+        if kept(&mut first, display_ours()) == Some(true) {
             let mut out = io::stdout();
             if pushed {
-                keep(
+                kept(
+                    &mut first,
                     write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1)))
                         .and_then(|()| out.flush()),
                 );
             }
-            keep(execute!(
-                out,
-                DisableBracketedPaste,
-                ResetColor,
-                Show,
-                LeaveAlternateScreen
-            ));
+            kept(
+                &mut first,
+                execute!(
+                    out,
+                    DisableBracketedPaste,
+                    ResetColor,
+                    Show,
+                    LeaveAlternateScreen
+                ),
+            );
         }
-        if let Some(cooked) = self.cooked.as_ref().filter(|_| input_ours()) {
-            keep(tcsetattr(io::stdin(), OptionalActions::Now, cooked).map_err(io::Error::from));
+        let input = kept(&mut first, input_ours()) == Some(true);
+        if let Some(cooked) = self.cooked.as_ref().filter(|_| input) {
+            let restored = tcsetattr(io::stdin(), OptionalActions::Now, cooked);
+            kept(&mut first, restored.map_err(io::Error::from));
             // macOS sets PENDIN on a raw-to-canonical change until the input
             // queue is next examined; a query that consumes nothing clears
             // it, so the next reader finds exactly the original attributes.
@@ -290,23 +300,34 @@ impl Drop for Owner {
     }
 }
 
+/// The value, or `None` after keeping the error if it is the first.
+fn kept<T>(first: &mut Option<io::Error>, result: io::Result<T>) -> Option<T> {
+    result.map_err(|error| _ = first.get_or_insert(error)).ok()
+}
+
 /// Standard input is ours to read and change now (see [`ours`]).
-fn input_ours() -> bool {
+fn input_ours() -> io::Result<bool> {
     ours(io::stdin())
 }
 
 /// Standard output, the display, is ours to write now (see [`ours`]).
-pub(crate) fn display_ours() -> bool {
+pub(crate) fn display_ours() -> io::Result<bool> {
     ours(io::stdout())
 }
 
-/// This process group is the foreground group of `terminal`, or it is not
-/// our controlling terminal at all (no job control applies). Any other
-/// answer: not ours.
-fn ours(terminal: impl AsFd) -> bool {
-    match tcgetpgrp(terminal) {
-        Ok(group) => group == getpgrp(),
-        Err(error) => error == Errno::NOTTY,
+/// `true`: this process group is the foreground group of `terminal`, or it
+/// is not our controlling terminal at all (`ENOTTY`: lent, no job control
+/// applies). `false`: another group is in the foreground, which a stop or
+/// a continue can change. Any other failure is the terminal's own (`EIO`
+/// once it is hung up): an error, not a reason to wait.
+fn ours(terminal: impl AsFd) -> io::Result<bool> {
+    loop {
+        match tcgetpgrp(terminal.as_fd()) {
+            Ok(group) => return Ok(group == getpgrp()),
+            Err(Errno::NOTTY) => return Ok(true),
+            Err(Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 

@@ -139,12 +139,13 @@ mod unix {
     }
 
     /// End the Ratatui terminal before the terminal is handed back. Its
-    /// drop writes only while the display is ours; otherwise it is
-    /// discarded unwritten (from the background a write could stop the
-    /// process or reach another job's screen).
+    /// drop writes only while the display is ours; otherwise, or if the
+    /// display cannot answer, it is discarded unwritten (from the
+    /// background a write could stop the process or reach another job's
+    /// screen). The owner's [`Owner::hand_back`] reports that failure.
     fn retire(screen: &mut Option<Screen>) {
         if let Some(terminal) = screen.take() {
-            if display_ours() {
+            if display_ours().unwrap_or(false) {
                 drop(terminal);
             } else {
                 std::mem::forget(terminal);
