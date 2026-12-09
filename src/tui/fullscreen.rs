@@ -99,10 +99,10 @@ impl Owner {
     /// display are ours (see the module notes). Whether it is taken.
     pub(crate) fn acquire(&mut self) -> io::Result<bool> {
         if !self.owned {
-            // Both are asked before either answer counts, so a failed
-            // terminal is reported even while the other is not ours.
-            let (input, display) = (input_ours(), display_ours());
-            if input? && display? {
+            // Both answers are checked for failure before either counts, so
+            // a failed terminal is reported even while the other is not ours.
+            let (input, display) = (input_ours()?, display_ours()?);
+            if input && display {
                 self.take()?;
             }
         }

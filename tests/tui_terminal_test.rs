@@ -822,6 +822,39 @@ fn a_display_lost_while_stopped_ends_the_program_when_resumed() {
     assert_eq!(session.wait().code(), Some(1));
 }
 
+#[test]
+fn a_display_lost_while_stopped_ends_the_program_continued_in_the_background() {
+    let mut session = Session::split("job", Split::Display);
+    open_help(&mut session);
+    let job = session.job();
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.until_reported("STOPPED");
+    session.assert_restored();
+    session.master = File::open("/dev/null").unwrap();
+    // Continued with the input (its controlling terminal) still another
+    // group's: that wait must not hide the lost display.
+    session.command("bg");
+    if cfg!(target_os = "macos") {
+        // A hung-up lent terminal answers as any lent one does there
+        // (ENOTTY), so the loss shows only once the input is its own and
+        // the display is written: it waits, then fails in the foreground.
+        session.settle(Duration::from_millis(500));
+        assert!(
+            !session.report().contains("EXIT"),
+            "{}",
+            session.diagnostic()
+        );
+        session.command("fg");
+    }
+    session.until_reported("EXIT Some(1)");
+    session.assert_input_attributes();
+    assert_eq!(session.report().matches("STOPPED").count(), 1);
+    let stderr = fs::read_to_string(session.root.path().join("stderr")).unwrap();
+    assert!(stderr.contains("error"), "{stderr}");
+    session.resume();
+    assert_eq!(session.wait().code(), Some(1));
+}
+
 /// Open a paste into the query field and let the program read into it.
 fn open_paste(session: &mut Session) {
     // The failed startup probe moves focus off the query field: after it,
