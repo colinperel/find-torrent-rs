@@ -554,7 +554,9 @@ fn overflow_focus_is_a_tab_stop_only_while_it_can_scroll() {
     );
 }
 
-/// Raw key encodings as the app receives them. Each row: the bytes, the
+/// Recorded key events for testing bindings, not a live terminal decoder
+/// test. A bare ESC in particular stays pending in the Unix fullscreen
+/// decoder; the Esc event here represents a resolved key. Each row: bytes, the
 /// event crossterm 0.29 decodes from them (read through a real PTY in raw
 /// mode by a separate one-event reader), and the key Textual 7.5's
 /// `XTermParser` names for the same bytes (`text` when it does not parse

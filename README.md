@@ -33,27 +33,31 @@ Run `find-torrent --help` for all switches.
 
 `find-torrent --tui` opens the fullscreen interface. Esc or Ctrl+G backs
 out one level: it closes a dialog, leaves a field, or cancels a search. On
-Unix the interface never queries the terminal. On entry it asks the
-terminal to report Esc distinctly (it pushes kitty keyboard flag 1) and
-pops that request on exit. A terminal that ignores the request sends Esc
-as a raw ESC byte, which could begin a key sequence. That Esc acts when
-the next byte arrives, while Ctrl+G always acts at once. Typed Ctrl-C and
-Ctrl-Q quit; Ctrl-Z is not a key there.
+Unix the interface requests explicit Esc reporting (kitty keyboard flag 1)
+without sending a capability query. It pops that flag before handing the
+terminal back. On a legacy terminal, a bare Esc remains pending: the next
+byte may complete an Alt chord or begin a paste marker. Use Ctrl+G for an
+immediate Back on either kind of terminal. Ctrl+C and Ctrl+Q request quit;
+Ctrl+Z is not a fullscreen key binding.
 
-The interface also owns the terminal's job-control signals. SIGTSTP from
-outside (`kill -TSTP`) restores the terminal before the process stops. On
-resume in the foreground, the interface takes the terminal back and
-repaints it, with any dialog still open. In the background it waits and
-leaves the terminal alone; a program started in the background likewise
-takes the terminal only once it is brought to the foreground. With input
-and display on different terminals, it takes either only while both are
-its own: each in its foreground, or not its controlling terminal. SIGINT
-restores the terminal and exits as quitting would, with the same report
-and exit status. Interrupted while in the background, it exits without
-touching the terminal, which is already restored. A signal that the
-invoking program blocked or ignored stays that way. A browser opened from
-the interface starts with the signal mask that `find-torrent` was started
-with.
+The standalone interface restores the terminal before stopping on an
+external SIGTSTP. On foreground resume it repaints the same dialog. If
+input and display are on different terminals, it checks both before
+taking either. If either is the job's controlling terminal, the job must
+be in its foreground; a borrowed terminal is also supported. A job
+started or continued in the background waits while another job is in the
+foreground. If the operating system reports that the display is lost,
+the app exits with an error rather than waiting for foreground access.
+
+External SIGINT bypasses the quit dialog: the app leaves fullscreen,
+finishes confirmed grabs, then prints their report. It exits 0 when idle
+or successful, 1 for a rejected or unknown grab. An interrupt in the
+background does not redraw the screen or restore it a second time.
+Ordinary report output still obeys shell job control: with `stty tostop`
+a background job may have to wait for the foreground to print its report.
+If the caller blocked or ignored SIGINT or SIGTSTP, the app leaves that
+signal alone. A browser launcher starts with the signal mask that
+`find-torrent` inherited.
 
 Pastes belong to the interface. When the interface quits, stops, or is
 interrupted, it first reads any paste in progress through its end, so no
@@ -138,6 +142,13 @@ its listing or confirmation would need that approximation. It also stops if
 its displayed seeder floor (from a radix TOML integer) exceeds the decimal
 digit limit. Integer entries in a TOML category list must fit that limit when
 converted to decimal, as in Python.
+
+Fullscreen shortcuts match the decoded key and its modifiers. A decoded
+uppercase `Y`, or a `y` that still carries Shift, does not confirm a grab.
+If the input decoder receives `y` with extra keyboard-protocol metadata
+(such as a press-event field), it can deliver the same unmodified key as
+plain `y`: it confirms, even where the Python TUI reads the sequence as
+text. A multiplexer can also discard a modifier before the app sees it.
 
 Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice,
 read once per process. Third-party notices for the adapted width tables and date

@@ -249,11 +249,11 @@ pub fn is_quit_shortcut(key: &KeyEvent) -> bool {
     })
 }
 
-/// The key every binding in the TUI matches: crossterm's decoded code and
+/// The key every binding in the TUI matches: a crossterm key event's code and
 /// modifiers, compared exactly, after the few rewrites that let a legacy
 /// terminal's bytes name the key Textual names. `None` for a key release.
-/// The controls tests' `WIRE` table pins each raw encoding's crossterm
-/// decoding, this key, and Textual's name for the same bytes.
+/// The controls tests' `WIRE` table compares recorded events to Textual;
+/// on Unix a bare ESC is held by the fullscreen decoder, not bound here.
 ///
 /// - A legacy capital (`D` arrives as `D` + Shift) is the key `D`. An
 ///   explicitly shifted lowercase letter (kitty `CSI 100;2u`, `d` + Shift)
@@ -264,14 +264,14 @@ pub fn is_quit_shortcut(key: &KeyEvent) -> bool {
 ///   Ctrl+Shift+a).
 ///
 /// Every other modifier and case stays, so Alt+q is not `q` and Shift+Delete
-/// is not Delete. Crossterm decodes some encodings identically, and those
+/// is not Delete. Some encodings produce identical key events, and those
 /// cannot all match Textual: `D` + Shift is legacy `D` and also `CSI 68;2u`
 /// (Textual's shift+d); a bare capital is `CSI 68u` (Textual's `d`) and also
 /// the shifted alternate `CSI 100:68;2u`; Ctrl with a capital is `CSI 81;5u`
 /// (Textual's ctrl+q) and also Ctrl+Shift's alternate `CSI 113:81;6u`. The
-/// legacy reading wins where there is one, and a capital is never taken for
-/// its lowercase letter, so no shifted or ambiguous encoding reaches a
-/// lowercase binding such as `y` (confirm a grab) or Ctrl+q (quit).
+/// legacy reading wins where there is one. Bindings match the decoded event,
+/// not the wire bytes: if the decoder delivers an unmodified lowercase `y`,
+/// it can confirm a grab, even when the terminal sent extra key metadata.
 pub(crate) fn logical_key(key: &KeyEvent) -> Option<(KeyCode, KeyModifiers)> {
     if key.kind == KeyEventKind::Release {
         return None;
