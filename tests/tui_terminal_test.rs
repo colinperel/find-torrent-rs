@@ -10,7 +10,9 @@ mod server;
 
 use nix::pty::{Winsize, openpty};
 use nix::sys::signal::{SigSet, Signal as NixSignal};
-use nix::sys::termios::{SetArg, SpecialCharacterIndices, Termios, tcgetattr, tcsetattr};
+use nix::sys::termios::{
+    LocalFlags, SetArg, SpecialCharacterIndices, Termios, tcgetattr, tcsetattr,
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
@@ -18,6 +20,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::os::fd::AsFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
@@ -51,26 +54,49 @@ fn nonzero(n: u16) -> NonZeroU16 {
 
 /// How the binary gets the terminal. `borrowed`: standard streams only, in
 /// a new session with no controlling terminal (no job control).
-/// `borrowed-blocking-stop`: the same, started with SIGTSTP blocked. `job`: as
-/// the foreground job of a job-control shell, which records each stop and
-/// the job's exit, and waits for the test's `resume` file before continuing
-/// the job in the foreground or exiting. `job-blocking-stop`: the same, with SIGTSTP blocked by the
-/// shell before it starts the job.
+/// `borrowed-blocking-stop`: the same, started with SIGTSTP blocked.
+///
+/// `job`: as the foreground job of a job-control shell. The shell records
+/// the job's pid, each stop and its exit, then waits for a command file
+/// from the test: after a stop, `resume` continues the job in the
+/// foreground and `bg` in the background; after the exit, `resume` lets
+/// the shell exit (which hangs up the terminal). `job-blocking-stop`: the
+/// same, with SIGTSTP blocked by the shell before it starts the job;
+/// `job-tostop`: the same, on a terminal that stops background writers.
+/// `background`: a job the shell starts in the background with SIGTTOU
+/// ignored, so a write or attribute change would not stop it; `fg` gives
+/// it the terminal while it runs.
 #[test]
 #[ignore = "the shell the other tests run the binary from"]
 fn shell() {
+    use rustix::process::{WaitOptions, getpgrp, waitpid};
+    use rustix::termios::tcsetpgrp;
+
     let Ok(mode) = std::env::var(SHELL) else {
         return;
     };
     rustix::process::setsid().unwrap();
     let binary =
         std::env::var_os(BINARY).unwrap_or_else(|| env!("CARGO_BIN_EXE_find-torrent").into());
-    let mut binary = Command::new(binary);
+    let mut binary = if mode == "background" {
+        // Only a shell can ignore a signal for the program without `unsafe`.
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", "trap '' TTOU; exec \"$0\" --tui"])
+            .arg(binary);
+        sh
+    } else {
+        let mut binary = Command::new(binary);
+        binary.arg("--tui");
+        binary
+    };
     binary
-        .arg("--tui")
         .env_remove(SHELL)
         .env_remove(REPORT)
         .env_remove(BINARY);
+    // The terminal is the program's standard output (this test's own goes
+    // nowhere, so nothing but the program writes to the terminal).
+    let terminal = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
+    binary.stdout(terminal);
     if mode.ends_with("-blocking-stop") {
         SigSet::from(NixSignal::SIGTSTP).thread_block().unwrap();
     }
@@ -80,7 +106,7 @@ fn shell() {
     let stdin = std::io::stdin();
     rustix::process::ioctl_tiocsctty(&stdin).unwrap();
     let report = PathBuf::from(std::env::var_os(REPORT).unwrap());
-    let resume = report.with_file_name("resume");
+    let command = |name: &str| fs::remove_file(report.with_file_name(name)).is_ok();
     let note = |line: String| {
         let mut file = File::options()
             .append(true)
@@ -89,32 +115,45 @@ fn shell() {
             .unwrap();
         writeln!(file, "{line}").unwrap();
     };
+    let pause = || std::thread::sleep(Duration::from_millis(10));
     #[expect(clippy::zombie_processes, reason = "reaped below with waitpid")]
     let job = binary.process_group(0).spawn().unwrap();
     let job = Pid::from_child(&job);
-    rustix::termios::tcsetpgrp(&stdin, job).unwrap();
+    if mode != "background" {
+        tcsetpgrp(&stdin, job).unwrap();
+    }
     // Taking the terminal back from the background would stop a shell
     // that did not block SIGTTOU.
     SigSet::from(NixSignal::SIGTTOU).thread_block().unwrap();
     note(format!("PID {}", job.as_raw_nonzero()));
     loop {
-        use rustix::process::{WaitOptions, getpgrp, waitpid};
-        let (_, status) = waitpid(Some(job), WaitOptions::UNTRACED).unwrap().unwrap();
-        rustix::termios::tcsetpgrp(&stdin, getpgrp()).unwrap();
+        let options = WaitOptions::UNTRACED | WaitOptions::NOHANG;
+        let Some((_, status)) = waitpid(Some(job), options).unwrap() else {
+            if command("fg") {
+                tcsetpgrp(&stdin, job).unwrap();
+            }
+            pause();
+            continue;
+        };
+        tcsetpgrp(&stdin, getpgrp()).unwrap();
         if status.stopping_signal().is_some() {
             note("STOPPED".to_owned());
-            while fs::remove_file(&resume).is_err() {
-                std::thread::sleep(Duration::from_millis(10));
+            loop {
+                if command("resume") {
+                    tcsetpgrp(&stdin, job).unwrap();
+                    break;
+                }
+                if command("bg") {
+                    break;
+                }
+                pause();
             }
-            rustix::termios::tcsetpgrp(&stdin, job).unwrap();
             kill_process_group(job, Signal::CONT).unwrap();
             continue;
         }
         note(format!("EXIT {:?}", status.exit_status()));
-        // The terminal is hung up when this session leader exits: wait
-        // until the test has examined it.
-        while fs::remove_file(&resume).is_err() {
-            std::thread::sleep(Duration::from_millis(10));
+        while !command("resume") {
+            pause();
         }
         std::process::exit(status.exit_status().unwrap_or(1));
     }
@@ -190,11 +229,14 @@ impl Session {
         // A non-default erase byte must survive the session as well as the flags.
         let erase = &mut initial.control_chars[SpecialCharacterIndices::VERASE as usize];
         *erase = if *erase == 0x08 { 0x7f } else { 0x08 };
+        if mode.ends_with("-tostop") {
+            initial.local_flags |= LocalFlags::TOSTOP;
+        }
         tcsetattr(&slave, SetArg::TCSANOW, &initial).unwrap();
         let initial = tcgetattr(&slave).unwrap();
         let child = command
             .stdin(slave.try_clone().unwrap())
-            .stdout(slave.try_clone().unwrap())
+            .stdout(std::process::Stdio::null())
             .stderr(File::create(root.path().join("stderr")).unwrap())
             .spawn()
             .unwrap();
@@ -208,7 +250,9 @@ impl Session {
             parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 0),
             output: Vec::new(),
         };
-        session.until("the first frame", |s| s.contains("^q quit"));
+        if mode != "background" {
+            session.until("the first frame", |s| s.contains("^q quit"));
+        }
         session
     }
 
@@ -294,7 +338,25 @@ impl Session {
     }
 
     fn resume(&self) {
-        File::create(self.root.path().join("resume")).unwrap();
+        self.command("resume");
+    }
+
+    /// Have the shell act (see [`shell`]).
+    fn command(&self, name: &str) {
+        File::create(self.root.path().join(name)).unwrap();
+    }
+
+    /// The terminal exactly as the shell has it, and nothing written to it
+    /// since the output was last cleared.
+    fn assert_untouched(&mut self) {
+        while self.pump(&TICK) {}
+        assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
+        assert_eq!(
+            String::from_utf8_lossy(&self.output),
+            "",
+            "{}",
+            self.diagnostic()
+        );
     }
 
     fn diagnostic(&self) -> String {
@@ -498,6 +560,124 @@ fn a_resize_redraws_at_the_new_size() {
     session.send(CTRL_Q);
     assert!(session.wait().success());
     session.assert_restored();
+}
+
+#[test]
+fn a_program_started_in_the_background_waits_for_the_terminal() {
+    // Brought to the foreground, it takes the terminal then.
+    let mut session = Session::start("background");
+    let job = session.job();
+    session.settle(Duration::from_millis(700));
+    session.assert_untouched();
+    session.command("fg");
+    // The footer for whichever focus the probe has left by then.
+    session.until("the first frame", |s| s.contains("q quit"));
+    session.send(CTRL_Q);
+    session.until_reported("EXIT Some(0)");
+    session.assert_restored();
+    session.resume();
+    assert!(session.wait().success());
+    // Interrupted before that, it leaves without touching the terminal.
+    let mut session = Session::start("background");
+    let job2 = session.job();
+    assert_ne!(job, job2);
+    session.settle(Duration::from_millis(700));
+    kill_process_group(job2, Signal::INT).unwrap();
+    session.until_reported("EXIT Some(0)");
+    session.assert_untouched();
+    session.resume();
+    assert!(session.wait().success());
+}
+
+#[test]
+fn a_job_continued_in_the_background_exits_on_an_interrupt_without_writing() {
+    let mut session = Session::start("job-tostop");
+    open_help(&mut session);
+    let job = session.job();
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.until_reported("STOPPED");
+    session.assert_restored();
+    session.output.clear();
+    session.command("bg");
+    session.settle(Duration::from_millis(300));
+    kill_process_group(job, Signal::INT).unwrap();
+    // A write from the background would stop it again (TOSTOP).
+    session.until_reported("EXIT Some(0)");
+    assert_eq!(session.report().matches("STOPPED").count(), 1);
+    session.assert_untouched();
+    session.resume();
+    assert!(session.wait().success());
+}
+
+/// Open a paste into the query field and let the program read into it.
+fn open_paste(session: &mut Session) {
+    // The failed startup probe moves focus off the query field: after it,
+    // / focuses the field again.
+    session.until("the probe", |s| s.contains("cannot reach prowlarr"));
+    session.send("/");
+    session.until("the query field", |s| s.contains("esc leave box"));
+    session.send(&format!("{PASTE_START}benign"));
+    session.settle(Duration::from_millis(200));
+}
+
+#[test]
+fn an_interrupt_during_a_paste_leaves_what_follows_its_end_for_the_shell() {
+    for _ in 0..3 {
+        let mut session = Session::start("borrowed");
+        open_paste(&mut session);
+        // The end arrives with the interrupt already pending.
+        kill_process(Pid::from_child(&session.child), Signal::INT).unwrap();
+        session.send(&format!("{PASTE_END}zz\n"));
+        assert_eq!(session.wait().code(), Some(0), "{}", session.diagnostic());
+        let input = String::from_utf8_lossy(&session.next_reader_input()).into_owned();
+        assert_eq!(input, "zz\n");
+        session.assert_restored();
+    }
+}
+
+#[test]
+fn a_stop_during_a_paste_hands_back_at_its_end() {
+    let mut session = Session::start("job");
+    let job = session.job();
+    open_paste(&mut session);
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.settle(Duration::from_millis(300));
+    assert!(
+        !session.report().contains("STOPPED"),
+        "stopped inside a paste"
+    );
+    session.send(&format!("{PASTE_END}zz\n"));
+    session.until_reported("STOPPED");
+    let input = String::from_utf8_lossy(&session.next_reader_input()).into_owned();
+    assert_eq!(input, "zz\n");
+    session.assert_restored();
+    // The paste itself was the program's.
+    session.resume();
+    session.until("the paste", |s| s.contains("benign"));
+    session.send(CTRL_Q);
+    session.until_reported("EXIT Some(0)");
+    session.assert_restored();
+    session.resume();
+    assert!(session.wait().success());
+}
+
+#[test]
+fn a_withdrawn_stop_leaves_input_after_a_paste_to_the_program() {
+    let mut session = Session::start("job");
+    let job = session.job();
+    open_paste(&mut session);
+    kill_process_group(job, Signal::TSTP).unwrap();
+    // A continue withdraws the pending stop.
+    kill_process_group(job, Signal::CONT).unwrap();
+    session.settle(Duration::from_millis(200));
+    session.send(&format!("{PASTE_END}zz"));
+    session.until("typing after the paste", |s| s.contains("benignzz"));
+    session.send(CTRL_Q);
+    session.until_reported("EXIT Some(0)");
+    assert!(!session.report().contains("STOPPED"));
+    session.assert_restored();
+    session.resume();
+    assert!(session.wait().success());
 }
 
 /// The page opener starts with the signal mask find-torrent was started

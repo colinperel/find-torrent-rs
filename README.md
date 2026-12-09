@@ -44,16 +44,23 @@ The interface also owns the terminal's job-control signals. SIGTSTP from
 outside (`kill -TSTP`) restores the terminal before the process stops. On
 resume in the foreground, the interface takes the terminal back and
 repaints it, with any dialog still open. In the background it waits and
-leaves the terminal alone. SIGINT restores the terminal and exits as
-quitting would, with the same report and exit status. A signal that the
+leaves the terminal alone; a program started in the background likewise
+takes the terminal only once it is brought to the foreground. SIGINT
+restores the terminal and exits as quitting would, with the same report
+and exit status. Interrupted while in the background, it exits without
+touching the terminal, which is already restored. A signal that the
 invoking program blocked or ignored stays that way. A browser opened from
 the interface starts with the signal mask that `find-torrent` was started
 with.
 
 Pastes belong to the interface. When the interface quits, stops, or is
 interrupted, it first reads any paste in progress through its end, so no
-pasted text reaches the shell. Input sent after that paste stays queued
-for the shell. Typing queued behind an exit with no paste after it may be
+pasted text reaches the shell. Once a stop or interrupt is pending, the
+first paste end read is where the interface's input ends: the bytes
+after it, even when they arrive together with the end, stay queued for
+the shell (or, after a stop, for whatever reads the terminal next). A
+stop withdrawn by SIGCONT before it is taken leaves those bytes to the
+interface. Typing queued behind an exit with no paste after it may be
 consumed. Until the next byte arrives, a held raw ESC or `ESC [` delays a
 stop, interrupt, or exit. A paste that never ends delays them until the
 terminal closes. SIGKILL or an abort skips the restore. When the display

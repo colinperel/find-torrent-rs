@@ -15,9 +15,9 @@ pub(super) async fn run(app: &mut App) -> io::Result<()> {
     // Declared first so it is dropped last: an unwind restores the terminal
     // after the Ratatui backend is gone, whatever that backend's state.
     let mut owner = Owner::enter()?;
-    let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let result = unix::drive(app, job(), &mut owner, &mut terminal).await;
-    drop(terminal);
+    let mut display = unix::Display::default();
+    let result = unix::drive(app, job(), &mut owner, &mut display).await;
+    drop(display);
     // Best effort, as for an unwind: the run's own result decides the exit.
     let _ = owner.exit();
     result
@@ -31,23 +31,41 @@ mod unix {
         fullscreen::{Job, Owner, Readiness, input_ours},
     };
     use crossterm::event::Event;
-    use ratatui::layout::Rect;
+    use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
     use std::{io, time::Duration};
     use tokio::time::{MissedTickBehavior, interval};
 
     /// How often the loop looks for a resize, a pending stop or interrupt,
-    /// and (while handed back) the terminal's return. No signal handler.
+    /// and (while the terminal is not owned) the terminal's return. No
+    /// signal handler.
     const LOOK: Duration = Duration::from_millis(50);
+
+    /// The Ratatui terminal, which lives exactly while the owner owns the
+    /// terminal, so its own cleanup (showing the cursor it hid) is written
+    /// while the terminal is ours, never after a handoff. Ended on every
+    /// way out, an unwind included, by [`retire`].
+    #[derive(Default)]
+    pub(super) struct Display(Option<Screen>);
+
+    impl Drop for Display {
+        fn drop(&mut self) {
+            retire(&mut self.0);
+        }
+    }
 
     pub(super) async fn drive(
         app: &mut App,
         job: Option<&Job>,
         owner: &mut Owner,
-        terminal: &mut Screen,
+        Display(screen): &mut Display,
     ) -> io::Result<()> {
         let interrupted = || job.is_some_and(Job::interrupted);
-        let mut size = terminal.size()?;
-        app.mount(Rect::new(0, 0, size.width, size.height))?;
+        let handoff = || job.is_some_and(|job| job.interrupted() || job.stop_pending());
+        if owner.owned() {
+            *screen = Some(Terminal::new(CrosstermBackend::new(io::stdout()))?);
+        }
+        let mut size = crossterm::terminal::size()?;
+        app.mount(Rect::new(0, 0, size.0, size.1))?;
         let mut input = Readiness::start()?;
         let mut look = interval(LOOK);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -57,46 +75,46 @@ mod unix {
             if app.exiting() || interrupted() {
                 return Ok(());
             }
-            if let Some(job) = job {
-                if !owner.owned() {
-                    if job.stop_pending() {
-                        // Stopped again before taking the terminal back.
-                        job.take_stop()?;
-                        continue;
-                    }
-                    if input_ours() {
-                        owner.take()?;
-                        // A full redraw on the fresh alternate screen.
-                        // (`Terminal::clear` would ask the terminal for the
-                        // cursor position and read the reply from input.)
-                        let area = terminal.size()?;
-                        terminal.resize(Rect::new(0, 0, area.width, area.height))?;
-                        dirty = true;
-                        continue;
-                    }
-                } else if job.stop_pending() && owner.held() == Held::Nothing {
-                    // Keys already queued were typed to this owner: act on
-                    // them first. A held prefix or paste defers the stop.
-                    if !owner.read(&mut events, &interrupted)? {
-                        return Ok(());
-                    }
-                    if events.is_empty() && owner.held() == Held::Nothing {
-                        // The input terminal is restored even if the
-                        // display fails; the stop goes ahead either way.
-                        let _ = owner.hand_back();
-                        job.take_stop()?;
-                        continue;
-                    }
-                    dispatch(app, &mut events, &interrupted)?;
+            if !owner.owned() {
+                if job.is_some_and(Job::stop_pending) {
+                    // Stopped (again) before the terminal was ours.
+                    job.map_or(Ok(()), Job::take_stop)?;
+                    continue;
+                }
+                if input_ours() {
+                    owner.take()?;
+                    // A fresh backend: a full redraw on the new screen.
+                    *screen = Some(Terminal::new(CrosstermBackend::new(io::stdout()))?);
                     dirty = true;
                     continue;
                 }
+            } else if let Some(job) = job
+                && job.stop_pending()
+                && owner.held() == Held::Nothing
+            {
+                // Keys already queued were typed to this owner: act on them
+                // first, up to the handoff boundary. A held prefix or paste
+                // defers the stop.
+                if !owner.read(&mut events, &interrupted, &handoff)? {
+                    return Ok(());
+                }
+                if events.is_empty() && owner.held() == Held::Nothing {
+                    // The input terminal is restored even if the display
+                    // fails; the stop goes ahead either way.
+                    retire(screen);
+                    let _ = owner.hand_back();
+                    job.take_stop()?;
+                    continue;
+                }
+                dispatch(app, &mut events, &interrupted)?;
+                dirty = true;
+                continue;
             }
-            if owner.owned() {
-                let now = terminal.size()?;
+            if let Some(terminal) = screen.as_mut() {
+                let now = crossterm::terminal::size()?;
                 if now != size {
                     size = now;
-                    app.event(Event::Resize(size.width, size.height))?;
+                    app.event(Event::Resize(size.0, size.1))?;
                     dirty = true;
                 }
                 if dirty {
@@ -107,7 +125,7 @@ mod unix {
             tokio::select! {
                 ready = input.ready(), if owner.owned() => {
                     ready?;
-                    let open = owner.read(&mut events, &interrupted)?;
+                    let open = owner.read(&mut events, &interrupted, &handoff)?;
                     dispatch(app, &mut events, &interrupted)?;
                     dirty = true;
                     if !open {
@@ -117,6 +135,20 @@ mod unix {
                 }
                 changed = app.update() => dirty |= changed,
                 _ = look.tick() => {}
+            }
+        }
+    }
+
+    /// End the Ratatui terminal before the terminal is handed back. Its
+    /// drop writes only while the terminal is ours; otherwise it is
+    /// discarded unwritten (from the background a write could stop the
+    /// process or reach another job's screen).
+    fn retire(screen: &mut Option<Screen>) {
+        if let Some(terminal) = screen.take() {
+            if input_ours() {
+                drop(terminal);
+            } else {
+                std::mem::forget(terminal);
             }
         }
     }

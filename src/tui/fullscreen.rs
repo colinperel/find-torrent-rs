@@ -9,18 +9,26 @@
 //! decoded at once; others ignore both and send a raw ESC, which is held
 //! until the next byte (see [`crate::tui::decode`]).
 //!
+//! Ownership: the terminal is read, changed and written only while it is
+//! ours: this process group is its foreground group, or it is not our
+//! controlling terminal at all (a terminal lent as standard input, with no
+//! job control). A program started in the background takes nothing until
+//! it is brought to the foreground, and gives nothing back from there.
+//!
 //! Reads: no read extends past a paste's closing marker, and the events of
 //! a read are acted on before the next read, so input after an exit
 //! decided at or before a paste's end stays unread for the next reader.
+//!
+//! The handoff boundary: once an exit or a stop is pending, the first
+//! paste end read is where this owner's input stops. Nothing after it is
+//! read, until the stop is taken (and the terminal taken back after it),
+//! or withdrawn by a continue, which resumes reading where it left off.
 //!
 //! Leaving: every exit (quit, an interrupt, end of input, an error, an
 //! unwind) first consumes whatever paste or paste-start prefix was begun,
 //! through its end and no further, so neither its payload nor its markers
 //! reach the shell; then every restoring step is attempted, so a failing
-//! display never leaves the input terminal raw. The input terminal is read
-//! and changed only while it is ours: this process group is its foreground
-//! group, or it is not our controlling terminal at all (a terminal lent as
-//! standard input, with no job control).
+//! display never leaves the input terminal raw.
 mod job;
 
 pub(crate) use job::{Job, job, original_mask};
@@ -54,24 +62,32 @@ const HELD_WAIT_MS: i64 = 50;
 
 /// The terminal, owned while fullscreen.
 pub(crate) struct Owner {
-    cooked: Termios,
+    /// The attributes found when the terminal was first ours.
+    cooked: Option<Termios>,
     decoder: Decoder,
     /// Input is raw and the modes were requested by this owner.
     owned: bool,
     /// The keyboard-flags entry reached the terminal (its write was flushed).
     pushed: bool,
+    /// A paste end was read while a handoff was pending: read no further.
+    boundary: bool,
 }
 
 impl Owner {
-    /// Make standard input raw and switch the display to fullscreen modes.
+    /// Make standard input raw and switch the display to fullscreen modes,
+    /// if the terminal is ours; otherwise leave it alone until
+    /// [`Owner::take`].
     pub(crate) fn enter() -> io::Result<Self> {
         let mut owner = Self {
-            cooked: tcgetattr(io::stdin())?,
+            cooked: None,
             decoder: Decoder::default(),
             owned: false,
             pushed: false,
+            boundary: false,
         };
-        owner.take()?;
+        if input_ours() {
+            owner.take()?;
+        }
         Ok(owner)
     }
 
@@ -83,9 +99,13 @@ impl Owner {
         self.decoder.held()
     }
 
-    /// Take the terminal (again, after a stop): raw input, then the modes.
+    /// Take the terminal, which must be ours: raw input, then the modes.
     pub(crate) fn take(&mut self) -> io::Result<()> {
-        let mut raw = self.cooked.clone();
+        let cooked = match &self.cooked {
+            Some(cooked) => cooked.clone(),
+            None => self.cooked.insert(tcgetattr(io::stdin())?).clone(),
+        };
+        let mut raw = cooked;
         raw.make_raw();
         tcsetattr(io::stdin(), OptionalActions::Now, &raw)?;
         self.owned = true;
@@ -109,18 +129,25 @@ impl Owner {
 
     /// Read what has arrived, without waiting, until it yields events (for
     /// the caller to act on before reading again) or nothing is left.
-    /// `stop` (an exit is pending) is checked before each read outside a
-    /// paste, so input after it stays unread. `false`: end of input.
+    /// `exit` (an exit is pending) is checked before each read outside a
+    /// paste, so input after it stays unread. `handoff` (an exit or a stop
+    /// is pending) is checked when a read ends a paste: if so, that end is
+    /// the handoff boundary (see the module notes). `false`: end of input.
     pub(crate) fn read(
         &mut self,
         events: &mut Vec<Event>,
-        stop: &dyn Fn() -> bool,
+        exit: &dyn Fn() -> bool,
+        handoff: &dyn Fn() -> bool,
     ) -> io::Result<bool> {
+        if self.boundary && !handoff() {
+            // The stop was withdrawn: input continues to be this owner's.
+            self.boundary = false;
+        }
         let mut buf = [0u8; 64];
         // Bytes known to be queued, so capped reads need not poll each time.
         let mut queued = 0usize;
         loop {
-            if self.decoder.held() != Held::Paste && stop() {
+            if self.decoder.held() != Held::Paste && (self.boundary || exit()) {
                 return Ok(true);
             }
             if queued == 0 {
@@ -137,6 +164,12 @@ impl Owner {
                     queued = queued.saturating_sub(n);
                     self.decoder.push(&buf[..n], events);
                     if !events.is_empty() {
+                        // A read never extends past a paste's end, so a
+                        // paste it ended is its last event.
+                        let ended = matches!(events.last(), Some(Event::Paste(_)));
+                        if ended && handoff() {
+                            self.boundary = true;
+                        }
                         return Ok(true);
                     }
                 }
@@ -148,10 +181,11 @@ impl Owner {
 
     /// Give the terminal back for good: consume what was sent to this owner
     /// up to the exit, then [`Owner::hand_back`]. What is consumed (and
-    /// discarded): a begun paste or paste-start prefix through its end,
-    /// waiting for it, then input already queued through the first paste
-    /// end. Input after that end stays for the next reader. A paste that
-    /// never ends holds the exit until the terminal closes.
+    /// discarded), unless the handoff boundary was already read: a begun
+    /// paste or paste-start prefix through its end, waiting for it, then
+    /// input already queued through the first paste end. Input after that
+    /// end stays for the next reader. A paste that never ends holds the
+    /// exit until the terminal closes.
     pub(crate) fn exit(&mut self) -> io::Result<()> {
         let settled = if self.owned && input_ours() {
             self.settle()
@@ -162,6 +196,9 @@ impl Owner {
     }
 
     fn settle(&mut self) -> io::Result<()> {
+        if self.boundary {
+            return Ok(());
+        }
         let mut buf = [0u8; 64];
         let mut discard = Vec::new();
         loop {
@@ -189,25 +226,29 @@ impl Owner {
     }
 
     /// Restore the terminal, for an exit or a stop. Every step is attempted
-    /// and the first error returned. Input modes are restored only while
-    /// the input terminal is ours (from the background that would stop the
-    /// process).
+    /// and the first error returned. Only while the terminal is still ours:
+    /// otherwise nothing is written or changed (from the background either
+    /// could stop the process or reach another job's screen).
     pub(crate) fn hand_back(&mut self) -> io::Result<()> {
         if !self.owned {
             return Ok(());
         }
-        let ours = input_ours();
+        self.owned = false;
+        self.boundary = false;
+        self.decoder.forget_ordinary();
+        // Never pop an entry this owner is not sure it pushed.
+        let pushed = std::mem::take(&mut self.pushed);
+        let Some(cooked) = self.cooked.as_ref().filter(|_| input_ours()) else {
+            return Ok(());
+        };
         let mut first: Option<io::Error> = None;
         let mut keep = |result: io::Result<()>| {
             if let Err(error) = result {
                 first.get_or_insert(error);
             }
         };
-        self.decoder.forget_ordinary();
         let mut out = io::stdout();
-        if self.pushed {
-            // Never pop an entry this owner is not sure it pushed.
-            self.pushed = false;
+        if pushed {
             keep(
                 write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1))).and_then(|()| out.flush()),
             );
@@ -219,17 +260,12 @@ impl Owner {
             Show,
             LeaveAlternateScreen
         ));
-        if ours {
-            keep(
-                tcsetattr(io::stdin(), OptionalActions::Now, &self.cooked).map_err(io::Error::from),
-            );
-            // macOS sets PENDIN on a raw-to-canonical change until the input
-            // queue is next examined; a query that consumes nothing clears
-            // it, so the next reader finds exactly the original attributes.
-            #[cfg(target_os = "macos")]
-            let _ = rustix::io::ioctl_fionread(io::stdin());
-        }
-        self.owned = false;
+        keep(tcsetattr(io::stdin(), OptionalActions::Now, cooked).map_err(io::Error::from));
+        // macOS sets PENDIN on a raw-to-canonical change until the input
+        // queue is next examined; a query that consumes nothing clears it,
+        // so the next reader finds exactly the original attributes.
+        #[cfg(target_os = "macos")]
+        let _ = rustix::io::ioctl_fionread(io::stdin());
         first.map_or(Ok(()), Err)
     }
 }
