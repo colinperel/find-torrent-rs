@@ -1548,6 +1548,83 @@ fn a_terminal_lost_while_an_exit_waits_in_the_background_ends_it() {
     }
 }
 
+/// An exit waiting in the foreground for the end of an open paste, on a
+/// display that hangs up: the paste can no longer be shown to end, so the
+/// program ends without another byte and restores its input terminal.
+/// Both when the wait started there and when it came back there after a
+/// stop and a continue in the background.
+#[test]
+fn a_display_lost_while_an_exit_waits_in_the_foreground_restores_input() {
+    for returned in [false, true] {
+        let state = format!("returned {returned}");
+        let mut session = Session::split("job", Split::Display);
+        if returned {
+            exit_waiting_in_the_background(&mut session, &state);
+            session.command("fg");
+        } else {
+            let job = session.job();
+            open_paste(&mut session);
+            until_unread(&session, 0, &format!("{state}: paste opened"));
+            kill_process_group(job, Signal::INT).unwrap();
+        }
+        session.settle(Duration::from_millis(500));
+        assert!(!session.report().contains("EXIT"), "{state}: no wait");
+        session.master = File::open("/dev/null").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !session.report().contains("EXIT") {
+            assert!(
+                Instant::now() < deadline,
+                "{state}: {}",
+                session.diagnostic()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let report = session.report();
+        assert!(
+            report.lines().any(|l| l == "EXIT Some(0)"),
+            "{state}: {report}"
+        );
+        session.assert_input_attributes();
+        let stops = usize::from(returned);
+        assert_eq!(
+            report.matches("STOPPED").count(),
+            stops,
+            "{state}: {report}"
+        );
+        session.resume();
+        assert!(session.wait().success(), "{state}");
+    }
+}
+
+/// As above, but the rest of the paste and a line after it arrive while
+/// the job is stopped, and the display hangs up before it continues in
+/// the foreground: what already arrived is still read through the paste's
+/// end, and the line after it is left for the shell.
+#[test]
+fn a_display_lost_with_a_paste_end_queued_still_reads_through_it() {
+    let mut session = Session::split("job", Split::Display);
+    let job = session.job();
+    open_paste(&mut session);
+    until_unread(&session, 0, "paste opened");
+    kill_process_group(job, Signal::INT).unwrap();
+    session.settle(Duration::from_millis(400));
+    assert!(!session.report().contains("EXIT"), "no wait");
+    hard_stop(&session, job, "queued");
+    let queued = format!("rest{PASTE_END}zz\n");
+    session.send(&queued);
+    until_unread(&session, queued.len() as i32, "queued");
+    session.master = File::open("/dev/null").unwrap();
+    session.resume();
+    session.until_reported("EXIT Some(0)");
+    session.assert_input_attributes();
+    let input = String::from_utf8_lossy(&session.next_reader_input()).into_owned();
+    assert_eq!(input, "zz\n");
+    assert_eq!(session.report().matches("STOPPED").count(), 1);
+    session.drain_input_echo();
+    session.resume();
+    assert!(session.wait().success());
+}
+
 /// Open a paste, interrupt, then SIGSTOP the job, type with the shell in
 /// the foreground and continue the job in the background: it neither
 /// exits, nor reads or writes anything there.

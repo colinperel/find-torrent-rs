@@ -39,8 +39,9 @@ terminal back. On a legacy terminal, a bare Esc remains pending: the next
 byte may complete an Alt chord or begin a paste marker. Use Ctrl+G for an
 immediate Back on either kind of terminal. Ctrl+C and Ctrl+Q request quit;
 Ctrl+Z is not a fullscreen key binding. A search that lands or fails, or a
-failed startup check, moves focus to the results only if you are not in
-a field you moved to or typed in since: typing there stays text.
+failed startup check, moves focus to the results only if your last key
+or paste left you in a field (typing, recalling history, or moving there):
+typing there stays text.
 
 The results table has no visible scrollbar: its last column is blank
 padding, so Age stays in place whether or not the rows overflow. The
@@ -108,8 +109,9 @@ stop, interrupt, or exit. A paste that never ends delays them until the
 terminal closes. Reading the rest of a paste at an exit follows the same
 foreground rule as any other read: if the job is stopped by SIGSTOP and
 continued in the background meanwhile, it waits for the foreground to
-read on, unless either terminal hangs up, which ends the wait. SIGKILL or an abort skips the restore. When the display
-is lost, only the input terminal's settings are guaranteed to be restored.
+read on. Either terminal hanging up, in the foreground or not, ends
+that wait. SIGKILL or an abort skips the restore. When the display is
+lost, only the input terminal's settings are guaranteed to be restored.
 
 ## CLI verification
 

@@ -133,8 +133,10 @@ pub struct Viewport {
 
 pub struct Controls {
     focus: Focus,
-    /// The user chose the field that has focus: moved focus to it or typed
-    /// in it since the app last moved focus (see [`Controls::land`]).
+    /// The user chose the field that has focus: their last key or paste
+    /// left focus there (an edit, a recall, a move to it, or a key it
+    /// ignored), and the app has not moved focus since. Set only in
+    /// [`Controls::dispatch`]; see [`Controls::land`].
     chosen: bool,
     viewport: Viewport,
     filter_bar: bool,
@@ -341,6 +343,23 @@ impl Controls {
         filters: &mut ModeFilters,
         history: &mut QueryHistory,
     ) -> Action {
+        let user = matches!(event, Event::Key(_) | Event::Paste(_));
+        let action = self.dispatch_event(event, context, filters, history);
+        // Intent is taken here, once, for whatever the event did: an edit,
+        // a recall, a move to a field, or a key the field ignored.
+        if user {
+            self.chosen = matches!(self.focus, Focus::Query | Focus::Control(_));
+        }
+        action
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: Event,
+        context: &Context<'_>,
+        filters: &mut ModeFilters,
+        history: &mut QueryHistory,
+    ) -> Action {
         match event {
             // Paste is an edit, not a series of keys. Outside an editor it
             // never acts (including on a results row or open dropdown).
@@ -395,7 +414,6 @@ impl Controls {
     }
 
     fn set_focus(&mut self, focus: Focus, history: &mut QueryHistory) {
-        self.chosen = true;
         if self.focus == focus {
             return;
         }
@@ -510,9 +528,6 @@ impl Controls {
         history: &mut QueryHistory,
         edit: impl FnOnce(&mut Edit, &mut String) -> bool,
     ) -> Action {
-        if matches!(self.focus, Focus::Query | Focus::Control(_)) {
-            self.chosen = true;
-        }
         let control = match self.focus {
             Focus::Query => {
                 if edit(&mut self.query, &mut self.clipboard) {

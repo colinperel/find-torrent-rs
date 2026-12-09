@@ -57,8 +57,9 @@
 //! display never leaves the input terminal raw. Those reads are checked
 //! as the fullscreen loop's are, each on its own: a paste still open when
 //! the terminals stop being ours (a SIGSTOP, then a continue in the
-//! background) waits, unread, until they are ours again, or until either
-//! hangs up: that ends the wait with an error, input queued or not.
+//! background) waits, unread, until they are ours again. In the
+//! foreground or not, either terminal hanging up ends the wait with an
+//! error, input queued or not.
 mod job;
 
 pub(crate) use job::{Job, job, original_mask};
@@ -260,8 +261,10 @@ impl Owner {
     /// Each read is one capped read, checked as in the fullscreen loop:
     /// both terminals must be ours, then [`Owner::read_ours`]. While either
     /// is another group's, a held paste or prefix waits, unread, for both
-    /// to be ours again, or for either to hang up (an error); with nothing
-    /// held there is nothing to wait for.
+    /// to be ours again; with nothing held there is nothing to wait for.
+    /// One wait serves both states: a hangup of either terminal ends it (an
+    /// error) whether or not they are ours, readiness is asked for only
+    /// while both are, and both are checked again before the read.
     pub(crate) fn exit(&mut self) -> io::Result<()> {
         let settled = if self.owned { self.settle() } else { Ok(()) };
         settled.and(self.hand_back())
@@ -275,20 +278,22 @@ impl Owner {
         let mut discard = Vec::new();
         loop {
             let waiting = self.decoder.held() != Held::Nothing;
-            if !both_ours()? {
-                if !waiting {
-                    return Ok(());
-                }
-                if hung_up(HELD_WAIT_MS)? {
-                    return Err(Errno::IO.into());
-                }
-                continue;
-            }
-            if !readable(if waiting { HELD_WAIT_MS } else { 0 })? {
-                if waiting {
-                    continue;
-                }
+            let ours = both_ours()?;
+            if !ours && !waiting {
                 return Ok(());
+            }
+            // One wait, in the foreground or not: a hangup of either
+            // terminal ends it (once what already arrived on a live input
+            // is read); input is waited for only while both are ours.
+            match watch(ours, if waiting { HELD_WAIT_MS } else { 0 })? {
+                Watched::Lost => return Err(Errno::IO.into()),
+                Watched::Quiet if waiting => continue,
+                Watched::Quiet => return Ok(()),
+                Watched::Readable => {}
+            }
+            // Ready, perhaps after a stop: check again before the read.
+            if !both_ours()? {
+                continue;
             }
             let cap = self.decoder.read_cap().min(buf.len());
             match self.read_ours(&mut buf[..cap])? {
@@ -503,14 +508,32 @@ fn lent(terminal: impl AsFd) -> bool {
     tcgetpgrp(terminal.as_fd()) == Err(Errno::NOTTY)
 }
 
-/// Whether either terminal hung up within `timeout_ms`, observed without
-/// reading or writing either one, so asking is safe in the background.
-/// Input merely queued does not count: only priority data is asked for,
-/// which macOS needs to report a hangup at all (Linux always does).
-fn hung_up(timeout_ms: i64) -> io::Result<bool> {
+/// What [`watch`] saw.
+enum Watched {
+    /// Either terminal hung up (or its descriptor failed), and there is
+    /// nothing to read.
+    Lost,
+    /// Standard input has something to read (even if the display is lost).
+    Readable,
+    /// Neither, within the timeout.
+    Quiet,
+}
+
+/// Wait up to `timeout_ms` for either terminal to hang up and, if `read`
+/// (both are ours), for standard input to be readable. Nothing is read or
+/// written, so this is safe in the background. Priority data is asked of
+/// both: macOS reports a hangup only to a poll asking for some data
+/// (Linux always does), and no terminal sends priority data, so queued
+/// input does not end a wait that is not reading.
+fn watch(read: bool, timeout_ms: i64) -> io::Result<Watched> {
     let (stdin, stdout) = (io::stdin(), io::stdout());
+    let input = if read {
+        PollFlags::IN | PollFlags::PRI
+    } else {
+        PollFlags::PRI
+    };
     let mut fds = [
-        PollFd::new(&stdin, PollFlags::PRI),
+        PollFd::new(&stdin, input),
         PollFd::new(&stdout, PollFlags::PRI),
     ];
     let timeout = Timespec {
@@ -518,18 +541,27 @@ fn hung_up(timeout_ms: i64) -> io::Result<bool> {
         tv_nsec: timeout_ms * 1_000_000,
     };
     match poll(&mut fds, Some(&timeout)) {
-        Ok(0) | Err(Errno::INTR) => return Ok(false),
+        Ok(0) | Err(Errno::INTR) => return Ok(Watched::Quiet),
         Ok(_) => {}
         Err(error) => return Err(error.into()),
     }
     let lost = PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
-    if fds.iter().any(|fd| fd.revents().intersects(lost)) {
-        return Ok(true);
+    let [input, display] = fds.map(|fd| fd.revents());
+    if input.intersects(lost) {
+        return Ok(Watched::Lost);
     }
-    // Priority data alone (no terminal sends it): wait out the timeout
-    // rather than poll again at once.
+    // Input that has already arrived is still read past a lost display:
+    // a queued paste is consumed through its end, but none is waited for.
+    if read && input.contains(PollFlags::IN) {
+        return Ok(Watched::Readable);
+    }
+    if display.intersects(lost) {
+        return Ok(Watched::Lost);
+    }
+    // Priority data alone: wait out the timeout rather than poll again at
+    // once.
     std::thread::sleep(Duration::from_millis(timeout_ms.unsigned_abs()));
-    Ok(false)
+    Ok(Watched::Quiet)
 }
 
 fn readable(timeout_ms: i64) -> io::Result<bool> {

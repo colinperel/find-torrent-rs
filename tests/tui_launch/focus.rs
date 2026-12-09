@@ -304,3 +304,45 @@ async fn a_failed_probe_leaves_a_query_being_typed_on_the_splash() {
         assert_eq!(wire.grabs.load(Ordering::SeqCst), 0);
     }
 }
+
+/// A query recalled from history on the splash is the user's too: the
+/// startup probe failing leaves focus there, so `q` extends it rather
+/// than quitting, and Enter searches exactly what the field shows.
+#[tokio::test]
+async fn a_failed_probe_leaves_a_recalled_query_on_the_splash() {
+    const SAVED: &str = "AAAAAAAAAAA";
+    let (fixture, wire) = fixture("", false).await;
+    let root = tempfile::tempdir().unwrap();
+    let history = root.path().join("history");
+    std::fs::write(&history, format!("[\"{SAVED}\"]\n")).unwrap();
+    let mut settings = settings(&fixture.url, root.path());
+    settings.history = true;
+    settings.history_path = Some(history);
+    let mut app = app(settings, "");
+    let mut screen = Terminal::new(TestBackend::new(120, 32)).unwrap();
+    app.mount(Rect::new(0, 0, 120, 32)).unwrap();
+    wire.entered.notified().await;
+    app.event(key(KeyCode::Up)).unwrap();
+    let painted = paint(&mut app, &mut screen);
+    assert!(query_line(&painted).contains(SAVED), "{painted}");
+    wire.release.notify_one();
+    until(&mut app, &mut screen, "the probe failure", |p| {
+        p.contains("502 while listing indexers")
+    })
+    .await;
+    typed(&mut app, "q");
+    assert!(!app.exiting());
+    let painted = paint(&mut app, &mut screen);
+    assert!(
+        query_line(&painted).contains(&format!("{SAVED}q")),
+        "{painted}"
+    );
+    app.event(key(KeyCode::Enter)).unwrap();
+    until(&mut app, &mut screen, "the search", |_| {
+        !wire.searches.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(*wire.searches.lock().unwrap(), [format!("{SAVED}q")]);
+    assert_eq!(wire.grabs.load(Ordering::SeqCst), 0);
+    assert!(!app.exiting());
+}
