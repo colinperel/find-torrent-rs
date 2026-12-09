@@ -104,7 +104,8 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
     };
     let outcome = runtime.block_on(async {
         if args.tui {
-            let launch = crate::tui::app::Launch {
+            use crate::tui::{app, links::LinkSession};
+            let launch = app::Launch {
                 query: args.query.clone(),
                 browse: args.browse,
                 indexer: args.indexer.clone(),
@@ -112,10 +113,16 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
                 show: args.show.clone(),
                 filters: launch,
                 kind_explicit: args.kind.is_some(),
-                no_color: args.no_color
-                    || std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+                no_color: ui.no_color(),
             };
-            return Ok(crate::tui::app::run(launch, settings).await?);
+            let app = app::App::new(
+                launch,
+                settings,
+                LinkSession::from_env(),
+                runtime.handle().clone(),
+            )
+            .map_err(Failure::Usage)?;
+            return Ok(app::run(app).await?);
         }
         run(&args, &launch, settings, &ui).await
     });

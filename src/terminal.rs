@@ -200,7 +200,7 @@ impl TerminalEnv {
     fn ansi(&self, is_tty: bool, no_color: bool) -> Ansi {
         if !self.capable(is_tty) {
             Ansi::Off
-        } else if no_color || self.var("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        } else if no_color {
             Ansi::Attributes
         } else {
             Ansi::Full
@@ -268,6 +268,7 @@ fn standard_stream_columns() -> Option<usize> {
 /// All human-facing rendering and prompts.
 pub struct TerminalUi {
     json: bool,
+    no_color: bool,
     stdin_tty: bool,
     stdout_tty: bool,
     columns_env: bool,
@@ -304,8 +305,10 @@ impl TerminalUi {
         out: Box<dyn Write + Send>,
         err: Box<dyn Write + Send>,
     ) -> Self {
+        let no_color = no_color || env.var("NO_COLOR").is_some_and(|v| !v.is_empty());
         Self {
             json,
+            no_color,
             stdin_tty: env.stdin_tty,
             stdout_tty: env.stdout_tty,
             columns_env: env.var("COLUMNS").is_some(),
@@ -319,6 +322,11 @@ impl TerminalUi {
                 escapes: env.capable(env.stdout_tty),
             },
         }
+    }
+
+    /// The user's color preference, independent of terminal capabilities.
+    pub(crate) fn no_color(&self) -> bool {
+        self.no_color
     }
 
     pub fn can_prompt(&self) -> bool {

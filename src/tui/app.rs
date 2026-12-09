@@ -23,8 +23,8 @@ use crate::{
     models::{Magnitude, Settings, invalid_rows_note},
     results::LaunchFilters,
 };
-use crossterm::event::{Event, EventStream};
-use futures_util::StreamExt;
+use crossterm::event::Event;
+use futures_util::FutureExt;
 use jobs::{Jobs, Update};
 use ratatui::{layout::Rect, text::Line};
 use std::{
@@ -565,29 +565,34 @@ impl Drop for App {
     }
 }
 
-pub async fn run(launch: Launch, settings: Settings) -> io::Result<u8> {
-    let mut app = App::new(launch, settings, LinkSession::from_env(), Handle::current())
-        .map_err(io::Error::other)?;
-    {
-        let (_mode, mut terminal) = screen::Fullscreen::enter()?;
-        let area = terminal.size()?;
-        app.mount(Rect::new(0, 0, area.width, area.height))?;
-        let mut input = EventStream::new();
-        let mut dirty = true;
-        while !app.exiting {
-            if dirty {
-                terminal.draw(|f| app.draw(f))?;
-            }
-            tokio::select! {
-                event=input.next()=>{
-                    let Some(event)=event else {break;};
-                    app.event(event?)?;
-                    dirty=true;
-                }
-                result=app.update()=>{dirty=result;}
-            }
+/// Restore the terminal first. Even if input closes or drawing fails, an
+/// already confirmed batch must finish and print its actual outcomes.
+pub async fn run(mut app: App) -> io::Result<u8> {
+    // A backend destructor can itself panic on a disconnected terminal.
+    // Never re-enter the damaged UI; finish only its confirmed work, then
+    // resume the same panic after teardown. No process-wide panic hook.
+    let screen = std::panic::AssertUnwindSafe(screen::run(&mut app))
+        .catch_unwind()
+        .await;
+    if let Some(batch) = app.workflows.grabs().batch() {
+        // No more foreground actions. The worker owns the batch outcomes and
+        // posts Finished after marking it done; other queued UI facts can go.
+        while !batch.done() {
+            app.mailbox
+                .recv()
+                .await
+                .ok_or_else(|| io::Error::other("grab worker disconnected"))?;
         }
     }
-    app.report(&mut io::stdout().lock())?;
-    Ok(app.exit_code())
+    let report = app.report(&mut io::stdout().lock());
+    match screen {
+        Ok(result) => {
+            result.and(report)?;
+            Ok(app.exit_code())
+        }
+        Err(payload) => {
+            let _ = writeln!(io::stderr().lock(), "error: fullscreen interface panicked");
+            std::panic::resume_unwind(payload)
+        }
+    }
 }
