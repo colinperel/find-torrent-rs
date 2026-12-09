@@ -15,7 +15,7 @@ use ratatui::{
 };
 
 /// Rows one wheel notch scrolls the results: Textual's default.
-const WHEEL_ROWS: usize = 2;
+const WHEEL_ROWS: isize = 2;
 
 /// Ctrl+G is Esc everywhere: an immediate Back on every terminal, where a
 /// raw ESC waits for the next byte to tell it from a key sequence. Alt is
@@ -223,7 +223,7 @@ impl App {
                 // Body rows start below the header.
                 let index = usize::from(at.y.saturating_sub(area.y))
                     .checked_sub(1)
-                    .map(|row| self.top + row)
+                    .map(|row| self.scroll.top() + row)
                     .filter(|&index| cells && index < self.rows.len());
                 if let Some(index) = index {
                     self.chrome_dirty = true;
@@ -242,16 +242,12 @@ impl App {
                         .modifiers
                         .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL) =>
             {
-                let top = if pointer.kind == MouseEventKind::ScrollUp {
-                    self.top.saturating_sub(WHEEL_ROWS)
+                let rows = if pointer.kind == MouseEventKind::ScrollUp {
+                    -WHEEL_ROWS
                 } else {
-                    let last = self.rows.len().saturating_sub(self.body_rows.max(1));
-                    (self.top + WHEEL_ROWS).min(last).max(self.top)
+                    WHEEL_ROWS
                 };
-                if top != self.top {
-                    self.top = top;
-                    self.detached = true;
-                }
+                self.scroll.scroll(rows, self.rows.len(), self.cursor);
             }
             _ => {}
         }
@@ -324,30 +320,23 @@ impl App {
                 let target = match m {
                     CursorMove::First => 0,
                     CursorMove::Last => last,
-                    CursorMove::Relative(n) | CursorMove::Page(n) => {
+                    CursorMove::Relative(n) | CursorMove::HalfPage(n) | CursorMove::Page(n) => {
                         self.cursor.saturating_add_signed(n).min(last)
                     }
                 };
-                // A page first shows the row it leaves, as the oracle's
-                // move_cursor does; any other move the cursor cannot make
-                // leaves a scrolled viewport alone.
-                if matches!(m, CursorMove::Page(_)) {
-                    self.show_cursor_row(self.body_rows);
-                    self.reanchor();
-                } else if self.cursor != target {
-                    self.reanchor();
+                match m {
+                    CursorMove::HalfPage(_) => self.scroll.show(self.cursor),
+                    CursorMove::Page(n) => self.scroll.scroll(n, self.rows.len(), self.cursor),
+                    _ => {}
                 }
-                if self.cursor != target {
-                    self.cursor = target;
-                    self.controls.reset_details_scroll();
-                }
+                self.set_cursor(target);
             }
             Action::ToggleGroup => {
                 let anchor = self.rows.anchor(self.cursor);
                 if self.rows.toggle_group(self.cursor) {
                     self.cursor = self.rows.anchor_index(anchor.as_ref());
                     self.table = None;
-                    self.reanchor();
+                    self.scroll.reset();
                     self.sync_browse_cue();
                 }
             }
@@ -357,14 +346,13 @@ impl App {
                         self.not_grabbable(row.position);
                     } else {
                         self.rows.set_selected(self.cursor, !row.selected);
+                        // The row is repainted in place. A step down first
+                        // shows the row the cursor leaves, as a half page
+                        // does; on the last row nothing scrolls.
                         let next = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
-                        // The row is repainted in place; only the cursor's
-                        // step scrolls, first to the row it leaves, as the
-                        // oracle's move_cursor does.
                         if next != self.cursor {
-                            self.show_cursor_row(self.body_rows);
-                            self.cursor = next;
-                            self.reanchor();
+                            self.scroll.show(self.cursor);
+                            self.set_cursor(next);
                         }
                         self.table = None;
                         self.controls.reset_details_scroll();
@@ -381,7 +369,7 @@ impl App {
             Action::ClearPicks => {
                 self.rows.clear_marks();
                 self.table = None;
-                self.reanchor();
+                self.scroll.reset();
                 self.notify("selection cleared", false, 2);
             }
             Action::BumpShow(delta) => {

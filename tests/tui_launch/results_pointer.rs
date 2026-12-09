@@ -926,3 +926,131 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
     f.press(KeyCode::Char('A'));
     f.untouched();
 }
+
+/// A full page scrolls the view a page and then moves the cursor, from a
+/// wheel-scrolled view as from the cursor's own; a half page only follows
+/// the cursor. Rows rebuilt from scratch start again from the top and show
+/// the cursor; rows repainted in place keep the view. The positions are the
+/// wire probe's at 81 rows, keyed by row and release.
+#[tokio::test]
+async fn a_page_scrolls_the_view_and_rebuilt_rows_start_from_the_top() {
+    let mut f = big(false).await;
+    let y = f.header();
+    let expect = |f: &mut Fixture, step: &str, prefix: &str| {
+        let state = f.state();
+        assert!(state.starts_with(prefix), "{step}: {state}");
+    };
+    // Each key is drawn before the next, as on a terminal.
+    let tap = |f: &mut Fixture, code: KeyCode| {
+        f.press(code);
+        f.paint();
+    };
+    let wheel = |f: &mut Fixture, notches: usize| {
+        for _ in 0..notches {
+            f.paint();
+            f.pointer(MouseEventKind::ScrollDown, CONTENT, y + 3);
+        }
+    };
+    tap(&mut f, KeyCode::Char('+'));
+    tap(&mut f, KeyCode::Char('+'));
+    tap(&mut f, KeyCode::Char('g'));
+    for _ in 0..30 {
+        tap(&mut f, KeyCode::Char('j'));
+    }
+    expect(
+        &mut f,
+        "j",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=31/BIG0289 detail=BIG0289",
+    );
+    tap(&mut f, KeyCode::PageDown);
+    expect(
+        &mut f,
+        "PageDown",
+        "first=37/BIG0283 last=72/BIG0248 visible_cursor=67/BIG0253 detail=BIG0253",
+    );
+    tap(&mut f, KeyCode::PageUp);
+    expect(
+        &mut f,
+        "PageUp",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=31/BIG0289 detail=BIG0289",
+    );
+    let ctrl_d = Event::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    f.app.event(ctrl_d).unwrap();
+    f.paint();
+    expect(
+        &mut f,
+        "Ctrl-D",
+        "first=14/BIG0306 last=49/BIG0271 visible_cursor=49/BIG0271",
+    );
+    tap(&mut f, KeyCode::Char('g'));
+    for _ in 0..30 {
+        tap(&mut f, KeyCode::Char('j'));
+    }
+
+    // From a wheel-scrolled view, both ways; the page down stops at the end.
+    wheel(&mut f, 5);
+    expect(
+        &mut f,
+        "wheel",
+        "first=11/BIG0309 last=46/BIG0274 visible_cursor=31/BIG0289",
+    );
+    tap(&mut f, KeyCode::PageDown);
+    expect(
+        &mut f,
+        "wheel PageDown",
+        "first=46/BIG0274 last=81/BIG0239 visible_cursor=67/BIG0253",
+    );
+    tap(&mut f, KeyCode::PageUp);
+    expect(
+        &mut f,
+        "wheel PageUp",
+        "first=10/BIG0310 last=45/BIG0275 visible_cursor=31/BIG0289",
+    );
+
+    // Rebuilt rows: clearing picks, and a new sort, keyboard only.
+    for rebuild in [KeyCode::Char('A'), KeyCode::Char('s')] {
+        tap(&mut f, KeyCode::Char('G'));
+        for _ in 0..20 {
+            tap(&mut f, KeyCode::Char('k'));
+        }
+        expect(
+            &mut f,
+            "mid",
+            "first=46/BIG0274 last=81/BIG0239 visible_cursor=61/BIG0259",
+        );
+        tap(&mut f, rebuild);
+        expect(
+            &mut f,
+            &format!("{rebuild:?}"),
+            "first=26/BIG0294 last=61/BIG0259 visible_cursor=61/BIG0259 detail=BIG0259",
+        );
+    }
+
+    // Repainted in place: with a pick shown, picking every row keeps a
+    // scrolled view; the first pick's selection line shrinks the table,
+    // which shows the cursor again.
+    tap(&mut f, KeyCode::Char('g'));
+    wheel(&mut f, 5);
+    tap(&mut f, KeyCode::Char('a'));
+    expect(
+        &mut f,
+        "a shrinks",
+        "first=1/BIG0319 last=34/BIG0286 visible_cursor=1/BIG0319",
+    );
+    tap(&mut f, KeyCode::Char('A'));
+    tap(&mut f, KeyCode::Char(' '));
+    wheel(&mut f, 5);
+    tap(&mut f, KeyCode::Char('a'));
+    expect(
+        &mut f,
+        "a in place",
+        "first=11/BIG0309 last=44/BIG0276 visible_cursor=- detail=BIG0318",
+    );
+    tap(&mut f, KeyCode::Char('A'));
+    expect(
+        &mut f,
+        "A",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=2/BIG0318 detail=BIG0318",
+    );
+    f.untouched();
+}

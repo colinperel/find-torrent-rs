@@ -43,10 +43,14 @@ Ctrl+Z is not a fullscreen key binding.
 The results table has no visible scrollbar: its last column is blank
 padding, so Age stays in place whether or not the rows overflow. The
 wheel over the table scrolls it two rows a notch without moving the
-cursor; moving the cursor, a page key, or re-sorted or re-filtered rows
-bring the cursor back into view, while a move the cursor cannot make
-(Up on the first row, End or a pick on the last) leaves the view where
-it is. A left press on the table focuses it, keeping any query or filter
+cursor. Moving the cursor brings it back into view, while a move the
+cursor cannot make (Up on the first row, End or a pick on the last)
+leaves the view where it is. PageUp and PageDown scroll the view a page
+and then move the cursor as far, so the cursor keeps its place on
+screen; a half page only brings the cursor into view. Rows rebuilt by a
+new sort, filter, size, or cleared picks start again from the top and
+show the cursor; a pick repainted in place keeps the view, unless the
+table shrinks under it. A left press on the table focuses it, keeping any query or filter
 draft, and the release on a row moves the cursor there, or opens or
 closes the details on the cursor's row, as Enter does. The header and
 the padding are no row's. With a dropdown open, the wheel over the

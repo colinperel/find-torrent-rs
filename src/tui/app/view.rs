@@ -57,13 +57,6 @@ impl App {
     fn comfortable(&self) -> bool {
         self.width() >= TuiWidth::COMFORTABLE
     }
-    /// Scroll the least that shows the cursor's row in `visible` rows.
-    pub(super) fn show_cursor_row(&mut self, visible: usize) {
-        self.top = self
-            .top
-            .min(self.cursor)
-            .max((self.cursor + 1).saturating_sub(visible.max(1)));
-    }
     pub(super) fn table_visible(&self) -> bool {
         self.session.searching().is_some() || !self.rows.is_empty()
     }
@@ -357,7 +350,7 @@ impl App {
             Some(table) => Body::Table {
                 table,
                 cursor: (!self.rows.is_empty()).then_some(self.cursor),
-                offset: self.top,
+                offset: self.scroll.top(),
             },
             None => Body::Pane(&chrome.pane),
         };
@@ -408,13 +401,8 @@ impl App {
         self.chrome_dirty = false;
         let bottom = self.bottom(&chrome.picks);
         let plan = self.with_view(&chrome, &bottom, |v| v.measure(frame.area()));
-        let visible = plan.table_body_rows.max(1);
-        if !self.detached || visible < self.body_rows {
-            self.detached = false;
-            self.show_cursor_row(visible);
-        }
-        self.top = self.top.min(self.rows.len().saturating_sub(visible));
-        self.body_rows = visible;
+        self.scroll
+            .frame(plan.table_body_rows, self.rows.len(), self.cursor);
         self.controls.update_viewport(Viewport {
             table: self.table_visible(),
             table_rows: plan.table_body_rows,
