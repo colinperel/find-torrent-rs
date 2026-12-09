@@ -38,7 +38,9 @@ without sending a capability query. It pops that flag before handing the
 terminal back. On a legacy terminal, a bare Esc remains pending: the next
 byte may complete an Alt chord or begin a paste marker. Use Ctrl+G for an
 immediate Back on either kind of terminal. Ctrl+C and Ctrl+Q request quit;
-Ctrl+Z is not a fullscreen key binding.
+Ctrl+Z is not a fullscreen key binding. A search that lands or fails, or a
+failed startup check, moves focus to the results only if you are not in
+a field you moved to or typed in since: typing there stays text.
 
 The results table has no visible scrollbar: its last column is blank
 padding, so Age stays in place whether or not the rows overflow. The
@@ -83,7 +85,8 @@ If the operating system reports that the display is lost, the app exits
 with an error rather than waiting for foreground access.
 
 External SIGINT bypasses the quit dialog: the app leaves fullscreen,
-finishes confirmed grabs, then prints their report. It exits 0 when idle
+stops any search and Up Next work, finishes confirmed grabs, then prints
+their report. It exits 0 when idle
 or successful, 1 for a rejected or unknown grab. An interrupt in the
 background does not redraw the screen or restore it a second time.
 Ordinary report output still obeys shell job control: with `stty tostop`
@@ -102,7 +105,10 @@ stop withdrawn by SIGCONT before it is taken leaves those bytes to the
 interface. Typing queued behind an exit with no paste after it may be
 consumed. Until the next byte arrives, a held raw ESC or `ESC [` delays a
 stop, interrupt, or exit. A paste that never ends delays them until the
-terminal closes. SIGKILL or an abort skips the restore. When the display
+terminal closes. Reading the rest of a paste at an exit follows the same
+foreground rule as any other read: if the job is stopped by SIGSTOP and
+continued in the background meanwhile, it waits for the foreground to
+read on. SIGKILL or an abort skips the restore. When the display
 is lost, only the input terminal's settings are guaranteed to be restored.
 
 ## CLI verification

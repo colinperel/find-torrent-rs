@@ -22,7 +22,10 @@ use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use tokio::sync::{Notify, oneshot};
@@ -347,6 +350,9 @@ struct Requests {
     grabs: Mutex<Vec<Bytes>>,
     fail: Notify,
     grab_received: Notify,
+    /// While set, the next indexer listing waits for it to fire.
+    held_listing: Mutex<Option<oneshot::Receiver<()>>>,
+    listing_held: AtomicBool,
 }
 
 async fn fixture() -> (server::Server, Arc<Requests>) {
@@ -359,11 +365,22 @@ async fn fixture_with_held_grab(
     let requests = Arc::new(Requests::default());
     let searches = requests.clone();
     let grabs = requests.clone();
+    let listings = requests.clone();
     let held = Arc::new(Mutex::new(held));
     let router = Router::new()
         .route(
             "/api/v1/indexer",
-            get(|| async { Json(json!([{"id": 1, "name": "Witness", "enable": true}])) }),
+            get(move || {
+                let listings = listings.clone();
+                async move {
+                    let held = listings.held_listing.lock().unwrap().take();
+                    if let Some(release) = held {
+                        listings.listing_held.store(true, Ordering::SeqCst);
+                        let _ = release.await;
+                    }
+                    Json(json!([{"id": 1, "name": "Witness", "enable": true}]))
+                }
+            }),
         )
         .route(
             "/api/v1/search",
@@ -395,7 +412,7 @@ async fn fixture_with_held_grab(
                             .collect::<Vec<_>>(),
                     )
                     .into_response(),
-                    ("success", _) => Json(json!([{
+                    ("success" | "replacement", _) => Json(json!([{
                         "title": TITLE, "indexer": "Witness", "indexerId": 1,
                         "guid": GUID, "protocol": "torrent", "seeders": 42,
                         "size": 3221225472_u64, "infoHash": HASH,
@@ -555,11 +572,11 @@ async fn external_sigint_restores_idle_terminal() {
     assert!(requests.grabs.lock().unwrap().is_empty());
 }
 
-async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
-    let (release, held) = oneshot::channel();
-    let (server, requests) = fixture_with_held_grab(Some((held, response))).await;
+/// Launch on the `success` search and confirm a grab of its result: its
+/// POST has reached the fixture, which holds the response.
+async fn confirm_a_held_grab(url: &str, requests: &Requests) -> Pty {
     let launched = Instant::now();
-    let mut tui = Pty::start(&server.url, Some("success"));
+    let mut tui = Pty::start(url, Some("success"));
     tui.until_by(
         launched + DEADLINE,
         "fullscreen and bracketed paste ready",
@@ -594,6 +611,13 @@ async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
         .expect("confirmed grab never reached loopback");
     assert_eq!(requests.grabs.lock().unwrap().len(), 1);
     tui.assert_terminal_owned();
+    tui
+}
+
+async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
+    let (release, held) = oneshot::channel();
+    let (server, requests) = fixture_with_held_grab(Some((held, response))).await;
+    let mut tui = confirm_a_held_grab(&server.url, &requests).await;
 
     let signal_at = tui.interrupt();
     tui.wait_for(
@@ -649,6 +673,53 @@ async fn external_sigint_drains_a_successful_grab_after_teardown() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_sigint_reports_a_failed_grab_after_teardown() {
     interrupt_held_grab(StatusCode::FORBIDDEN, 1, "0 grabbed, 1 failed").await;
+}
+
+/// External SIGINT with a confirmed grab held and a replacement search
+/// still listing its indexers: the search ends with the screen, so it asks
+/// Prowlarr for nothing more while the grab finishes; the grab posts once
+/// and its report and exit status are as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_sigint_ends_a_running_search_before_draining_a_grab() {
+    let (release_grab, held) = oneshot::channel();
+    let (server, requests) = fixture_with_held_grab(Some((held, StatusCode::NO_CONTENT))).await;
+    let mut tui = confirm_a_held_grab(&server.url, &requests).await;
+    let (release_listing, listing) = oneshot::channel();
+    *requests.held_listing.lock().unwrap() = Some(listing);
+    // Ctrl+G leaves the progress dialog; the replacement search starts.
+    tui.send("\x07/replacement\r");
+    // Drawing goes on meanwhile: keep reading the display.
+    tui.wait_for(
+        Instant::now() + DEADLINE,
+        "the replacement search listing indexers",
+        |_| requests.listing_held.load(Ordering::SeqCst),
+    );
+
+    let signal_at = tui.interrupt();
+    tui.wait_for(
+        Instant::now() + DEADLINE,
+        "SIGINT terminal restoration while the POST response is held",
+        Pty::terminal_restored,
+    );
+    assert!(
+        tui.child.try_wait().unwrap().is_none(),
+        "exited before the POST response"
+    );
+    // The listing answers now (unless the search dropped it): a search
+    // still running would go on to search.
+    let _ = release_listing.send(());
+    let quiet = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < quiet {
+        tui.pump(&TICK);
+    }
+    assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
+    release_grab.send(()).expect("the held POST was abandoned");
+
+    let status = tui.wait_for_exit("SIGINT with confirmed grab");
+    assert_eq!(status.code(), Some(0), "{status}: {}", tui.diagnostic());
+    assert_eq!(tui.interrupt_report(signal_at), "1 grabbed, 0 failed");
+    assert_eq!(requests.grabs.lock().unwrap().len(), 1);
+    assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
 }
 
 /// The results table's pointer input through the real binary: the terminal

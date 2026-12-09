@@ -54,7 +54,10 @@
 //! unwind) first consumes whatever paste or paste-start prefix was begun,
 //! through its end and no further, so neither its payload nor its markers
 //! reach the shell; then every restoring step is attempted, so a failing
-//! display never leaves the input terminal raw.
+//! display never leaves the input terminal raw. Those reads are checked
+//! as the fullscreen loop's are, each on its own: a paste still open when
+//! the terminals stop being ours (a SIGSTOP, then a continue in the
+//! background) waits, unread, until they are ours again.
 mod job;
 
 pub(crate) use job::{Job, job, original_mask};
@@ -80,13 +83,15 @@ use std::{
     os::{fd::AsFd, unix::net::UnixStream},
     sync::mpsc,
     thread::JoinHandle,
+    time::Duration,
 };
 use termina::escape::csi::{
     Csi, DecPrivateMode, DecPrivateModeCode, Keyboard, KittyKeyboardFlags, Mode,
 };
 
 /// While a paste or a paste-start prefix is held at an exit, how long each
-/// wait for the rest of it lasts before waiting again.
+/// wait for the rest of it (or for both terminals to be ours again) lasts
+/// before looking again.
 const HELD_WAIT_MS: i64 = 50;
 
 /// The terminal, owned while fullscreen.
@@ -187,35 +192,45 @@ impl Owner {
         }
         let mut buf = [0u8; 64];
         let cap = self.decoder.read_cap().min(buf.len());
+        let n = match self.read_ours(&mut buf[..cap])? {
+            Ok(n) => n,
+            Err(read) => return Ok(read),
+        };
+        let before = events.len();
+        self.decoder.push(&buf[..n], events);
+        // A read never extends past a paste's end, so a paste it ended is
+        // its last event.
+        let ended = events.len() > before && matches!(events.last(), Some(Event::Paste(_)));
+        if ended && handoff() {
+            self.boundary = true;
+        }
+        Ok(Read::Consumed)
+    }
+
+    /// One read of standard input into `buf`, if it is still ours: the
+    /// bytes read, or why there are none ([`Read::Consumed`] never).
+    fn read_ours(&mut self, buf: &mut [u8]) -> io::Result<Result<usize, Read>> {
         let read = match self.lent {
             // Input is the controlling terminal (perhaps the display too):
             // the kernel checks its foreground at the read itself.
-            (false, _) => read_controlling(&mut buf[..cap])?,
+            (false, _) => read_controlling(buf)?,
             // Only the display is: its foreground is checked right before
             // the read. A stop landing after that check can still let this
             // one read through, but no other.
-            (true, false) if !display_ours()? => return Ok(Read::NotOurs),
-            _ => rustix::io::read(io::stdin(), &mut buf[..cap]),
+            (true, false) if !display_ours()? => return Ok(Err(Read::NotOurs)),
+            _ => rustix::io::read(io::stdin(), buf),
         };
-        match read {
-            Ok(0) => Ok(Read::End),
-            Err(Errno::IO) if !self.lent.0 => Ok(self.refused()),
-            Err(Errno::IO) => Ok(Read::End),
+        Ok(match read {
+            Ok(0) => Err(Read::End),
             Ok(n) => {
                 self.refused = false;
-                let before = events.len();
-                self.decoder.push(&buf[..n], events);
-                // A read never extends past a paste's end, so a paste it
-                // ended is its last event.
-                let ended = events.len() > before && matches!(events.last(), Some(Event::Paste(_)));
-                if ended && handoff() {
-                    self.boundary = true;
-                }
-                Ok(Read::Consumed)
+                Ok(n)
             }
-            Err(Errno::INTR | Errno::AGAIN) => Ok(Read::Idle),
-            Err(error) => Err(error.into()),
-        }
+            Err(Errno::IO) if !self.lent.0 => Err(self.refused()),
+            Err(Errno::IO) => Err(Read::End),
+            Err(Errno::INTR | Errno::AGAIN) => Err(Read::Idle),
+            Err(error) => return Err(error.into()),
+        })
     }
 
     /// Standard input, the controlling terminal, refused a read (`EIO`).
@@ -240,12 +255,13 @@ impl Owner {
     /// input already queued through the first paste end. Input after that
     /// end stays for the next reader. A paste that never ends holds the
     /// exit until the terminal closes.
+    ///
+    /// Each read is one capped read, checked as in the fullscreen loop:
+    /// both terminals must be ours, then [`Owner::read_ours`]. While either
+    /// is another group's, a held paste or prefix waits, unread, for both
+    /// to be ours again; with nothing held there is nothing to wait for.
     pub(crate) fn exit(&mut self) -> io::Result<()> {
-        let settled = match self.owned.then(input_ours) {
-            Some(Ok(true)) => self.settle(),
-            Some(Err(error)) => Err(error),
-            Some(Ok(false)) | None => Ok(()),
-        };
+        let settled = if self.owned { self.settle() } else { Ok(()) };
         settled.and(self.hand_back())
     }
 
@@ -257,6 +273,13 @@ impl Owner {
         let mut discard = Vec::new();
         loop {
             let waiting = self.decoder.held() != Held::Nothing;
+            if !both_ours()? {
+                if !waiting {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(HELD_WAIT_MS.unsigned_abs()));
+                continue;
+            }
             if !readable(if waiting { HELD_WAIT_MS } else { 0 })? {
                 if waiting {
                     continue;
@@ -264,8 +287,7 @@ impl Owner {
                 return Ok(());
             }
             let cap = self.decoder.read_cap().min(buf.len());
-            match rustix::io::read(io::stdin(), &mut buf[..cap]) {
-                Ok(0) | Err(Errno::IO) => return Ok(()),
+            match self.read_ours(&mut buf[..cap])? {
                 Ok(n) => {
                     self.decoder.push(&buf[..n], &mut discard);
                     if discard.iter().any(|e| matches!(e, Event::Paste(_))) {
@@ -273,8 +295,9 @@ impl Owner {
                     }
                     discard.clear();
                 }
-                Err(Errno::INTR | Errno::AGAIN) => {}
-                Err(error) => return Err(error.into()),
+                Err(Read::End) => return Ok(()),
+                // The next pass checks again.
+                Err(_) => {}
             }
         }
     }

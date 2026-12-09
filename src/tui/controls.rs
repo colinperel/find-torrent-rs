@@ -133,6 +133,9 @@ pub struct Viewport {
 
 pub struct Controls {
     focus: Focus,
+    /// The user chose the field that has focus: moved focus to it or typed
+    /// in it since the app last moved focus (see [`Controls::land`]).
+    chosen: bool,
     viewport: Viewport,
     filter_bar: bool,
     query: Edit,
@@ -159,6 +162,7 @@ impl Controls {
         query.select_all();
         Self {
             focus: Focus::Query,
+            chosen: false,
             viewport: Viewport::default(),
             filter_bar: false,
             query,
@@ -278,7 +282,22 @@ impl Controls {
     pub fn focus_results(&mut self, table: bool) {
         self.viewport.table = table;
         self.focus = self.result_focus();
+        self.chosen = false;
         self.dropdown = None;
+    }
+
+    /// Something the user did not just ask for arrived (a search landed or
+    /// failed, the startup probe failed): focus the body as
+    /// [`Controls::focus_results`] does, unless the user is in a field
+    /// they chose since focus was last moved for them. Their typing
+    /// stays text there and never becomes a table action.
+    pub fn land(&mut self, table: bool) {
+        let field = matches!(self.focus, Focus::Query | Focus::Control(_));
+        if self.chosen && field {
+            self.viewport.table = table;
+        } else {
+            self.focus_results(table);
+        }
     }
 
     pub fn update_viewport(&mut self, viewport: Viewport) {
@@ -376,6 +395,7 @@ impl Controls {
     }
 
     fn set_focus(&mut self, focus: Focus, history: &mut QueryHistory) {
+        self.chosen = true;
         if self.focus == focus {
             return;
         }
@@ -490,6 +510,9 @@ impl Controls {
         history: &mut QueryHistory,
         edit: impl FnOnce(&mut Edit, &mut String) -> bool,
     ) -> Action {
+        if matches!(self.focus, Focus::Query | Focus::Control(_)) {
+            self.chosen = true;
+        }
         let control = match self.focus {
             Focus::Query => {
                 if edit(&mut self.query, &mut self.clipboard) {

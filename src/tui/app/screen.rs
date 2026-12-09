@@ -17,6 +17,8 @@ pub(super) async fn run(app: &mut App) -> io::Result<()> {
     let mut owner = Owner::enter()?;
     let mut display = unix::Display::default();
     let result = unix::drive(app, job(), &mut owner, &mut display).await;
+    // Before giving the terminal back, which can wait for a paste's end.
+    app.stop_interface_work();
     drop(display);
     // Best effort, as for an unwind: the run's own result decides the exit.
     let _ = owner.exit();

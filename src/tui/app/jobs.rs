@@ -39,13 +39,18 @@ impl Jobs {
         self.probe_generation += 1;
         let generation = self.probe_generation;
         self.probe_error = None;
-        if let Some(job) = self.probe.take() {
-            job.abort();
-        }
+        self.stop();
         self.probe = Some(self.handle.spawn(async move {
             let result = client.indexers(Some(Duration::from_secs(5))).await;
             post(Update::Probe(generation, result));
         }));
+    }
+
+    /// Abandon a running probe; its answer would land on no screen.
+    pub fn stop(&mut self) {
+        if let Some(job) = self.probe.take() {
+            job.abort();
+        }
     }
 
     pub fn scan(&mut self, settings: &Settings, post: Post) -> std::io::Result<()> {
@@ -66,8 +71,6 @@ impl Jobs {
 }
 impl Drop for Jobs {
     fn drop(&mut self) {
-        if let Some(job) = self.probe.take() {
-            job.abort();
-        }
+        self.stop();
     }
 }

@@ -536,6 +536,24 @@ impl Session {
         }
     }
 
+    /// Read what a separate input terminal echoed (input left for the
+    /// next reader, once the restored attributes echo it): the shell's
+    /// exit, as its session leader, waits for that output to drain.
+    fn drain_input_echo(&self) {
+        let Some(input) = &self.input else { return };
+        let mut master = &input.master;
+        loop {
+            let mut fds = [PollFd::new(master, PollFlags::IN)];
+            if poll(&mut fds, Some(&TICK)).unwrap() == 0 {
+                return;
+            }
+            let mut buf = [0; 4096];
+            if master.read(&mut buf).unwrap_or(0) == 0 {
+                return;
+            }
+        }
+    }
+
     /// What the next reader of the terminal gets, in the attributes the
     /// program restored.
     fn next_reader_input(&self) -> Vec<u8> {
@@ -1033,10 +1051,13 @@ fn fill_display(session: &Session) {
     }
 }
 
-/// Wait until `n` bytes are waiting on the binary's separate input
-/// terminal (the count can lag what was typed).
+/// Wait until `n` bytes are waiting on the binary's standard input (the
+/// count can lag what was typed).
 fn until_unread(session: &Session, n: i32, state: &str) {
-    let input = &session.input.as_ref().unwrap().slave;
+    let input = session
+        .input
+        .as_ref()
+        .map_or(&session.slave, |pty| &pty.slave);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let unread = rustix::io::ioctl_fionread(input).unwrap();
@@ -1468,6 +1489,53 @@ fn a_stop_during_a_paste_hands_back_at_its_end() {
     session.assert_restored();
     session.resume();
     assert!(session.wait().success());
+}
+
+/// An exit waiting for the end of an open paste (an interrupt's here),
+/// then a SIGSTOP, input typed with the shell in the foreground and a
+/// continue in the background: the program reads none of it, and is not
+/// stopped by a read, until the foreground; then it reads the paste
+/// through its end and leaves what follows for the shell.
+#[test]
+fn an_exit_waiting_for_a_paste_end_reads_nothing_in_the_background() {
+    const TYPED: usize = 84;
+    for split in [None, Some(Split::Input), Some(Split::Display)] {
+        let state = format!("{split:?}");
+        let mut session = Session::open("job", split, &[]);
+        let job = session.job();
+        open_paste(&mut session);
+        until_unread(&session, 0, &format!("{state}: paste opened"));
+        kill_process_group(job, Signal::INT).unwrap();
+        session.settle(Duration::from_millis(400));
+        assert!(!session.report().contains("EXIT"), "{state}: no wait");
+        assert!(session.parser.screen().alternate_screen(), "{state}");
+        hard_stop(&session, job, &state);
+        while session.pump(&TICK) {}
+        let since = session.output.len();
+        session.send(&"v".repeat(TYPED));
+        until_unread(&session, TYPED as i32, &format!("{state}: typed"));
+        session.command("bg");
+        session.settle(Duration::from_millis(500));
+        let report = session.report();
+        assert_eq!(report.matches("STOPPED").count(), 1, "{state}: {report}");
+        assert!(!report.contains("EXIT"), "{state}: {report}");
+        until_unread(
+            &session,
+            TYPED as i32,
+            &format!("{state}: read in the background"),
+        );
+        let held = String::from_utf8_lossy(&session.output[since..]).into_owned();
+        assert_eq!(held, "", "{state}: written in the background");
+        session.command("fg");
+        session.send(&format!("{PASTE_END}zz\n"));
+        session.until_reported("EXIT Some(0)");
+        let input = String::from_utf8_lossy(&session.next_reader_input()).into_owned();
+        assert_eq!(input, "zz\n", "{state}");
+        session.assert_restored();
+        session.drain_input_echo();
+        session.resume();
+        assert!(session.wait().success(), "{state}");
+    }
 }
 
 #[test]

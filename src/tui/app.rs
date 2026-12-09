@@ -446,7 +446,7 @@ impl App {
                     }
                 }
                 self.derive(landed);
-                self.controls.focus_results(!self.rows.is_empty());
+                self.controls.land(!self.rows.is_empty());
             }
             SearchUpdate::AirdatesLanded => {
                 self.next_derive = None;
@@ -497,7 +497,9 @@ impl App {
                         self.jobs.indexers = None;
                         self.jobs.probe_error = Some(error);
                         if self.session.on_splash() {
-                            self.controls.focus_results(false);
+                            // The splash advertises "r retries": off the
+                            // query field, unless the user is typing there.
+                            self.controls.land(false);
                         }
                     }
                 }
@@ -575,11 +577,21 @@ impl App {
     }
 }
 
-impl Drop for App {
-    fn drop(&mut self) {
+impl App {
+    /// The interface is done: stop the work only it wanted (searches and
+    /// their TVmaze lookups, the indexer probe, Up Next), so none starts a
+    /// request after it. A confirmed grab and the history writer go on.
+    fn stop_interface_work(&mut self) {
         self.exiting = true;
         self.session.shutdown();
         self.workflows.shutdown();
+        self.jobs.stop();
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.stop_interface_work();
         if let Some(writer) = self.writer.take() {
             writer.close();
         }
@@ -595,6 +607,9 @@ pub async fn run(mut app: App) -> io::Result<u8> {
     let screen = std::panic::AssertUnwindSafe(screen::run(&mut app))
         .catch_unwind()
         .await;
+    // The screen stops the interface's own work as it ends; an unwind
+    // skips that. Only a confirmed batch is waited for below.
+    app.stop_interface_work();
     if let Some(batch) = app.workflows.grabs().batch() {
         // No more foreground actions. The worker owns the batch outcomes and
         // posts Finished after marking it done; other queued UI facts can go.

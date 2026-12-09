@@ -1,5 +1,7 @@
 //! Foreground integration: a stale startup probe must not reclaim focus or
 //! replace the successful search's header. All IO is private or loopback.
+#[path = "tui_launch/focus.rs"]
+mod focus;
 #[path = "tui_launch/resize.rs"]
 mod resize;
 #[path = "tui_launch/results_pointer.rs"]
