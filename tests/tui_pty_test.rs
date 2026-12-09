@@ -157,6 +157,23 @@ impl Pty {
         self.master.write_all(keys.as_bytes()).unwrap();
     }
 
+    fn press_escape(&mut self) {
+        // A capable terminal sends unambiguous Escape only while flag 1 is set.
+        assert!(self.parser.screen().alternate_screen());
+        let output = String::from_utf8_lossy(&self.output);
+        let (_, session) = output
+            .rsplit_once("\x1b[?1049h")
+            .expect("missing alternate screen entry");
+        let (_, flags) = session
+            .rsplit_once("\x1b[>")
+            .expect("missing keyboard flags push");
+        assert!(
+            flags.starts_with("1u") && !flags.contains("\x1b[<") && !flags.contains("\x1b[="),
+            "keyboard flag 1 is not in force"
+        );
+        self.send("\x1b[27u");
+    }
+
     fn pump(&mut self, timeout: &Timespec) -> bool {
         let mut fds = [PollFd::new(&self.master, PollFlags::IN)];
         match poll(&mut fds, Some(timeout)) {
@@ -461,11 +478,11 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
     assert!(tui.parser.screen().contents().contains("qdDco?yq"));
     assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
     assert!(requests.grabs.lock().unwrap().is_empty());
-    tui.send("\x1b");
+    tui.press_escape();
     tui.until("focus returned to results", results);
     tui.send("?");
     tui.until("help", |screen| screen.contains("keyboard shortcuts"));
-    tui.send("\x1b");
+    tui.press_escape();
     tui.until("help dismissed", |screen| {
         results(screen) && !screen.contains("keyboard shortcuts")
     });
