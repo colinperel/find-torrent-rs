@@ -45,7 +45,9 @@ outside (`kill -TSTP`) restores the terminal before the process stops. On
 resume in the foreground, the interface takes the terminal back and
 repaints it, with any dialog still open. In the background it waits and
 leaves the terminal alone; a program started in the background likewise
-takes the terminal only once it is brought to the foreground. SIGINT
+takes the terminal only once it is brought to the foreground. With input
+and display on different terminals, it takes either only while both are
+its own: each in its foreground, or not its controlling terminal. SIGINT
 restores the terminal and exits as quitting would, with the same report
 and exit status. Interrupted while in the background, it exits without
 touching the terminal, which is already restored. A signal that the

@@ -21,6 +21,8 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
@@ -39,6 +41,10 @@ const SHELL: &str = "FIND_TORRENT_TERMINAL_SHELL";
 /// Another build of the binary to run, such as the release build.
 const BINARY: &str = "FIND_TORRENT_TUI_BIN";
 const REPORT: &str = "FIND_TORRENT_TERMINAL_REPORT";
+/// Which of the binary's streams is on a second terminal (see [`Split`]).
+const SPLIT: &str = "FIND_TORRENT_TERMINAL_SPLIT";
+/// The second terminal's path.
+const OTHER: &str = "FIND_TORRENT_TERMINAL_OTHER";
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 const CTRL_Q: &str = "\x11";
@@ -65,7 +71,11 @@ fn nonzero(n: u16) -> NonZeroU16 {
 /// `job-tostop`: the same, on a terminal that stops background writers.
 /// `background`: a job the shell starts in the background with SIGTTOU
 /// ignored, so a write or attribute change would not stop it; `fg` gives
-/// it the terminal while it runs.
+/// it the terminal while it runs. `background-tostop`: the same, with
+/// SIGTTOU at its default, on a terminal that stops background writers.
+///
+/// With [`SPLIT`], the binary's standard input or output is instead a
+/// second terminal, lent to it and never a controlling terminal.
 #[test]
 #[ignore = "the shell the other tests run the binary from"]
 fn shell() {
@@ -76,6 +86,7 @@ fn shell() {
         return;
     };
     rustix::process::setsid().unwrap();
+    let background = mode.starts_with("background");
     let binary =
         std::env::var_os(BINARY).unwrap_or_else(|| env!("CARGO_BIN_EXE_find-torrent").into());
     let mut binary = if mode == "background" {
@@ -92,11 +103,31 @@ fn shell() {
     binary
         .env_remove(SHELL)
         .env_remove(REPORT)
-        .env_remove(BINARY);
+        .env_remove(BINARY)
+        .env_remove(SPLIT)
+        .env_remove(OTHER);
     // The terminal is the program's standard output (this test's own goes
     // nowhere, so nothing but the program writes to the terminal).
     let terminal = std::io::stdin().as_fd().try_clone_to_owned().unwrap();
-    binary.stdout(terminal);
+    let other = std::env::var_os(OTHER).map(|path| {
+        File::options()
+            .read(true)
+            .write(true)
+            .custom_flags(nix::libc::O_NOCTTY)
+            .open(path)
+            .unwrap()
+    });
+    match (std::env::var(SPLIT).as_deref(), other) {
+        (Ok("input"), Some(other)) => {
+            binary.stdin(other).stdout(terminal);
+        }
+        (Ok("display"), Some(other)) => {
+            binary.stdout(other);
+        }
+        _ => {
+            binary.stdout(terminal);
+        }
+    }
     if mode.ends_with("-blocking-stop") {
         SigSet::from(NixSignal::SIGTSTP).thread_block().unwrap();
     }
@@ -119,7 +150,7 @@ fn shell() {
     #[expect(clippy::zombie_processes, reason = "reaped below with waitpid")]
     let job = binary.process_group(0).spawn().unwrap();
     let job = Pid::from_child(&job);
-    if mode != "background" {
+    if !background {
         tcsetpgrp(&stdin, job).unwrap();
     }
     // Taking the terminal back from the background would stop a shell
@@ -159,14 +190,66 @@ fn shell() {
     }
 }
 
+/// The binary's streams on two terminals: [`Split::Input`] reads a second
+/// terminal and draws on the shell's; [`Split::Display`] reads the shell's
+/// and draws on a second. The second is lent, never a controlling terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Split {
+    Input,
+    Display,
+}
+
+const SPLITS: [Split; 2] = [Split::Input, Split::Display];
+
+/// A PTY as the test made it, closed on exec.
+struct Pty {
+    master: File,
+    slave: File,
+    /// Its attributes, with a non-default erase byte (which must survive a
+    /// session as well as the flags) and TOSTOP if asked.
+    initial: Termios,
+}
+
+impl Pty {
+    fn open(tostop: bool) -> Self {
+        let size = Winsize {
+            ws_row: ROWS,
+            ws_col: COLS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let pair = openpty(Some(&size), None).unwrap();
+        for fd in [&pair.master, &pair.slave] {
+            fcntl_setfd(fd, FdFlags::CLOEXEC).unwrap();
+        }
+        let slave = File::from(pair.slave);
+        let mut initial = tcgetattr(&slave).unwrap();
+        let erase = &mut initial.control_chars[SpecialCharacterIndices::VERASE as usize];
+        *erase = if *erase == 0x08 { 0x7f } else { 0x08 };
+        if tostop {
+            initial.local_flags |= LocalFlags::TOSTOP;
+        }
+        tcsetattr(&slave, SetArg::TCSANOW, &initial).unwrap();
+        let initial = tcgetattr(&slave).unwrap();
+        Self {
+            master: pair.master.into(),
+            slave,
+            initial,
+        }
+    }
+}
+
 struct Session {
     child: Child,
     root: TempDir,
+    /// The display: the binary's standard output.
     master: File,
     slave: File,
     initial: Termios,
     parser: vt100::Parser,
     output: Vec<u8>,
+    /// The binary's standard input, when it is not the display.
+    input: Option<Pty>,
 }
 
 impl Session {
@@ -176,6 +259,15 @@ impl Session {
 
     /// [`Session::start`] with environment variables added or replaced.
     fn with(mode: &str, env: &[(&str, &OsStr)]) -> Self {
+        Self::open(mode, None, env)
+    }
+
+    /// [`Session::start`] on two terminals.
+    fn split(mode: &str, split: Split) -> Self {
+        Self::open(mode, Some(split), &[])
+    }
+
+    fn open(mode: &str, split: Option<Split>, env: &[(&str, &OsStr)]) -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
         fs::create_dir_all(config.join("find-torrent")).unwrap();
@@ -214,28 +306,28 @@ impl Session {
         let spawn = SPAWN
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let size = Winsize {
-            ws_row: ROWS,
-            ws_col: COLS,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
+        // TOSTOP belongs to the shell's terminal, its standard input.
+        let tostop = mode.ends_with("-tostop");
+        let display = Pty::open(tostop && split != Some(Split::Display));
+        let input = split.map(|split| Pty::open(tostop && split == Split::Display));
+        let (shell, other) = match (split, &input) {
+            (Some(Split::Input), Some(input)) => (&display, Some(input)),
+            (Some(Split::Display), Some(input)) => (input, Some(&display)),
+            _ => (&display, None),
         };
-        let pair = openpty(Some(&size), None).unwrap();
-        for fd in [&pair.master, &pair.slave] {
-            fcntl_setfd(fd, FdFlags::CLOEXEC).unwrap();
+        if let (Some(split), Some(other)) = (split, other) {
+            let path = rustix::pty::ptsname(&other.master, Vec::new()).unwrap();
+            let split = if split == Split::Input {
+                "input"
+            } else {
+                "display"
+            };
+            command
+                .env(SPLIT, split)
+                .env(OTHER, OsStr::from_bytes(path.as_bytes()));
         }
-        let slave = File::from(pair.slave);
-        let mut initial = tcgetattr(&slave).unwrap();
-        // A non-default erase byte must survive the session as well as the flags.
-        let erase = &mut initial.control_chars[SpecialCharacterIndices::VERASE as usize];
-        *erase = if *erase == 0x08 { 0x7f } else { 0x08 };
-        if mode.ends_with("-tostop") {
-            initial.local_flags |= LocalFlags::TOSTOP;
-        }
-        tcsetattr(&slave, SetArg::TCSANOW, &initial).unwrap();
-        let initial = tcgetattr(&slave).unwrap();
         let child = command
-            .stdin(slave.try_clone().unwrap())
+            .stdin(shell.slave.try_clone().unwrap())
             .stdout(std::process::Stdio::null())
             .stderr(File::create(root.path().join("stderr")).unwrap())
             .spawn()
@@ -244,20 +336,30 @@ impl Session {
         let mut session = Self {
             child,
             root,
-            master: pair.master.into(),
-            slave,
-            initial,
+            master: display.master,
+            slave: display.slave,
+            initial: display.initial,
             parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 0),
             output: Vec::new(),
+            input,
         };
-        if mode != "background" {
+        if !mode.starts_with("background") {
             session.until("the first frame", |s| s.contains("^q quit"));
         }
         session
     }
 
+    /// Type `keys` on the binary's standard input.
     fn send(&mut self, keys: &str) {
-        self.master.write_all(keys.as_bytes()).unwrap();
+        let mut input = self.input.as_ref().map_or(&self.master, |pty| &pty.master);
+        input.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// The attributes of the binary's standard input, if not the display.
+    fn assert_input_attributes(&self) {
+        if let Some(input) = &self.input {
+            assert_eq!(tcgetattr(&input.slave).unwrap(), input.initial);
+        }
     }
 
     fn pump(&mut self, timeout: &Timespec) -> bool {
@@ -351,6 +453,7 @@ impl Session {
     fn assert_untouched(&mut self) {
         while self.pump(&TICK) {}
         assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
+        self.assert_input_attributes();
         assert_eq!(
             String::from_utf8_lossy(&self.output),
             "",
@@ -374,6 +477,7 @@ impl Session {
     fn assert_restored(&mut self) {
         while self.pump(&TICK) {}
         assert_eq!(tcgetattr(&self.slave).unwrap(), self.initial);
+        self.assert_input_attributes();
         let screen = self.parser.screen();
         assert!(
             !screen.alternate_screen() && !screen.bracketed_paste() && !screen.hide_cursor(),
@@ -405,7 +509,8 @@ impl Session {
     /// What the next reader of the terminal gets, in the attributes the
     /// program restored.
     fn next_reader_input(&self) -> Vec<u8> {
-        let mut fds = [PollFd::new(&self.slave, PollFlags::IN)];
+        let mut slave = self.input.as_ref().map_or(&self.slave, |pty| &pty.slave);
+        let mut fds = [PollFd::new(slave, PollFlags::IN)];
         let wait = Timespec {
             tv_sec: 0,
             tv_nsec: 200_000_000,
@@ -414,7 +519,7 @@ impl Session {
             return Vec::new();
         }
         let mut buf = [0; 4096];
-        let n = (&self.slave).read(&mut buf).unwrap();
+        let n = slave.read(&mut buf).unwrap();
         buf[..n].to_vec()
     }
 }
@@ -607,6 +712,94 @@ fn a_job_continued_in_the_background_exits_on_an_interrupt_without_writing() {
     session.assert_untouched();
     session.resume();
     assert!(session.wait().success());
+}
+
+#[test]
+fn two_lent_terminals_are_read_and_drawn_on() {
+    for split in SPLITS {
+        let mut session = Session::split("borrowed", split);
+        open_help(&mut session);
+        session.send(&format!("{CTRL_Q}{PASTE_START}x{PASTE_END}zz\n"));
+        let status = session.wait();
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "{split:?}: {}",
+            session.diagnostic()
+        );
+        let input = String::from_utf8_lossy(&session.next_reader_input()).into_owned();
+        assert_eq!(input, "zz\n", "{split:?}");
+        session.assert_restored();
+    }
+}
+
+#[test]
+fn a_program_started_in_the_background_waits_for_both_its_terminals() {
+    for split in SPLITS {
+        // Nothing would stop a write or an attribute change; in the
+        // foreground of the shell's terminal it takes both.
+        let mut session = Session::split("background", split);
+        session.job();
+        session.settle(Duration::from_millis(700));
+        session.assert_untouched();
+        session.command("fg");
+        session.until("the first frame", |s| s.contains("q quit"));
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success());
+        // A write or an attribute change would stop it (TOSTOP); an
+        // interrupt before the foreground leaves both alone.
+        let mut session = Session::split("background-tostop", split);
+        let job = session.job();
+        session.settle(Duration::from_millis(700));
+        session.assert_untouched();
+        kill_process_group(job, Signal::INT).unwrap();
+        session.until_reported("EXIT Some(0)");
+        assert!(!session.report().contains("STOPPED"), "{split:?}");
+        session.assert_untouched();
+        session.resume();
+        assert!(session.wait().success());
+    }
+}
+
+#[test]
+fn a_job_on_two_terminals_continued_in_the_background_waits_for_both() {
+    for split in SPLITS {
+        let mut session = Session::split("job-tostop", split);
+        open_help(&mut session);
+        let job = session.job();
+        kill_process_group(job, Signal::TSTP).unwrap();
+        session.until_reported("STOPPED");
+        session.assert_restored();
+        session.output.clear();
+        session.command("bg");
+        session.settle(Duration::from_millis(300));
+        // A write from the background would stop it again (TOSTOP).
+        session.assert_untouched();
+        assert_eq!(session.report().matches("STOPPED").count(), 1, "{split:?}");
+        session.command("fg");
+        session.until("the help again", |s| s.contains(HELP));
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success());
+    }
+}
+
+#[test]
+fn losing_the_display_still_restores_the_input_terminal() {
+    let mut session = Session::split("job", Split::Display);
+    // Hang up the display only; the input stays a foreground terminal.
+    session.master = File::open("/dev/null").unwrap();
+    // Help changes the screen, so drawing it writes to the lost display.
+    session.send("\x07?");
+    session.until_reported("EXIT Some(1)");
+    session.assert_input_attributes();
+    session.resume();
+    assert_eq!(session.wait().code(), Some(1));
 }
 
 /// Open a paste into the query field and let the program read into it.

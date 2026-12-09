@@ -28,7 +28,7 @@ mod unix {
     use super::{App, Screen};
     use crate::tui::{
         decode::Held,
-        fullscreen::{Job, Owner, Readiness, input_ours},
+        fullscreen::{Job, Owner, Readiness, display_ours},
     };
     use crossterm::event::Event;
     use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
@@ -81,8 +81,7 @@ mod unix {
                     job.map_or(Ok(()), Job::take_stop)?;
                     continue;
                 }
-                if input_ours() {
-                    owner.take()?;
+                if owner.acquire()? {
                     // A fresh backend: a full redraw on the new screen.
                     *screen = Some(Terminal::new(CrosstermBackend::new(io::stdout()))?);
                     dirty = true;
@@ -140,12 +139,12 @@ mod unix {
     }
 
     /// End the Ratatui terminal before the terminal is handed back. Its
-    /// drop writes only while the terminal is ours; otherwise it is
+    /// drop writes only while the display is ours; otherwise it is
     /// discarded unwritten (from the background a write could stop the
     /// process or reach another job's screen).
     fn retire(screen: &mut Option<Screen>) {
         if let Some(terminal) = screen.take() {
-            if input_ours() {
+            if display_ours() {
                 drop(terminal);
             } else {
                 std::mem::forget(terminal);

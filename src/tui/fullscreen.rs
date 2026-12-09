@@ -9,11 +9,15 @@
 //! decoded at once; others ignore both and send a raw ESC, which is held
 //! until the next byte (see [`crate::tui::decode`]).
 //!
-//! Ownership: the terminal is read, changed and written only while it is
-//! ours: this process group is its foreground group, or it is not our
-//! controlling terminal at all (a terminal lent as standard input, with no
-//! job control). A program started in the background takes nothing until
-//! it is brought to the foreground, and gives nothing back from there.
+//! Ownership: the terminal is standard input, read and made raw, and
+//! standard output, the display: one terminal or two. Each is read,
+//! changed or written only while it is ours: this process group is its
+//! foreground group, or it is not our controlling terminal at all (one
+//! lent with no job control). One policy governs every take, at entry and
+//! on each return: both must be ours. A program started or continued in
+//! the background takes nothing until it is in the foreground of each.
+//! Giving back restores each one that is still ours, independently, so a
+//! lost display or one no longer ours never leaves the input raw.
 //!
 //! Reads: no read extends past a paste's closing marker, and the events of
 //! a read are acted on before the next read, so input after an exit
@@ -50,7 +54,7 @@ use rustix::{
 };
 use std::{
     io::{self, Write},
-    os::unix::net::UnixStream,
+    os::{fd::AsFd, unix::net::UnixStream},
     sync::mpsc,
     thread::JoinHandle,
 };
@@ -74,9 +78,8 @@ pub(crate) struct Owner {
 }
 
 impl Owner {
-    /// Make standard input raw and switch the display to fullscreen modes,
-    /// if the terminal is ours; otherwise leave it alone until
-    /// [`Owner::take`].
+    /// [`Owner::acquire`] the terminal now if it is ours; otherwise leave
+    /// it alone until a later [`Owner::acquire`] finds it ours.
     pub(crate) fn enter() -> io::Result<Self> {
         let mut owner = Self {
             cooked: None,
@@ -85,10 +88,17 @@ impl Owner {
             pushed: false,
             boundary: false,
         };
-        if input_ours() {
-            owner.take()?;
-        }
+        owner.acquire()?;
         Ok(owner)
+    }
+
+    /// Take the terminal if it is not taken and both standard input and the
+    /// display are ours (see the module notes). Whether it is taken.
+    pub(crate) fn acquire(&mut self) -> io::Result<bool> {
+        if !self.owned && input_ours() && display_ours() {
+            self.take()?;
+        }
+        Ok(self.owned)
     }
 
     pub(crate) fn owned(&self) -> bool {
@@ -100,7 +110,7 @@ impl Owner {
     }
 
     /// Take the terminal, which must be ours: raw input, then the modes.
-    pub(crate) fn take(&mut self) -> io::Result<()> {
+    fn take(&mut self) -> io::Result<()> {
         let cooked = match &self.cooked {
             Some(cooked) => cooked.clone(),
             None => self.cooked.insert(tcgetattr(io::stdin())?).clone(),
@@ -226,9 +236,10 @@ impl Owner {
     }
 
     /// Restore the terminal, for an exit or a stop. Every step is attempted
-    /// and the first error returned. Only while the terminal is still ours:
-    /// otherwise nothing is written or changed (from the background either
-    /// could stop the process or reach another job's screen).
+    /// and the first error returned. The display is reset only while it is
+    /// still ours, and input's settings restored only while input is: from
+    /// the background either step could stop the process or reach another
+    /// job's screen. Neither depends on the other.
     pub(crate) fn hand_back(&mut self) -> io::Result<()> {
         if !self.owned {
             return Ok(());
@@ -238,34 +249,36 @@ impl Owner {
         self.decoder.forget_ordinary();
         // Never pop an entry this owner is not sure it pushed.
         let pushed = std::mem::take(&mut self.pushed);
-        let Some(cooked) = self.cooked.as_ref().filter(|_| input_ours()) else {
-            return Ok(());
-        };
         let mut first: Option<io::Error> = None;
         let mut keep = |result: io::Result<()>| {
             if let Err(error) = result {
                 first.get_or_insert(error);
             }
         };
-        let mut out = io::stdout();
-        if pushed {
-            keep(
-                write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1))).and_then(|()| out.flush()),
-            );
+        if display_ours() {
+            let mut out = io::stdout();
+            if pushed {
+                keep(
+                    write!(out, "{}", Csi::Keyboard(Keyboard::PopFlags(1)))
+                        .and_then(|()| out.flush()),
+                );
+            }
+            keep(execute!(
+                out,
+                DisableBracketedPaste,
+                ResetColor,
+                Show,
+                LeaveAlternateScreen
+            ));
         }
-        keep(execute!(
-            out,
-            DisableBracketedPaste,
-            ResetColor,
-            Show,
-            LeaveAlternateScreen
-        ));
-        keep(tcsetattr(io::stdin(), OptionalActions::Now, cooked).map_err(io::Error::from));
-        // macOS sets PENDIN on a raw-to-canonical change until the input
-        // queue is next examined; a query that consumes nothing clears it,
-        // so the next reader finds exactly the original attributes.
-        #[cfg(target_os = "macos")]
-        let _ = rustix::io::ioctl_fionread(io::stdin());
+        if let Some(cooked) = self.cooked.as_ref().filter(|_| input_ours()) {
+            keep(tcsetattr(io::stdin(), OptionalActions::Now, cooked).map_err(io::Error::from));
+            // macOS sets PENDIN on a raw-to-canonical change until the input
+            // queue is next examined; a query that consumes nothing clears
+            // it, so the next reader finds exactly the original attributes.
+            #[cfg(target_os = "macos")]
+            let _ = rustix::io::ioctl_fionread(io::stdin());
+        }
         first.map_or(Ok(()), Err)
     }
 }
@@ -277,11 +290,21 @@ impl Drop for Owner {
     }
 }
 
-/// Standard input is ours to read and change now: this process group is
-/// the foreground group of its terminal, or it is not our controlling
-/// terminal at all (no job control applies). Any other answer: not ours.
-pub(crate) fn input_ours() -> bool {
-    match tcgetpgrp(io::stdin()) {
+/// Standard input is ours to read and change now (see [`ours`]).
+fn input_ours() -> bool {
+    ours(io::stdin())
+}
+
+/// Standard output, the display, is ours to write now (see [`ours`]).
+pub(crate) fn display_ours() -> bool {
+    ours(io::stdout())
+}
+
+/// This process group is the foreground group of `terminal`, or it is not
+/// our controlling terminal at all (no job control applies). Any other
+/// answer: not ours.
+fn ours(terminal: impl AsFd) -> bool {
+    match tcgetpgrp(terminal) {
         Ok(group) => group == getpgrp(),
         Err(error) => error == Errno::NOTTY,
     }
