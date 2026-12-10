@@ -50,12 +50,17 @@ impl Gate {
         let _ = self.tx.send(true);
     }
 
-    pub async fn wait(&self) {
+    /// Wait until released; returns `false` on timeout or dropped sender so
+    /// a forgotten gate drops the connection instead of serving a response.
+    pub async fn wait(&self) -> bool {
         let mut rx = self.rx.clone();
         if *rx.borrow() {
-            return;
+            return true;
         }
-        let _ = tokio::time::timeout(Duration::from_secs(15), rx.wait_for(|&open| open)).await;
+        matches!(
+            tokio::time::timeout(Duration::from_secs(15), rx.wait_for(|&open| open)).await,
+            Ok(Ok(_))
+        )
     }
 }
 
@@ -89,9 +94,6 @@ pub struct ServerState {
     pub search_payloads: HashMap<String, Value>,
     pub gzip_searches: HashSet<String>,
     pub failing_indexers: HashSet<String>,
-    pub probe_delay: Duration,
-    pub search_delay: Duration,
-    pub grab_delay: Duration,
     pub probe_gate: Option<Gate>,
     pub search_gate: Option<Gate>,
     pub grab_gate: Option<Gate>,
@@ -123,9 +125,6 @@ impl Default for ServerState {
             search_payloads: HashMap::new(),
             gzip_searches: HashSet::new(),
             failing_indexers: HashSet::new(),
-            probe_delay: Duration::ZERO,
-            search_delay: Duration::ZERO,
-            grab_delay: Duration::ZERO,
             probe_gate: None,
             search_gate: None,
             grab_gate: None,
@@ -143,38 +142,30 @@ impl Default for ServerState {
 pub struct FakeProwlarr {
     pub url: String,
     pub state: Arc<Mutex<ServerState>>,
-    pub probe_started: Arc<Notify>,
     pub search_started: Arc<Notify>,
     pub grab_started: Arc<Notify>,
-    pub tvmaze_started: Arc<Notify>,
     task: JoinHandle<()>,
 }
 
 impl FakeProwlarr {
     pub async fn start() -> Self {
         let state = Arc::new(Mutex::new(ServerState::default()));
-        let probe_started = Arc::new(Notify::new());
         let search_started = Arc::new(Notify::new());
         let grab_started = Arc::new(Notify::new());
-        let tvmaze_started = Arc::new(Notify::new());
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}/");
 
         let s = state.clone();
-        let ps = probe_started.clone();
         let ss = search_started.clone();
         let gs = grab_started.clone();
-        let ts = tvmaze_started.clone();
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let s = s.clone();
-                let ps = ps.clone();
                 let ss = ss.clone();
                 let gs = gs.clone();
-                let ts = ts.clone();
                 tokio::spawn(async move {
-                    serve_connection(stream, s, ps, ss, gs, ts).await;
+                    serve_connection(stream, s, ss, gs).await;
                 });
             }
         });
@@ -182,10 +173,8 @@ impl FakeProwlarr {
         Self {
             url,
             state,
-            probe_started,
             search_started,
             grab_started,
-            tvmaze_started,
             task,
         }
     }
@@ -501,10 +490,8 @@ fn search_fixture_for(query: &str, params: &BTreeMap<String, Vec<String>>) -> Ve
 async fn serve_connection(
     mut stream: TcpStream,
     state: Arc<Mutex<ServerState>>,
-    probe_started: Arc<Notify>,
     search_started: Arc<Notify>,
     grab_started: Arc<Notify>,
-    tvmaze_started: Arc<Notify>,
 ) {
     let Some(req) = read_http_request(&mut stream).await else {
         return;
@@ -518,7 +505,7 @@ async fn serve_connection(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let (failing, lost, fail_msg, delay, gate) = {
+        let (failing, lost, fail_msg, gate) = {
             let mut st = state.lock().unwrap();
             st.requests.push(RecordedRequest {
                 method: "POST".to_string(),
@@ -531,16 +518,14 @@ async fn serve_connection(
                 st.fail_grab_guids.contains(&guid),
                 st.lost_grab_guids.contains(&guid),
                 st.grab_fail_message.clone(),
-                st.grab_delay,
                 st.grab_gate.clone(),
             )
         };
         grab_started.notify_waiters();
-        if let Some(g) = gate {
-            g.wait().await;
-        }
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        if let Some(g) = gate
+            && !g.wait().await
+        {
+            return;
         }
         if lost {
             // Drop the TCP connection unanswered after recording the POST.
@@ -629,9 +614,10 @@ async fn serve_connection(
             });
             st.tvmaze_gate.clone()
         };
-        tvmaze_started.notify_waiters();
-        if let Some(g) = gate {
-            g.wait().await;
+        if let Some(g) = gate
+            && !g.wait().await
+        {
+            return;
         }
         let (status, raw_body, show) = {
             let st = state.lock().unwrap();
@@ -656,20 +642,14 @@ async fn serve_connection(
             write_json(&mut stream, 404, &json!({}), false).await;
         }
     } else if path == "/api/v1/indexer" {
-        let (delay, gate, payload) = {
+        let (gate, payload) = {
             let st = state.lock().unwrap();
-            (
-                st.probe_delay,
-                st.probe_gate.clone(),
-                st.indexer_payload.clone(),
-            )
+            (st.probe_gate.clone(), st.indexer_payload.clone())
         };
-        probe_started.notify_waiters();
-        if let Some(g) = gate {
-            g.wait().await;
-        }
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+        if let Some(g) = gate
+            && !g.wait().await
+        {
+            return;
         }
         if fail_probe {
             write_json(&mut stream, 401, &json!({"message": "bad key"}), false).await;
@@ -680,7 +660,7 @@ async fn serve_connection(
     } else if path == "/api/v1/search" {
         let only_ids = params.get("indexerIds").cloned();
         search_started.notify_waiters();
-        let (search_gate, id_gates, delay) = {
+        let (search_gate, id_gates) = {
             let st = state.lock().unwrap();
             let id_gates: Vec<Gate> = only_ids
                 .as_deref()
@@ -688,16 +668,17 @@ async fn serve_connection(
                 .iter()
                 .filter_map(|id| st.indexer_gates.get(id).cloned())
                 .collect();
-            (st.search_gate.clone(), id_gates, st.search_delay)
+            (st.search_gate.clone(), id_gates)
         };
-        if let Some(g) = search_gate {
-            g.wait().await;
+        if let Some(g) = search_gate
+            && !g.wait().await
+        {
+            return;
         }
         for g in id_gates {
-            g.wait().await;
-        }
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+            if !g.wait().await {
+                return;
+            }
         }
         let (failing_indexer, custom_payload, compress) = {
             let st = state.lock().unwrap();

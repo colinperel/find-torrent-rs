@@ -15,9 +15,7 @@ fn header(screen: &str) -> &str {
         .unwrap_or_else(|| panic!("no results header:\n{screen}"))
 }
 
-// TestBackend has its own size, which Terminal checks on the next draw.
 fn resize(tui: &mut TuiDriver, width: u16, height: u16) {
-    tui.screen.backend_mut().resize(width, height);
     tui.resize(width, height);
 }
 

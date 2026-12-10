@@ -8,9 +8,7 @@
 pub mod fixtures;
 pub mod server;
 
-use crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseEvent,
-};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use find_torrent::{
     models::{ConfigDefaults, Magnitude, ProtocolFilter, Settings, SortOrder},
     results::LaunchFilters,
@@ -42,19 +40,6 @@ pub fn shift_key(code: KeyCode) -> Event {
 
 pub fn ctrl(ch: char) -> Event {
     Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL))
-}
-
-pub fn alt(ch: char) -> Event {
-    Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT))
-}
-
-pub fn key_release(code: KeyCode, mods: KeyModifiers) -> Event {
-    Event::Key(KeyEvent::new_with_kind_and_state(
-        code,
-        mods,
-        KeyEventKind::Release,
-        KeyEventState::NONE,
-    ))
 }
 
 pub struct DriverBuilder {
@@ -196,11 +181,6 @@ impl DriverBuilder {
         self
     }
 
-    pub fn season_only(mut self, enabled: bool) -> Self {
-        self.flags.season_only = Some(enabled);
-        self
-    }
-
     pub fn kind(mut self, kind: KindFilter) -> Self {
         self.kind = Some(kind);
         self.kind_explicit = true;
@@ -222,15 +202,6 @@ impl DriverBuilder {
         self.movies_dir_explicit = true;
         self.tv_dir = Some(root.join("TV Shows"));
         self.tv_dir_explicit = true;
-        self
-    }
-
-    pub fn no_library(mut self) -> Self {
-        self.movies_dir = None;
-        self.movies_dir_explicit = false;
-        self.tv_dir = None;
-        self.tv_dir_explicit = false;
-        self.media_dir = None;
         self
     }
 
@@ -272,7 +243,6 @@ impl DriverBuilder {
     }
 
     pub fn build(self) -> TuiDriver {
-        let season_override = self.flags.season_only;
         let settings = Settings {
             base_url: self.base_url.parse().unwrap(),
             api_key: self.api_key,
@@ -295,9 +265,6 @@ impl DriverBuilder {
         );
         if let Some(hide) = self.hide_in_library {
             filters.hide_in_library = hide;
-        }
-        if let Some(season) = season_override {
-            filters.season_only = season;
         }
         let launch = Launch {
             query: self.query,
@@ -373,10 +340,6 @@ impl TuiDriver {
 
     pub fn paste(&mut self, text: &str) {
         self.send(Event::Paste(text.to_string()));
-    }
-
-    pub fn mouse(&mut self, event: MouseEvent) {
-        self.send(Event::Mouse(event));
     }
 
     pub fn resize(&mut self, width: u16, height: u16) {

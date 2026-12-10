@@ -2,7 +2,7 @@
 
 A standalone Rust terminal client for searching Prowlarr and selecting releases to grab. This private crate is not published to a registry.
 
-With stable Rust (1.99 or newer) and just installed, use `just test`, `just lint`, and `just build` to run the tests, check formatting and Clippy, and build the release binary respectively.
+With stable Rust (1.99 or newer) and `just` installed, use `just test`, `just lint`, and `just build` to run the workspace tests (unit, domain, config/HTTP, `TestBackend` TUI, and terminal/PTY suites), check formatting and Clippy, and build the release binary at `target/release/find-torrent`. To install the release binary into Cargo's bin directory (`~/.cargo/bin`), run `cargo install --path . --locked`.
 
 Prompts are edited by the system's GNU Readline 8.1 or a later 8.x, linked dynamically into the `find-torrent` binary and run in a child process per prompt: install `libreadline-dev` on Debian or Ubuntu, or Homebrew's `readline` on macOS (macOS's own `libreadline` is libedit and is rejected). `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
 

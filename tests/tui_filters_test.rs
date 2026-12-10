@@ -877,13 +877,10 @@ async fn chips_yield_to_a_result_row_and_return_when_the_screen_grows() {
         &["showing in-library", "S01E01", "S01E02", "S01E03"],
     );
     let before = fake.raw_search_calls();
-    // Terminal::draw sizes from the backend, so update its reported size too.
-    driver.screen.backend_mut().resize(80, 6);
     driver.resize(80, 6);
     let narrow = driver.paint();
     assert_shows(&narrow, &["Title", "S01E01", "q quit"]);
     assert!(!narrow.contains("showing in-library"), "{narrow}");
-    driver.screen.backend_mut().resize(80, 24);
     driver.resize(80, 24);
     assert_shows(
         &driver.paint(),

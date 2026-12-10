@@ -498,9 +498,14 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
         ('s', "Size▼"),
         ('x', "showing suspect"),
         ('e', "showing foreign"),
-        ('m', "packs"),
-        ('v', "2160p"),
+        ('m', "packs · m kind"),
+        ('v', "2160p · v resolution"),
     ] {
+        let before = tui.paint();
+        assert!(
+            !before.contains(label),
+            "{key} label {label:?} was already present before press:\n{before}"
+        );
         tui.press_char(key);
         let screen = tui.paint();
         assert!(screen.contains(label), "{key}: {screen}");
@@ -508,8 +513,12 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
     tui.press_char('l');
     assert!(!tui.paint().contains("showing in-library"));
     tui.press_char('0');
+    let before_t = tui.paint();
+    assert!(!before_t.contains("all seasons"), "{before_t}");
     tui.press_char('t');
-    assert!(tui.paint().contains("all seasons") || tui.paint().contains("every season"));
+    let after_t = tui.paint();
+    assert!(after_t.contains("all seasons"), "{after_t}");
+    assert!(after_t.contains("showing every season"), "{after_t}");
     tui.press_char('L');
     assert!(tui.paint().contains("library check is not configured"));
     assert_eq!(server.raw_search_calls(), requests);
@@ -684,7 +693,8 @@ async fn completed_grab_survives_failed_replacement_restore_and_cancel() {
     let restored = tui.paint();
     assert!(restored.contains("✓ 2 grabbed"), "{restored}");
     assert!(
-        restored.contains("search cancelled") || restored.contains("previous results restored")
+        restored.contains("search cancelled — previous results restored"),
+        "{restored}"
     );
     assert_eq!(server.posts().len(), 2);
 }
