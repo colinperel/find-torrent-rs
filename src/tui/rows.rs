@@ -118,11 +118,15 @@ pub struct RowModel {
     pub foreign_total: usize,
     pub foreign_hidden: usize,
     pub library_hidden: usize,
+    /// Matched library label when hidden-in-library rows share a dominant title.
+    pub library_hidden_title: Option<String>,
     pub kind_hidden: usize,
     pub resolution_hidden: usize,
     pub season_hidden: usize,
     outcome: Option<SearchOutcome>,
     prepared: Option<PreparedCounts>,
+    /// Kept rows before the row cap (used to check whether library_hidden dominates).
+    kept_count: usize,
     /// Kept rows with the library hide undone, capped like the rows.
     unhidden: usize,
     /// Marks survive hiding: rows are rebuilt from these listings.
@@ -153,11 +157,13 @@ impl RowModel {
             foreign_total: 0,
             foreign_hidden: 0,
             library_hidden: 0,
+            library_hidden_title: None,
             kind_hidden: 0,
             resolution_hidden: 0,
             season_hidden: 0,
             outcome: None,
             prepared: None,
+            kept_count: 0,
             unhidden: 0,
             selected_keys: HashSet::new(),
             group_overrides: HashMap::new(),
@@ -287,6 +293,11 @@ impl RowModel {
             .count()
     }
 
+    /// True when library hiding removed strictly more than half of post-filter matches.
+    pub fn library_hidden_dominant(&self) -> bool {
+        self.library_hidden > 0 && self.library_hidden > self.kept_count
+    }
+
     // ── deriving ─────────────────────────────────────────────────────
 
     /// The season the rows' own request names, when filtering is on.
@@ -299,15 +310,9 @@ impl RowModel {
 
     /// Re-rank and re-narrow `outcome`: local, never a request.
     ///
-    /// `default_rows` runs once the outcome and today's date are installed
-    /// (the show status it budgets for depends on both), and only while the
-    /// row count is automatic.
-    pub fn derive(
-        &mut self,
-        outcome: Option<SearchOutcome>,
-        filters: &TuiFilters,
-        default_rows: impl FnOnce(&RowModel) -> usize,
-    ) {
+    /// Without an explicit `--show` or `+`/`-` cap (`show_manual`), every
+    /// filtered encode group up to [`SHOW_CEILING`] is kept and scrolled.
+    pub fn derive(&mut self, outcome: Option<SearchOutcome>, filters: &TuiFilters) {
         let same = match (&self.outcome, &outcome) {
             (Some(old), Some(new)) => old.same_listings(new),
             _ => false,
@@ -322,9 +327,11 @@ impl RowModel {
         self.foreign_total = 0;
         self.foreign_hidden = 0;
         self.library_hidden = 0;
+        self.library_hidden_title = None;
         self.kind_hidden = 0;
         self.resolution_hidden = 0;
         self.season_hidden = 0;
+        self.kept_count = 0;
         self.today = (self.clock)();
         self.has_packs_and_episodes = false;
         let Some(outcome) = self.outcome.clone() else {
@@ -347,8 +354,7 @@ impl RowModel {
             }
         }
         if !self.show_manual {
-            let available = default_rows(self);
-            self.show_limit = available.min(outcome.len());
+            self.show_limit = SHOW_CEILING.min(outcome.len());
         }
         let listings: Vec<&Listing> = outcome.listings().collect();
         let releases: Vec<&Release> = listings.iter().map(|l| &*l.release).collect();
@@ -392,23 +398,44 @@ impl RowModel {
         self.kind_hidden = filtered.count(Reason::Kind);
         self.resolution_hidden = filtered.count(Reason::Resolution);
         self.library_hidden = filtered.count(Reason::Library);
+        self.kept_count = filtered.kept.len();
+        if self.library_hidden > 0 {
+            let mut label_counts: HashMap<String, usize> = HashMap::new();
+            let mut first_order: Vec<String> = Vec::new();
+            for &i in &filtered.unhidden {
+                if let Some(matched) = self.library_match(releases[i]) {
+                    let count = label_counts.entry(matched.clone()).or_insert(0);
+                    if *count == 0 {
+                        first_order.push(matched);
+                    }
+                    *count += 1;
+                }
+            }
+            if let Some(top) = first_order
+                .into_iter()
+                .max_by_key(|label| label_counts[label])
+                .filter(|label| label_counts[label] * 2 > self.library_hidden)
+            {
+                self.library_hidden_title = Some(top);
+            }
+        }
         let kind_label = if filters.kind == KindFilter::Packs {
             "episode"
         } else {
             "pack"
         };
         let suffix = if self.kind_hidden != 1 { "s" } else { "" };
-        // "(l)" names the key that shows them, as "(+)" does for the cap.
+        // Name the toggle key inline on every toggleable exclusion reason.
         let label = |reason: Reason| match reason {
-            Reason::Protocol => format!("non-{}", filters.protocol_filter.as_str()),
+            Reason::Protocol => format!("non-{} (p)", filters.protocol_filter.as_str()),
             Reason::Seeders => format!("under {} seeders", grouped(&filters.min_seeders)),
             Reason::Size => "over size / unknown".into(),
             Reason::Duplicate => "duplicates".into(),
             Reason::Title => "not title match".into(),
-            Reason::Season => "other seasons".into(),
-            Reason::Suspect => "suspect".into(),
-            Reason::English => "foreign language".into(),
-            Reason::Kind => format!("{kind_label}{suffix} hidden"),
+            Reason::Season => "other seasons (t)".into(),
+            Reason::Suspect => "suspect (x)".into(),
+            Reason::English => "foreign (e)".into(),
+            Reason::Kind => format!("{kind_label}{suffix} hidden (m)"),
             Reason::Resolution => "at other resolutions hidden (v)".into(),
             Reason::Library => "hidden in library (l)".into(),
         };
@@ -425,15 +452,7 @@ impl RowModel {
             );
         }
         let groups = encode_groups(releases, &filtered.kept);
-        let mut show = self.show_limit;
-        if !self.show_manual {
-            for (position, (_, members)) in groups.iter().enumerate() {
-                if position + 1 > show && members.iter().any(|&i| self.is_marked(releases[i])) {
-                    show = position + 1;
-                }
-            }
-            self.show_limit = show;
-        }
+        let show = self.show_limit;
         let over = groups.len().saturating_sub(show);
         if over > 0 {
             self.hidden_reasons
@@ -656,12 +675,17 @@ impl RowModel {
                 .saturating_add(delta.unsigned_abs())
                 .min(ceiling)
         } else {
-            self.show_limit
-                .min(ceiling)
-                .saturating_sub(delta.unsigned_abs())
-                .max(1)
+            let base = if self.show_manual {
+                self.show_limit.min(ceiling)
+            } else {
+                self.groups.len().min(ceiling)
+            };
+            if base <= 1 {
+                return None;
+            }
+            base.saturating_sub(delta.unsigned_abs()).max(1)
         };
-        if new_limit == self.show_limit {
+        if self.show_manual && new_limit == self.show_limit {
             return None;
         }
         self.show_limit = new_limit;
@@ -872,7 +896,7 @@ mod tests {
                 release(right, "release-2", 10, Some(format!("{:040x}", 2))),
             ];
             let mut model = model();
-            model.derive(Some(outcome(releases, true)), &filters(), |_| 10);
+            model.derive(Some(outcome(releases, true)), &filters());
             if same {
                 assert_eq!(model.len(), 1, "{left} / {right}");
                 assert!(model.toggle_group(0));
@@ -900,11 +924,11 @@ mod tests {
         second.seeders = Some(80u64.into());
         let outcome = outcome(vec![first.clone(), second.clone()], true);
         let mut model = model();
-        model.derive(Some(outcome.clone()), &filters(), |_| 10);
+        model.derive(Some(outcome.clone()), &filters());
         let shown: Vec<_> = model.rows().map(|row| (*row.release).clone()).collect();
         assert!(shown == [second, first.clone()]);
         assert!(model.set_selected(1, true));
-        model.derive(Some(outcome), &filters(), |_| 10);
+        model.derive(Some(outcome), &filters());
         let picked: Vec<_> = model
             .picked()
             .into_iter()
@@ -934,16 +958,12 @@ mod tests {
             releases.clone(),
             None,
         );
-        model.derive(Some(full.clone()), &filters, |_| 10);
+        model.derive(Some(full.clone()), &filters);
         assert!(model.has_packs_and_episodes && model.is_empty());
-        model.derive(
-            Some(outcome(releases[..1].to_vec(), false)),
-            &filters,
-            |_| 10,
-        );
+        model.derive(Some(outcome(releases[..1].to_vec(), false)), &filters);
         assert!(!model.has_packs_and_episodes);
-        model.derive(Some(full), &filters, |_| 10);
-        model.derive(None, &filters, |_| 10);
+        model.derive(Some(full), &filters);
+        model.derive(None, &filters);
         assert!(!model.has_packs_and_episodes && model.prepared().is_none());
     }
 
@@ -973,7 +993,7 @@ mod tests {
         let outcome = outcome(releases.clone(), false);
         let mut model = RowModel::new(2, true);
         let filters = filters();
-        model.derive(Some(outcome.clone()), &filters, |_| 10);
+        model.derive(Some(outcome.clone()), &filters);
         assert_eq!(
             titles(&model),
             [&releases[0].title, &releases[1].title, &releases[2].title]
@@ -1015,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_cap_grows_to_keep_a_pick_and_reports_the_rest() {
+    fn default_shows_all_rows_while_manual_cap_and_bump_limit_display() {
         let releases: Vec<_> = (0..6u64)
             .map(|i| {
                 release(
@@ -1028,18 +1048,21 @@ mod tests {
             .collect();
         let outcome = outcome(releases, true);
         let filters = filters();
-        let mut model = RowModel::new(10, false);
-        model.derive(Some(outcome.clone()), &filters, |_| 6);
-        assert!(model.set_selected(4, true));
-        model.derive(Some(outcome.clone()), &filters, |model| {
-            assert!(model.outcome().is_some());
-            2
-        });
-        assert_eq!(model.len(), 5);
-        assert_eq!(model.show_limit, 5);
-        assert_eq!(model.hidden_reasons, ["1 over row cap (+)"]);
-        assert_eq!(model.bump_show(1), Some(6));
-        assert!(model.show_manual && model.bump_show(1).is_none());
+        // Default TUI shows all rows (no viewport cap).
+        let mut model = RowModel::new(2, false);
+        model.derive(Some(outcome.clone()), &filters);
+        assert_eq!(model.len(), 6);
+        assert_eq!(model.show_limit, 6);
+        assert!(model.hidden_reasons.is_empty());
+        assert!(model.bump_show(1).is_none());
+        // Pressing `-` establishes an explicit cap and reports hidden rows.
+        assert_eq!(model.bump_show(-2), Some(6));
+        assert!(model.show_manual && model.show_limit == 4);
+        model.derive(Some(outcome.clone()), &filters);
+        assert_eq!(model.len(), 4);
+        assert_eq!(model.hidden_reasons, ["2 over row cap (+)"]);
+        assert_eq!(model.bump_show(2), Some(6));
+        assert!(model.bump_show(1).is_none());
         assert_eq!(model.bump_show(-10), Some(6));
         assert_eq!(model.show_limit, 1);
     }
@@ -1062,10 +1085,10 @@ mod tests {
         );
         filters.english_only = false;
         let mut model = model();
-        model.derive(Some(outcome(releases, false)), &filters, |_| 10);
+        model.derive(Some(outcome(releases, false)), &filters);
         assert_eq!(
             model.hidden_reasons,
-            ["1 non-torrent", "1 under 5 seeders", "1 suspect"]
+            ["1 non-torrent (p)", "1 under 5 seeders", "1 suspect (x)"]
         );
         assert_eq!((model.suspect_total, model.suspect_hidden), (1, 1));
         assert_eq!(model.prepared().map(|p| p.received_count), Some(4));
@@ -1078,17 +1101,17 @@ mod tests {
         let [first, both] = streamed([vec![low], vec![high]]);
         let mut model = model();
         let filters = filters();
-        model.derive(Some(first.clone()), &filters, |_| 10);
+        model.derive(Some(first.clone()), &filters);
         let anchor = model.anchor(0);
         // A streamed better row: the untouched top cursor stays on top.
-        model.derive(Some(both.clone()), &filters, |_| 10);
+        model.derive(Some(both.clone()), &filters);
         assert_eq!(model.anchor_index(keep_top(anchor.clone(), 0).as_ref()), 0);
         // A moved (or picked) cursor follows its release.
         assert_eq!(model.anchor_index(anchor.as_ref()), 1);
-        model.derive(Some(first), &filters, |_| 10);
+        model.derive(Some(first), &filters);
         assert!(model.set_selected(0, true));
         let picked = model.anchor(0);
-        model.derive(Some(both), &filters, |_| 10);
+        model.derive(Some(both), &filters);
         assert_eq!(model.anchor_index(keep_top(picked, 0).as_ref()), 1);
     }
 
@@ -1118,7 +1141,7 @@ mod tests {
         let filters = filters();
         // Balanced 2+2 search groups are neither >50%, so both stay folded.
         let mut balanced_model = model();
-        balanced_model.derive(Some(outcome(balanced, false)), &filters, |_| 10);
+        balanced_model.derive(Some(outcome(balanced, false)), &filters);
         assert_eq!(balanced_model.len(), 2);
         assert_eq!(balanced_model.folded_count(), 2);
 
@@ -1145,22 +1168,22 @@ mod tests {
             release("Dune 2021 1080p", "o1", 60, Some(format!("{:040x}", 4))),
         ];
         let mut browse_model = model();
-        browse_model.derive(Some(outcome(dominant.clone(), true)), &filters, |_| 10);
+        browse_model.derive(Some(outcome(dominant.clone(), true)), &filters);
         assert_eq!(browse_model.len(), 2);
         assert_eq!(browse_model.folded_count(), 2);
 
         let mut search_model = model();
         let search_out = outcome(dominant, false);
-        search_model.derive(Some(search_out.clone()), &filters, |_| 10);
+        search_model.derive(Some(search_out.clone()), &filters);
         assert_eq!(search_model.len(), 4);
         assert_eq!(search_model.folded_count(), 0);
         // Manual collapse persists across re-derives until reset_view().
         assert!(search_model.toggle_group(0));
         assert_eq!(search_model.len(), 2);
-        search_model.derive(Some(search_out.clone()), &filters, |_| 10);
+        search_model.derive(Some(search_out.clone()), &filters);
         assert_eq!(search_model.len(), 2);
         search_model.reset_view();
-        search_model.derive(Some(search_out), &filters, |_| 10);
+        search_model.derive(Some(search_out), &filters);
         assert_eq!(search_model.len(), 4);
     }
 }

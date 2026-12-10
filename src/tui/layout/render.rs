@@ -557,12 +557,12 @@ pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
     for (rect, line) in [
         (plan.chips, &view.chips),
         (plan.show_status, &view.show_status),
-        (plan.summary, &view.summary),
     ] {
         let content = inset(rect, 1, 1);
         buf.set_style(content, color_style(MUTED, no_color));
         draw_line(buf, content, line, no_color);
     }
+    draw_line(buf, inset(plan.summary, 1, 1), &view.summary, no_color);
     let query_focused = view.focus == Focus::Query;
     let prompt = if query_focused {
         ACCENT.patch(BOLD)

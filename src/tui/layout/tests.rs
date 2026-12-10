@@ -82,7 +82,7 @@ fn zero_result_screen_distinguishes_missing_and_filtered_exact_listings() {
     ] {
         let mut outcome = SearchOutcome::new(request.clone(), releases, None);
         outcome.other_episodes = 2;
-        rows.derive(Some(outcome), &filters, |_| 20);
+        rows.derive(Some(outcome), &filters);
         let pane = lines::zero_results_text(&request, &rows, &filters);
         let view = view(Body::Pane(&pane), &[]);
         term.draw(|frame| {
@@ -344,10 +344,8 @@ fn secondary_chrome_inherits_muted_color_without_overriding_spans() {
         let warning = &buf[(6, layout.show_status.y)];
         let summary = &buf[(1, layout.summary.y)];
         assert_eq!(buf[(1, layout.header.y)].fg, Color::Reset);
-        assert_eq!(
-            (chip.fg, show.fg, summary.fg),
-            (fg(MUTED), fg(MUTED), fg(MUTED))
-        );
+        assert_eq!((chip.fg, show.fg), (fg(MUTED), fg(MUTED)));
+        assert_eq!(summary.fg, Color::Reset);
         assert_eq!(warning.fg, fg(ERROR));
         assert!(chip.modifier.contains(Modifier::REVERSED));
         assert!(summary.modifier.contains(Modifier::BOLD));

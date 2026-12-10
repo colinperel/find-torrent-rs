@@ -38,15 +38,12 @@ fn back_chord_as_esc(event: Event) -> Event {
 
 impl App {
     pub(super) fn link_availability(&self) -> (bool, bool) {
-        self.rows
-            .row(self.cursor)
-            .filter(|_| self.details)
-            .map_or((false, false), |r| {
-                (
-                    copy_link(&r.release, &self.settings.api_key).is_some(),
-                    info_link(&r.release, &self.settings.api_key).is_some(),
-                )
-            })
+        self.rows.row(self.cursor).map_or((false, false), |r| {
+            (
+                copy_link(&r.release, &self.settings.api_key).is_some(),
+                info_link(&r.release, &self.settings.api_key).is_some(),
+            )
+        })
     }
     pub(super) fn context<'a>(
         &self,
@@ -167,7 +164,7 @@ impl App {
         }
         if matches!(action, Action::CopyLink | Action::OpenInfo) {
             let page = matches!(action, Action::OpenInfo);
-            if let Some(row) = self.rows.row(self.cursor).filter(|_| self.details)
+            if let Some(row) = self.rows.row(self.cursor)
                 && let Some(notice) = dispatch(
                     self.links,
                     page,
@@ -286,6 +283,14 @@ impl App {
                     };
                     self.notify(message, false, 3);
                 }
+            }
+            Action::ProtocolSortChanged { protocol, sort } => {
+                self.derive(false);
+                self.notify(
+                    format!("sort → {sort} (protocol {protocol}) · s to change"),
+                    false,
+                    4,
+                );
             }
             Action::Retry => {
                 if self.session.searching().is_none() {

@@ -62,6 +62,7 @@ fn reports_keep_folded_labels_reasons_and_omissions() {
         grab_report_lines(&batch),
         [
             "1 grabbed, 1 failed, 1 not sent, 1 shared-target pick omitted",
+            "  ✓ 1. Fixture Film 2024 1080p",
             "  1.1. Fixture Film 2024 720p: timed out",
             "  not sent (quit before their turn): 1.2",
             "  Result 2.1 shares a Prowlarr target with result 1.1; omitted from this batch.",
@@ -591,4 +592,40 @@ async fn quitting_after_the_worker_finished_needs_no_guard() {
     worker_done(&a).await;
     h.press(&[key(KeyCode::Enter)]);
     assert_eq!(exits(&h), 1, "wait, then quit: A is already done");
+}
+
+#[test]
+fn confirm_grab_warns_when_multiple_picks_are_the_same_film_or_episode() {
+    let fake_rows = rows(vec![
+        release("Dune.Part.Two.2024.2160p.WEB-DL", "g1", 1),
+        release("Dune.Part.Two.2024.1080p.BluRay", "g2", 1),
+        release("Severance.S02E01.2160p.WEB-DL", "g3", 1),
+        release("Severance.S02E01.1080p.WEB-DL", "g4", 1),
+        release("Other.Movie.2024.1080p.WEB-DL", "g5", 1),
+    ]);
+    let confirm = ConfirmGrab::new(fake_rows, vec![], vec![None; 5]);
+    let text: String = confirm
+        .body(90)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("⚠ 2 picks are the same film"), "{text}");
+    assert!(text.contains("⚠ 2 picks are the same episode"), "{text}");
+
+    let distinct = rows(vec![
+        release("Dune.Part.Two.2024.2160p.WEB-DL", "g1", 1),
+        release("Other.Movie.2024.1080p.WEB-DL", "g2", 1),
+    ]);
+    let confirm_distinct = ConfirmGrab::new(distinct, vec![], vec![None; 2]);
+    let distinct_text: String = confirm_distinct
+        .body(90)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !distinct_text.contains("picks are the same"),
+        "{distinct_text}"
+    );
 }

@@ -20,7 +20,7 @@ fn help_keymap_matches_the_oracle_layout() {
             .iter()
             .any(|l| l.contains("Search & browse") && l.contains("Filter & sort"))
     };
-    assert!(!side(90) && side(91), "both columns need 45 + 3 + 43 cells");
+    assert!(!side(89) && side(90), "both columns need 44 + 3 + 43 cells");
 }
 
 // Oracle: test_help_groups_shortcuts_and_keeps_them_keyboard_reachable and
@@ -783,8 +783,8 @@ const ORACLE_HELP_92: &[&str] = &[
     "+ = · - _      Show more / fewer rows",
     "z              Toggle alternate encodes          General",
     "Enter          Full title and details            ?              Show help",
-    "c              Details: copy download link       Esc            Back out one level",
-    "o              Details: open page (SSH: copy)    q              Quit from results",
+    "c              Copy download link                Esc            Back out one level",
+    "o              Open page (SSH: copy)             q              Quit from results",
     "Tab            Next field or scrollable pane     Ctrl+Q Ctrl+C  Quit, including while typing",
     "",
     "Select & grab                                    Row marks",
@@ -814,8 +814,8 @@ const ORACLE_HELP_60: &[&str] = &[
     "+ = · - _      Show more / fewer rows",
     "z              Toggle alternate encodes",
     "Enter          Full title and details",
-    "c              Details: copy download link",
-    "o              Details: open page (SSH: copy)",
+    "c              Copy download link",
+    "o              Open page (SSH: copy)",
     "Tab            Next field or scrollable pane",
     "",
     "Select & grab",

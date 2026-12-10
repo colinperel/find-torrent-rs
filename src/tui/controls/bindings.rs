@@ -345,13 +345,11 @@ impl Controls {
                 } else {
                     "expand"
                 }),
-                Effect::Copy
-                    if !(context.details_open && context.real_rows && context.can_copy) =>
-                {
+                Effect::Copy if !(context.real_rows && context.can_copy) => {
                     return None;
                 }
                 Effect::Open => {
-                    if !(context.details_open && context.real_rows && context.can_open) {
+                    if !(context.real_rows && context.can_open) {
                         return None;
                     }
                     Some(if context.remote_session {

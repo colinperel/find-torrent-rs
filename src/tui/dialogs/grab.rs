@@ -20,6 +20,7 @@ use super::chrome::{Scroll, Sheet, SheetSpec, percent};
 use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
+use crate::titles::{EncodeIdentity, encode_identity};
 use crate::tui::grabbing::{GrabBatch, grab_row_label};
 use crate::tui::presentation::{
     BOLD, ERROR, LIB_GLYPH, MUTED, REVERSED, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING,
@@ -69,6 +70,40 @@ fn shared_notes(shared: &[(ResultRow, ResultRow)], width: usize) -> Vec<Line<'st
             wrap_text(&Line::styled(note, WARNING), width)
         })
         .collect()
+}
+
+fn duplicate_media_notes(send: &[ResultRow], width: usize) -> Vec<Line<'static>> {
+    let mut counts: BTreeMap<EncodeIdentity, usize> = BTreeMap::new();
+    let mut order: Vec<EncodeIdentity> = Vec::new();
+    for row in send {
+        let Some(identity) = row
+            .group
+            .clone()
+            .or_else(|| encode_identity(&row.release.title))
+        else {
+            continue;
+        };
+        let count = counts.entry(identity.clone()).or_insert(0);
+        if *count == 0 {
+            order.push(identity);
+        }
+        *count += 1;
+    }
+    let mut lines = Vec::new();
+    for identity in order {
+        let count = counts[&identity];
+        if count < 2 {
+            continue;
+        }
+        let kind = if identity.2.is_empty() {
+            "film"
+        } else {
+            "episode"
+        };
+        let note = format!("⚠ {count} picks are the same {kind}");
+        lines.extend(wrap_text(&Line::styled(note, WARNING), width));
+    }
+    lines
 }
 
 /// Glyph, status word and style for one batch row.
@@ -151,7 +186,8 @@ impl ConfirmGrab {
     pub fn body(&self, width: usize) -> Vec<Line<'static>> {
         let mut body = Vec::new();
         push(&mut body, shared_notes(&self.shared, width));
-        if !self.shared.is_empty() {
+        push(&mut body, duplicate_media_notes(&self.send, width));
+        if !body.is_empty() {
             body.push(Line::default());
         }
         for (row, library) in self.send.iter().zip(&self.matches) {

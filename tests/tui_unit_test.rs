@@ -574,7 +574,7 @@ fn encode_groups_require_exact_unambiguous_media() {
             release(left, "left", &"a".repeat(40), 20),
             release(right, "right", &"b".repeat(40), 10),
         ];
-        model.derive(Some(browse_outcome(releases)), &filters, |_| 10);
+        model.derive(Some(browse_outcome(releases)), &filters);
         assert_eq!(model.len(), if same { 1 } else { 2 }, "{left} / {right}");
         if same {
             assert!(model.toggle_group(0));
@@ -597,11 +597,11 @@ fn conflicting_claims_at_shared_target_keep_the_exact_pick() {
     second.seeders = Some(80u64.into());
     let outcome = browse_outcome(vec![first.clone(), second.clone()]);
     let mut model = RowModel::new(10, true);
-    model.derive(Some(outcome.clone()), &filters, |_| 10);
+    model.derive(Some(outcome.clone()), &filters);
     assert_eq!(model.len(), 2);
     assert!(model.row(0).is_some_and(|row| *row.release == second));
     assert!(model.set_selected(1, true));
-    model.derive(Some(outcome), &filters, |_| 10);
+    model.derive(Some(outcome), &filters);
     let picked = model.picked();
     assert_eq!(picked.len(), 1);
     assert!(*picked[0].release == first);
@@ -665,6 +665,7 @@ fn batch_snapshots_keep_sending_separate_from_sent_and_dropped() {
         grab_report_lines(&batch),
         [
             "1 grabbed, 2 failed, 1 not sent",
+            "  ✓ 1. Success",
             "  2. First Error: first reason",
             "  3. Second Error: second reason",
             "  not sent (quit before their turn): 4"
@@ -703,13 +704,7 @@ async fn link_actions_emit_exact_osc52_in_local_ssh_and_tmux_sessions() {
             .open_fails(opener_fails)
             .build();
         driver.wait_loaded().await;
-        driver.press_char('c');
-        driver.press_char('o');
-        assert!(
-            driver.osc.is_empty() && driver.opened_urls.is_empty(),
-            "links need open details"
-        );
-        driver.press(Enter);
+        // Direct c/o work on the cursor row without opening details first.
         driver.press_char('c');
         assert_eq!(
             driver.osc,
@@ -718,6 +713,26 @@ async fn link_actions_emit_exact_osc52_in_local_ssh_and_tmux_sessions() {
         assert!(driver.opened_urls.is_empty());
         driver.clear_io();
         let page = "https://tracker.example/details/1";
+        driver.press_char('o');
+        if ssh {
+            assert!(driver.opened_urls.is_empty());
+        } else {
+            assert_eq!(driver.opened_urls, [page]);
+        }
+        if ssh || opener_fails {
+            assert_eq!(driver.osc, expected_osc(page, ssh || tmux));
+        } else {
+            assert!(driver.osc.is_empty());
+        }
+        driver.clear_io();
+        driver.press(Enter);
+        driver.press_char('c');
+        assert_eq!(
+            driver.osc,
+            expected_osc("magnet:?xt=urn:btih:LNK1", ssh || tmux)
+        );
+        assert!(driver.opened_urls.is_empty());
+        driver.clear_io();
         driver.press_char('o');
         if ssh {
             assert!(driver.opened_urls.is_empty());

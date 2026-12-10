@@ -37,6 +37,7 @@ pub fn header_line(
     indexer_count: Option<usize>,
     library: Option<&LibraryScan>,
     rescanning: bool,
+    row_position: Option<(usize, usize)>,
 ) -> Line<'static> {
     let mut header = Line::from(Span::styled(APP_NAME, BOLD));
     let room = width.saturating_sub(APP_NAME.len() + 3);
@@ -44,9 +45,21 @@ pub fn header_line(
         return header;
     }
     let mut context = Line::default();
+    if let Some((current, total)) = row_position {
+        context.push_span(Span::styled(
+            format!("row {}/{}", grouped(current), grouped(total)),
+            MUTED,
+        ));
+    }
     if probe_error.is_some() {
+        if !context.spans.is_empty() {
+            context.push_span(Span::styled(" · ", MUTED));
+        }
         context.push_span(Span::styled("prowlarr unreachable", ERROR));
     } else if let Some(count) = indexer_count {
+        if !context.spans.is_empty() {
+            context.push_span(Span::styled(" · ", MUTED));
+        }
         context.push_span(Span::styled(
             format!("{count} indexer{}", if count == 1 { "" } else { "s" }),
             MUTED,
@@ -70,6 +83,40 @@ pub fn header_line(
     header.push_span(" ".repeat(room.saturating_sub(line_width(&context)) + 1));
     header.spans.append(&mut context.spans);
     header
+}
+
+pub fn owned_banner(width: usize, title: Option<&str>, hidden: usize) -> Line<'static> {
+    let noun = if hidden == 1 { "release" } else { "releases" };
+    let count = grouped(hidden);
+    let mut spans = vec![Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD))];
+    if let Some(title) = title {
+        spans.push(Span::styled(terminal_text(title), WARNING.patch(BOLD)));
+        spans.push(Span::styled(
+            format!(" is in your library — {count} {noun} hidden · "),
+            WARNING,
+        ));
+    } else {
+        spans.push(Span::styled(
+            format!("{count} {noun} already in your library (hidden) · "),
+            WARNING,
+        ));
+    }
+    spans.push(Span::styled("l", WARNING.patch(BOLD)));
+    spans.push(Span::styled(" show", WARNING));
+    ellipsize_line(&Line::from(spans), width)
+}
+
+pub fn owned_show_banner(width: usize, status: &str, hidden: usize) -> Line<'static> {
+    let noun = if hidden == 1 { "release" } else { "releases" };
+    let count = grouped(hidden);
+    let line = Line::from(vec![
+        Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD)),
+        Span::styled(terminal_text(status), WARNING),
+        Span::styled(format!(" — {count} {noun} hidden · "), WARNING),
+        Span::styled("l", WARNING.patch(BOLD)),
+        Span::styled(" show", WARNING),
+    ]);
+    ellipsize_line(&line, width)
 }
 
 pub fn filters_line(
@@ -184,19 +231,20 @@ pub struct Summary<'a> {
 pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
     let mut line = Line::from(vec![
         Span::styled(grouped(summary.visible), BOLD),
-        Span::styled(format!(" of {}", grouped(summary.received)), MUTED),
+        Span::raw(format!(" of {}", grouped(summary.received))),
     ]);
     let width = width.saturating_sub(2);
     let folded = (summary.folded > 0).then(|| format!("{} folded (z)", grouped(summary.folded)));
     for reason in folded.as_ref().into_iter().chain(summary.reasons) {
-        let detail = format!(" · {reason}");
-        if line_width(&line) + cell_len(&detail) > width {
+        let needed = 3 + cell_len(reason);
+        if line_width(&line) + needed > width {
             if line_width(&line) + 2 <= width {
                 line.push_span(Span::styled(" …", MUTED));
             }
             break;
         }
-        line.push_span(Span::styled(detail, MUTED));
+        line.push_span(Span::styled(" · ", MUTED));
+        line.push_span(Span::raw(reason.clone()));
     }
     for (shown, detail, style) in [
         (

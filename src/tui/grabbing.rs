@@ -289,6 +289,15 @@ pub fn grab_report_lines(batch: &GrabBatch) -> Vec<String> {
         summary += &format!(", {}", shared_target_omissions(batch.shared.len()));
     }
     let mut lines = vec![summary];
+    for (row, outcome) in batch.rows.iter().zip(&snap.outcomes) {
+        if outcome.as_deref() == Some("") {
+            lines.push(format!(
+                "  ✓ {}. {}",
+                grab_row_label(row),
+                terminal_text(&row.release.title)
+            ));
+        }
+    }
     for (row, reason) in &failed {
         lines.push(format!(
             "  {}. {}: {}",

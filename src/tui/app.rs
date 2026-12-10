@@ -318,14 +318,8 @@ impl App {
         } else {
             anchor
         };
-        let budget = self.row_budget_inputs();
-        let width = usize::from(self.area.width.saturating_sub(2)).max(1);
         self.rows
-            .derive(self.session.outcome(), self.filters.live(), move |rows| {
-                let mut inputs = budget;
-                inputs.has_show_status = rows.show_status(width).is_some_and(|s| !s.is_empty());
-                super::layout::compute_layout(inputs).default_body_rows
-            });
+            .derive(self.session.outcome(), self.filters.live());
         self.cursor = self.rows.anchor_index(anchor.as_ref());
         self.table = None;
         self.scroll.reset();

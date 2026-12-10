@@ -35,7 +35,7 @@ fn osc52(text: &str, passthrough: bool) -> String {
 }
 
 #[tokio::test]
-async fn links_are_gated_by_details_and_vetted_per_listing() {
+async fn links_work_directly_on_cursor_row_and_are_vetted_per_listing() {
     let server = FakeProwlarr::start().await;
     let mut tui = TuiDriver::builder(&server.url)
         .query("links")
@@ -43,18 +43,15 @@ async fn links_are_gated_by_details_and_vetted_per_listing() {
         .build();
     tui.wait_loaded().await;
     assert!(result_at_cursor(&mut tui).contains("MAGNET"));
-    for ch in ['c', 'o'] {
-        tui.press_char(ch);
-    }
-    assert!(!tui.footer().contains("c copy") && !tui.footer().contains("o open"));
-    assert!(tui.osc.is_empty() && tui.opened_urls.is_empty());
-    tui.press(KeyCode::Enter);
+    // Direct c/o work without opening the details pane first.
     assert!(tui.footer().contains("c copy") && tui.footer().contains("o open"));
     tui.press_char('c');
     assert_eq!(tui.osc_text(), osc52("magnet:?xt=urn:btih:LNK1", false));
     assert!(tui.paint().contains("passkey"));
     tui.press_char('o');
     assert_eq!(tui.opened_urls, ["https://tracker.example/details/1"]);
+    // Also continue to work with details open, vetted per listing.
+    tui.press(KeyCode::Enter);
     for (title, copy) in [("PROXIED", None), ("DIRECT", Some(fixtures::DIRECT_URL))] {
         tui.clear_io();
         tui.press_char('j');
@@ -583,11 +580,19 @@ async fn show_count_changes_use_cached_rows() {
             .unwrap()
     };
     let initial = count(&baseline);
+    // Default TUI shows all rows beyond viewport height without capping.
+    assert!(
+        initial > 30,
+        "expected uncapped scrolling rows, got {initial}"
+    );
+    assert!(baseline.contains(&format!("row 1/{initial}")));
+    // `-` establishes an explicit cap and `+` widens it using cached rows.
+    tui.press_char('-');
+    let narrowed = count(&tui.paint());
+    assert!(narrowed < initial);
     tui.press_char('+');
     let widened = count(&tui.paint());
-    assert!(widened > initial);
-    tui.press_char('-');
-    assert!(count(&tui.paint()) < widened);
+    assert!(widened > narrowed);
     assert_eq!(server.raw_search_calls(), calls);
 }
 
@@ -773,4 +778,29 @@ async fn failed_grab_status_and_report_are_safe_at_narrow_widths() {
     tui.press_char('D');
     assert!(!tui.paint().contains("Session grab log"));
     assert_eq!(server.posts().len(), 2);
+}
+
+#[tokio::test]
+async fn protocol_toggle_notifies_when_automatic_sort_changes() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("movie")
+        .size(140, 30)
+        .build();
+    tui.wait_loaded().await;
+    // Torrent -> Any flips automatic sort from quality to newest and explains why.
+    tui.press_char('p');
+    let after_any = tui.paint();
+    assert!(
+        after_any.contains("sort → newest (protocol any) · s to change"),
+        "{after_any}"
+    );
+    // Cycling back through Usenet -> Torrent flips sort back to quality.
+    tui.press_char('p');
+    tui.press_char('p');
+    let after_torrent = tui.paint();
+    assert!(
+        after_torrent.contains("sort → quality (protocol torrent) · s to change"),
+        "{after_torrent}"
+    );
 }

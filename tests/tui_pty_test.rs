@@ -655,7 +655,7 @@ async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
             "unexpected report: {report:?}"
         );
     } else {
-        assert_eq!(report, summary);
+        assert_eq!(report, format!("{summary}\r\n  ✓ 1. {TITLE}"));
     }
     let grabs = requests.grabs.lock().unwrap();
     assert_eq!(grabs.len(), 1);
@@ -717,7 +717,10 @@ async fn external_sigint_ends_a_running_search_before_draining_a_grab() {
 
     let status = tui.wait_for_exit("SIGINT with confirmed grab");
     assert_eq!(status.code(), Some(0), "{status}: {}", tui.diagnostic());
-    assert_eq!(tui.interrupt_report(signal_at), "1 grabbed, 0 failed");
+    assert_eq!(
+        tui.interrupt_report(signal_at),
+        format!("1 grabbed, 0 failed\r\n  ✓ 1. {TITLE}")
+    );
     assert_eq!(requests.grabs.lock().unwrap().len(), 1);
     assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
 }

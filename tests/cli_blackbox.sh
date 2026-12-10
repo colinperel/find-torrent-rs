@@ -1486,7 +1486,7 @@ assert "language: opt-in hides foreign audio despite English subtitles" \
   bash -c "[[ ${rc} -eq 0 ]] && ! grep -Fq 'Sub.ITA.ENG' '${WORK}/out' \
     && grep -q '^1 foreign language hidden' '${WORK}/out'"
 run_ft languagefixture --json </dev/null
-assert "language: JSON lists named audio with explicit English first by default" \
+assert "language: JSON lists named audio with foreign-only audio demoted by default" \
   python3 -c 'import json,sys; rows={r["infoHash"]:r["languages"] for r in json.load(open(sys.argv[1]))}; assert next(iter(rows)) == "LANGEN"; assert rows == {"LANGHI":["Italian"], "LANGEN":["English","Italian"], "LANGMULTI":[], "LANGDUAL":[], "LANGNONE":[]}' "${WORK}/out"
 run_ft languagefixture --sort quality --json </dev/null
 assert "language: explicit quality sort overrides the audio preference" \

@@ -190,12 +190,15 @@ async fn quit_choices_keep_working_wait_or_drop_only_unstarted_grabs() {
             assert_eq!(driver.app.exit_code(), 1);
             assert_eq!(
                 driver.report_text(),
-                "1 grabbed, 0 failed, 1 not sent\n  not sent (quit before their turn): 2\n"
+                "1 grabbed, 0 failed, 1 not sent\n  ✓ 1. Flagged.Film.2012.1080p.GOOD\n  not sent (quit before their turn): 2\n"
             );
         } else {
             assert_eq!(fake.posts(), [post(1, FIRST), post(2, SECOND)]);
             assert_eq!(driver.app.exit_code(), 0);
-            assert_eq!(driver.report_text(), "2 grabbed, 0 failed\n");
+            assert_eq!(
+                driver.report_text(),
+                "2 grabbed, 0 failed\n  ✓ 1. Flagged.Film.2012.1080p.GOOD\n  ✓ 2. Movie.2012.720p.SECOND\n"
+            );
         }
     }
 }

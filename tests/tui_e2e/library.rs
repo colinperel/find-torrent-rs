@@ -13,7 +13,7 @@ async fn search_renders_library_mark_and_local_filter_changes_do_not_refetch() {
         .size(150, 40)
         .build();
     let loaded = landed(&mut driver, "1 in library").await;
-    assert!(loaded.contains("3 of 5 · 1 non-torrent · 1 under 5 seeders · 1 in library"));
+    assert!(loaded.contains("3 of 5 · 1 non-torrent (p) · 1 under 5 seeders · 1 in library"));
     assert!(row(&loaded, "Flagged.Film").contains('◆'));
     assert!(!row(&loaded, "SECOND").contains('◆') && !row(&loaded, "NOGUID").contains('◆'));
     driver.press_char('p');
@@ -106,4 +106,39 @@ async fn hostile_tracker_fields_are_printable_in_table_details_and_confirmation(
     driver.press(Esc);
     assert!(fake.posts().is_empty());
     assert!(driver.osc.is_empty() && driver.opened_urls.is_empty());
+}
+
+#[tokio::test]
+async fn dominant_library_hidden_shows_prominent_owned_banner_until_revealed() {
+    let root = tempfile::tempdir().unwrap();
+    make_library(root.path());
+    let fake = FakeProwlarr::start().await;
+    {
+        let mut state = fake.lock();
+        state.search_payloads.insert(
+            "1".into(),
+            json!([
+                {"title":"Flagged.Film.2012.2160p.REMUX","protocol":"torrent","seeders":90,"guid":"f1","indexerId":1,"infoHash":"1111111111111111111111111111111111111111"},
+                {"title":"Flagged.Film.2012.1080p.BluRay","protocol":"torrent","seeders":60,"guid":"f2","indexerId":1,"infoHash":"2222222222222222222222222222222222222222"},
+                {"title":"Flagged.Film.2012.720p.WEB-DL","protocol":"torrent","seeders":30,"guid":"f3","indexerId":1,"infoHash":"3333333333333333333333333333333333333333"},
+                {"title":"Flagged.Film.Soundtrack.2012.FLAC","protocol":"torrent","seeders":20,"guid":"f4","indexerId":1,"infoHash":"4444444444444444444444444444444444444444"}
+            ]),
+        );
+        state.search_payloads.insert("2".into(), json!([]));
+    }
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("flagged")
+        .library_root(root.path())
+        .hide_in_library(true)
+        .size(140, 30)
+        .build();
+    let loaded = landed(&mut driver, "is in your library").await;
+    assert!(
+        loaded.contains("◆ Flagged Film (2012) is in your library — 3 releases hidden · l show"),
+        "{loaded}"
+    );
+    driver.press_char('l');
+    let revealed = driver.paint();
+    assert!(!revealed.contains("is in your library"), "{revealed}");
+    assert!(revealed.contains("4 of 4"), "{revealed}");
 }

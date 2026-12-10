@@ -7,7 +7,7 @@ mod input;
 mod tests;
 
 use crate::{
-    models::{InvalidToken, Magnitude, category_ids_with},
+    models::{InvalidToken, Magnitude, ProtocolFilter, SortOrder, category_ids_with},
     python::python_strip,
     titles::casefold,
 };
@@ -38,6 +38,10 @@ pub enum Action {
     Search(SearchRequest),
     NetworkError(String),
     FiltersChanged,
+    ProtocolSortChanged {
+        protocol: ProtocolFilter,
+        sort: SortOrder,
+    },
     ResetFilters,
     ToggleSeason,
     Retry,

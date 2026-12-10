@@ -3,7 +3,7 @@ use crate::{
     models::ProtocolFilter,
     tui::{
         controls::Viewport,
-        layout::{self, Body, LayoutInputs, View},
+        layout::{self, Body, View},
         lines,
         presentation::{ACCENT, ColumnLayout, SPINNER_FRAMES, TuiWidth, WARNING, wrap_text},
         state::{SearchPhase, listing_key},
@@ -218,18 +218,6 @@ impl App {
             tall,
         }
     }
-    pub(super) fn row_budget_inputs(&self) -> LayoutInputs {
-        let b = self.bottom(&self.picks());
-        LayoutInputs {
-            height: self.area.height.into(),
-            splash: self.session.on_splash(),
-            filter_bar_open: self.controls.filter_bar_open(),
-            has_filter_chips: self.chips().width() > 0,
-            show_selection: b.selection.width() > 0,
-            status_rows_needed: layout::status_rows_needed(b.status.len(), b.tall),
-            ..LayoutInputs::default()
-        }
-    }
     fn prepare_table(&mut self) {
         if !self.table_visible() || self.table.is_some() {
             return;
@@ -315,6 +303,24 @@ impl App {
             .unwrap_or_default();
 
         let (copy, open) = self.link_availability();
+        let row_position = (!self.rows.is_empty()).then_some((self.cursor + 1, self.rows.len()));
+        let show_status = match (
+            self.rows.show_status(width),
+            self.rows.library_hidden_dominant(),
+        ) {
+            (Some(status), true) => {
+                lines::owned_show_banner(width, &status, self.rows.library_hidden)
+            }
+            (Some(status), false) => Line::raw(status.to_string()),
+            (None, true) if !self.session.on_splash() && self.session.failed().is_none() => {
+                lines::owned_banner(
+                    width,
+                    self.rows.library_hidden_title.as_deref(),
+                    self.rows.library_hidden,
+                )
+            }
+            (None, _) => Line::default(),
+        };
         Chrome {
             pane,
             details,
@@ -325,13 +331,10 @@ impl App {
                 self.jobs.indexers,
                 self.rows.library.as_deref(),
                 self.jobs.rescanning,
+                row_position,
             ),
             chips: self.chips(),
-            show_status: Line::raw(
-                self.rows
-                    .show_status(width)
-                    .map_or_else(String::new, |s| s.to_string()),
-            ),
+            show_status,
             summary: self.summary(),
             picks: self.picks(),
             copy,

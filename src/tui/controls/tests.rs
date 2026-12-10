@@ -357,7 +357,13 @@ fn browse_applies_only_with_categories_and_restores_mode_preferences_without_net
     let mut app = Main::new("Fixture S01");
     assert_eq!(app.filters.live().kind, KindFilter::Packs);
     app.controls.focus_results(true);
-    assert_eq!(app.key(Char('p')), Action::FiltersChanged);
+    assert_eq!(
+        app.key(Char('p')),
+        Action::ProtocolSortChanged {
+            protocol: ProtocolFilter::Any,
+            sort: SortOrder::Newest,
+        }
+    );
     assert_eq!(app.filters.live().protocol_filter, ProtocolFilter::Any);
     assert_eq!(app.filters.live().sort_order, SortOrder::Newest);
     assert_eq!(app.key(Char('s')), Action::FiltersChanged);
@@ -477,7 +483,13 @@ fn body_actions_and_footer_follow_rows_details_and_back_order() {
     );
     assert_eq!(app.hint(footer::Action::FocusQuery, facts), None);
     app.key(Down);
-    assert_eq!(app.key(Enter), Action::FiltersChanged);
+    assert_eq!(
+        app.key(Enter),
+        Action::ProtocolSortChanged {
+            protocol: ProtocolFilter::Usenet,
+            sort: SortOrder::Newest,
+        }
+    );
     assert_eq!(app.filters.live().protocol_filter, ProtocolFilter::Usenet);
     assert_eq!(app.hint(footer::Action::Back, facts), Some("close filters"));
     app.controls.focus_results(true);

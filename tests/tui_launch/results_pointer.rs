@@ -677,7 +677,7 @@ async fn a_release_on_a_row_selects_it_and_the_press_focuses_the_table() {
     f.press(KeyCode::Char('/'));
     f.press(KeyCode::Char('x'));
     assert!(f.query_focused());
-    let draft = f.paint()[..usize::from(y)].to_vec();
+    let draft = f.paint()[1..usize::from(y)].to_vec();
     f.pointer(Down(Left), PAD, y);
     assert!(
         !f.query_focused(),
@@ -686,7 +686,7 @@ async fn a_release_on_a_row_selects_it_and_the_press_focuses_the_table() {
     f.press(KeyCode::Char('j'));
     assert_eq!(f.details().as_deref(), Some("BIG0316"));
     f.pointer(Up(Left), PAD, y);
-    assert_eq!(f.paint()[..usize::from(y)], draft, "the draft stays");
+    assert_eq!(f.paint()[1..usize::from(y)], draft, "the draft stays");
     // A press off the table leaves the focus where it is.
     f.press(KeyCode::Char('/'));
     f.pointer(Down(Left), CONTENT, y + 38);

@@ -347,8 +347,15 @@ impl Controls {
                 return Action::Noop;
             }
             Choice::Protocol(value) => {
+                let old_sort = filters.sort_order;
                 filters.protocol_filter = value;
                 filters.derive_automatic(request);
+                if filters.sort_order != old_sort {
+                    return Action::ProtocolSortChanged {
+                        protocol: value,
+                        sort: filters.sort_order,
+                    };
+                }
             }
             Choice::Sort(value) => {
                 filters.sort_order = value;
