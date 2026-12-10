@@ -1,0 +1,256 @@
+use super::*;
+
+async fn batch(fake: &FakeProwlarr) -> TuiDriver {
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .size(150, 40)
+        .build();
+    landed(&mut driver, "3 of 5").await;
+    driver.type_text("ady");
+    driver
+}
+
+#[tokio::test]
+async fn bulk_and_single_pick_skip_ungrabbable_rows_without_posting() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .size(150, 40)
+        .build();
+    landed(&mut driver, "3 of 5").await;
+    driver.press_char('a');
+    let picked = driver.paint();
+    assert!(picked.contains("1 not grabbable skipped"));
+    assert!(row(&picked, "Flagged.Film").contains('▪') && row(&picked, "SECOND").contains('▪'));
+    assert!(row(&picked, "NOGUID").contains('–'));
+    driver.type_text("G ");
+    let skipped = driver.paint();
+    assert!(skipped.contains("cannot be grabbed"));
+    assert!(row(&skipped, "NOGUID").contains('–'));
+    assert!(fake.posts().is_empty());
+}
+
+#[tokio::test]
+async fn failed_first_grab_does_not_abort_batch_and_failed_marks_clear() {
+    let fake = FakeProwlarr::start().await;
+    {
+        let mut state = fake.lock();
+        state.fail_grab_guids.insert(FIRST.into());
+        state.grab_fail_message = "private upstream reply\x1b]52;c;fixture\x07".into();
+    }
+    let mut driver = batch(&fake).await;
+    let done = driver
+        .until("failed batch applied", |s| {
+            s.contains("Grab complete with failures") && !s.contains("grabbing —")
+        })
+        .await;
+    assert!(done.contains("1 grabbed · ✗ 1 failed"));
+    assert_eq!(fake.posts(), [post(1, FIRST), post(2, SECOND)]);
+    assert_eq!(driver.app.exit_code(), 1);
+    let report = driver.report_text();
+    assert!(report.starts_with("1 grabbed, 1 failed\n"));
+    assert!(report.contains("Flagged.Film.2012.1080p.GOOD"));
+    assert!(report.contains("HTTP 500"));
+    for forbidden in ["private upstream reply", "\x1b", "\x07"] {
+        assert!(!report.contains(forbidden) && !done.contains(forbidden));
+    }
+    driver.press(Enter);
+    assert!(!driver.paint().contains('▪'));
+    driver.press_char('D');
+    let log = driver.paint();
+    assert!(
+        log.contains("Session grab log") && log.contains("Total: 1 grabbed · 1 failed"),
+        "{log}"
+    );
+    driver.press(Esc);
+    assert!(!driver.paint().contains("Session grab log"));
+}
+
+#[tokio::test]
+async fn lost_ack_is_unknown_and_never_replayed_even_with_duplicate_pick() {
+    let fake = FakeProwlarr::start().await;
+    let guid = "https://tracker.invalid/download?passkey=fixture-private-guid";
+    {
+        let mut state = fake.lock();
+        state.lost_grab_guids.insert(guid.into());
+        let mut first = releases_default().remove(0);
+        first["guid"] = json!(guid);
+        state.search_payloads.insert("1".into(), json!([first,
+            {"title":"Another Listing","indexerId":1,"guid":guid,"protocol":"torrent","seeders":50}
+        ]));
+        state
+            .search_payloads
+            .insert("2".into(), json!([releases_default()[1]]));
+    }
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .size(150, 40)
+        .build();
+    landed(&mut driver, "3 of 3").await;
+    driver.type_text("ady");
+    let dialog = visible(&mut driver, "Grab complete with failures").await;
+    assert_eq!(fake.posts(), [post(1, guid), post(2, SECOND)]);
+    assert_eq!(driver.app.exit_code(), 1);
+    let report = driver.report_text();
+    for text in [dialog, report] {
+        let text_without_border = text.replace('│', " ");
+        let line = text_without_border
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(line.contains("outcome is unknown"), "{text}");
+        assert!(
+            line.contains("check Prowlarr history before retrying"),
+            "{text}"
+        );
+        assert!(!line.contains("fixture-private-guid"));
+    }
+}
+
+#[tokio::test]
+async fn grab_progress_can_hide_reopen_and_animate_then_clear_marks_after_resort() {
+    let fake = FakeProwlarr::start().await;
+    let hold = Gate::new();
+    fake.lock().grab_gate = Some(hold.clone());
+    let mut driver = batch(&fake).await;
+    recorded("first POST", || fake.posts().len() == 1).await;
+    let sending = visible(&mut driver, "sending").await;
+    driver.tick_after(Duration::from_secs(1));
+    assert_ne!(row(&sending, "sending"), row(&driver.paint(), "sending"));
+    driver.press(Esc);
+    assert!(!driver.paint().contains("Esc hides this"));
+    driver.press_char('s');
+    driver.press_char('d');
+    assert!(driver.paint().contains("Esc hides this"));
+    hold.release();
+    let done = driver
+        .until("successful batch applied", |s| {
+            s.contains("2 grabbed") && !s.contains("Grab complete") && !s.contains("grabbing —")
+        })
+        .await;
+    assert!(
+        !done.contains("Esc hides this") && !done.contains('▪'),
+        "{done}"
+    );
+    assert_eq!(fake.posts(), [post(1, FIRST), post(2, SECOND)]);
+    driver.tick_after(Duration::from_secs(3));
+    let final_screen = driver.paint();
+    driver.tick_after(Duration::from_secs(4));
+    assert_eq!(driver.paint(), final_screen);
+}
+
+#[tokio::test]
+async fn quit_choices_keep_working_wait_or_drop_only_unstarted_grabs() {
+    for choice in ["keep", "wait", "now"] {
+        let fake = FakeProwlarr::start().await;
+        let hold = Gate::new();
+        fake.lock().grab_gate = Some(hold.clone());
+        let mut driver = batch(&fake).await;
+        recorded("in-flight POST", || fake.posts().len() == 1).await;
+        visible(&mut driver, "sending").await;
+        driver.press_ctrl('q');
+        let guard = driver.paint();
+        assert!(
+            guard.contains("1 request in flight · 1 queued") && guard.contains("keep working"),
+            "{guard}"
+        );
+        driver.press(Esc);
+        assert!(driver.paint().contains("Esc hides this"));
+        driver.press_char('q');
+        assert!(driver.paint().contains("keep working"));
+        if choice == "now" {
+            driver.press_char('q');
+        } else {
+            driver.press(Enter);
+            if choice == "keep" {
+                driver.press_char('q');
+                driver.press(Esc);
+            }
+        }
+        assert!(
+            !driver.app.exiting(),
+            "{choice}: first request is still held"
+        );
+        assert_eq!(fake.posts(), [post(1, FIRST)]);
+        hold.release();
+        if choice == "keep" {
+            visible(&mut driver, "2 grabbed").await;
+            assert!(!driver.app.exiting());
+        } else {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !driver.app.exiting() {
+                    driver.app.update().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        if choice == "now" {
+            assert_eq!(fake.posts(), [post(1, FIRST)]);
+            assert_eq!(driver.app.exit_code(), 1);
+            assert_eq!(
+                driver.report_text(),
+                "1 grabbed, 0 failed, 1 not sent\n  not sent (quit before their turn): 2\n"
+            );
+        } else {
+            assert_eq!(fake.posts(), [post(1, FIRST), post(2, SECOND)]);
+            assert_eq!(driver.app.exit_code(), 0);
+            assert_eq!(driver.report_text(), "2 grabbed, 0 failed\n");
+        }
+    }
+}
+
+#[tokio::test]
+async fn shared_grab_target_is_deduplicated_within_each_explicit_batch() {
+    for fail in [false, true] {
+        let fake = FakeProwlarr::start().await;
+        {
+            let mut state = fake.lock();
+            state.search_payloads.insert("1".into(), json!([
+                {"title":"First Movie 2010","indexerId":1,"guid":"shared","protocol":"torrent","seeders":50},
+                {"title":"Second Movie 2010","indexerId":1,"guid":"shared","protocol":"torrent","seeders":40}
+            ]));
+            state.search_payloads.insert("2".into(), json!([]));
+            if fail {
+                state.fail_grab_guids.insert("shared".into());
+            }
+        }
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query("movie")
+            .size(150, 40)
+            .build();
+        landed(&mut driver, "2 of 2").await;
+        for confirmed in 0..2 {
+            driver.type_text("ad");
+            let confirm = driver.paint();
+            assert!(confirm.contains("shares a Prowlarr target"), "{confirm}");
+            assert_eq!(fake.posts().len(), confirmed);
+            driver.press_char('y');
+            if fail {
+                driver
+                    .until("failed batch applied", |s| {
+                        s.contains("Grab complete with failures") && !s.contains("grabbing —")
+                    })
+                    .await;
+                driver.press(Enter);
+            } else {
+                driver
+                    .until("successful batch applied", |s| {
+                        s.contains("✓ 1 grabbed")
+                            && !s.contains("Grab complete")
+                            && !s.contains("grabbing —")
+                    })
+                    .await;
+            }
+            assert_eq!(fake.posts(), vec![post(1, "shared"); confirmed + 1]);
+            assert!(!driver.paint().contains('▪'));
+        }
+        assert_eq!(
+            driver
+                .report_text()
+                .matches("shares a Prowlarr target")
+                .count(),
+            2
+        );
+    }
+}
