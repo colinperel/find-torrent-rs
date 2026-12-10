@@ -1,0 +1,741 @@
+mod tui_harness;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use crossterm::event::KeyCode;
+use find_torrent::{titles::KindFilter, tui::links::LinkSession};
+use serde_json::json;
+use std::{fs, time::Duration};
+use tui_harness::{
+    TuiDriver, fixtures,
+    server::{FakeProwlarr, Gate},
+};
+
+fn result_at_cursor(tui: &mut TuiDriver) -> String {
+    use ratatui::style::Modifier;
+    let buffer = tui.buffer();
+    let area = buffer.area;
+    (0..area.height)
+        .find(|&y| {
+            (0..area.width)
+                .filter(|&x| buffer[(x, y)].modifier.contains(Modifier::REVERSED))
+                .count()
+                > usize::from(area.width) / 2
+        })
+        .map(|y| (0..area.width).map(|x| buffer[(x, y)].symbol()).collect())
+        .expect("expected painted result cursor")
+}
+
+fn osc52(text: &str, passthrough: bool) -> String {
+    let bare = format!("\x1b]52;c;{}\x07", STANDARD.encode(text));
+    if passthrough {
+        format!("{bare}\x1bPtmux;\x1b{bare}\x1b\\")
+    } else {
+        bare
+    }
+}
+
+#[tokio::test]
+async fn links_are_gated_by_details_and_vetted_per_listing() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("links")
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    tui.press_char('z');
+    assert!(result_at_cursor(&mut tui).contains("MAGNET"));
+    for ch in ['c', 'o'] {
+        tui.press_char(ch);
+    }
+    assert!(!tui.footer().contains("c copy") && !tui.footer().contains("o open"));
+    assert!(tui.osc.is_empty() && tui.opened_urls.is_empty());
+    tui.press(KeyCode::Enter);
+    assert!(tui.footer().contains("c copy") && tui.footer().contains("o open"));
+    tui.press_char('c');
+    assert_eq!(tui.osc_text(), osc52("magnet:?xt=urn:btih:LNK1", false));
+    assert!(tui.paint().contains("passkey"));
+    tui.press_char('o');
+    assert_eq!(tui.opened_urls, ["https://tracker.example/details/1"]);
+    for (title, copy) in [("PROXIED", None), ("DIRECT", Some(fixtures::DIRECT_URL))] {
+        tui.clear_io();
+        tui.press_char('j');
+        assert!(result_at_cursor(&mut tui).contains(title));
+        let footer = tui.footer();
+        assert_eq!(footer.contains("c copy"), copy.is_some());
+        assert!(!footer.contains("o open"));
+        tui.press_char('c');
+        tui.press_char('o');
+        assert!(tui.opened_urls.is_empty());
+        assert_eq!(
+            tui.osc_text(),
+            copy.map_or_else(String::new, |url| osc52(url, false))
+        );
+        let screen = tui.paint();
+        for secret in [
+            "btih:LNK1",
+            "SECRETPASS",
+            "javascript:",
+            "https://tracker.example/",
+        ] {
+            assert!(!screen.contains(secret));
+        }
+    }
+    assert!(server.posts().is_empty());
+}
+
+#[tokio::test]
+async fn copy_payloads_and_open_fallback_depend_on_the_terminal_session() {
+    let server = FakeProwlarr::start().await;
+    let page = "https://tracker.example/details/1";
+    for (ssh, tmux) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut tui = TuiDriver::builder(&server.url)
+            .query("links")
+            .size(140, 40)
+            .links(LinkSession { ssh, tmux })
+            .open_fails(true)
+            .build();
+        tui.wait_loaded().await;
+        tui.press(KeyCode::Enter);
+        tui.press_char('c');
+        assert_eq!(
+            tui.osc_text(),
+            osc52("magnet:?xt=urn:btih:LNK1", ssh || tmux)
+        );
+        assert!(tui.paint().contains("sent to the terminal clipboard"));
+        tui.clear_io();
+        assert_eq!(tui.footer().contains("o copy page"), ssh);
+        assert_eq!(tui.footer().contains("o open"), !ssh);
+        tui.press_char('o');
+        assert_eq!(tui.opened_urls, if ssh { vec![] } else { vec![page] });
+        assert_eq!(tui.osc_text(), osc52(page, ssh || tmux));
+        let screen = tui.paint();
+        let notice = screen
+            .lines()
+            .filter_map(|line| line.split_once('│'))
+            .filter_map(|(_, text)| text.rsplit_once('│'))
+            .map(|(text, _)| text.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(notice.contains("paste it into a browser"), "{screen}");
+        assert!(!screen.contains(page));
+    }
+}
+
+#[tokio::test]
+async fn navigation_and_pick_all_stay_local_and_skip_rows_without_targets() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("movie")
+        .size(120, 34)
+        .build();
+    tui.wait_loaded().await;
+    let calls = server.raw_search_calls();
+    assert!(result_at_cursor(&mut tui).contains("GOOD"));
+    tui.press_char('j');
+    assert!(result_at_cursor(&mut tui).contains("SECOND"));
+    tui.press_char('k');
+    assert!(result_at_cursor(&mut tui).contains("GOOD"));
+    tui.press_char('G');
+    let bottom = result_at_cursor(&mut tui);
+    tui.press_ctrl('u');
+    assert!(result_at_cursor(&mut tui).contains("GOOD"));
+    tui.press_ctrl('d');
+    assert_eq!(result_at_cursor(&mut tui), bottom);
+    tui.press_char('g');
+    tui.press_char(' ');
+    assert!(result_at_cursor(&mut tui).contains("SECOND"));
+    assert!(tui.paint().contains("1 selected"));
+    tui.press(KeyCode::Esc);
+    assert!(tui.paint().contains("1 selected"));
+    tui.press_char('a');
+    let selected = tui.paint();
+    assert!(selected.contains("not grabbable skipped"), "{selected}");
+    assert!(selected.contains("2 selected"), "{selected}");
+    tui.press_char('A');
+    let cleared = tui.paint();
+    assert!(!cleared.contains("2 selected"));
+    assert!(cleared.contains("selection cleared"));
+    assert_eq!(server.raw_search_calls(), calls);
+    assert!(server.posts().is_empty());
+}
+
+fn query_row(tui: &mut TuiDriver) -> String {
+    tui.lines().remove(1)
+}
+
+fn submit(tui: &mut TuiDriver, query: &str) {
+    tui.press_char('/');
+    tui.paste(query);
+    tui.press(KeyCode::Enter);
+}
+
+#[tokio::test]
+async fn printable_bindings_are_text_in_every_editor_and_control_g_is_back() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("movie")
+        .size(190, 40)
+        .build();
+    tui.wait_loaded().await;
+    let calls = server.raw_search_calls();
+    let printable = "jkgGz aAdD0Lcofpslxemvtb+-r/?q";
+    tui.press_char('/');
+    tui.type_text(printable);
+    assert!(query_row(&mut tui).contains(printable));
+    assert!(!tui.app.exiting());
+    assert!(tui.footer().contains("enter search"));
+    tui.press_ctrl('g');
+    tui.press_char('f');
+    tui.type_text(printable);
+    // End then Home expose the two ends of the scrolled categories editor.
+    assert!(tui.paint().contains("+-r/?q"));
+    tui.press(KeyCode::Home);
+    assert!(tui.paint().contains("jkgGz aAdD"));
+    tui.press_ctrl('g');
+    tui.press_ctrl('f');
+    tui.type_text(printable);
+    assert!(tui.paint().contains("+-r/?q"));
+    assert!(tui.paint().contains("title"));
+    assert!(!tui.paint().contains("Grab 1 release?"));
+    assert!(!tui.app.exiting());
+    assert_eq!(server.raw_search_calls(), calls);
+    assert!(server.posts().is_empty());
+    assert!(tui.osc.is_empty() && tui.opened_urls.is_empty());
+}
+
+#[tokio::test]
+async fn back_closes_dropdown_bar_and_details_one_step_at_a_time() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("rich")
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    tui.press(KeyCode::Enter);
+    assert!(tui.paint().contains("infohash  RRRR"));
+    tui.press_char('f');
+    for key in [KeyCode::Tab, KeyCode::Tab, KeyCode::Enter, KeyCode::Down] {
+        tui.press(key);
+    }
+    assert!(tui.footer().contains("close dropdown"));
+    tui.press_ctrl('g');
+    assert!(tui.footer().contains("close filters"));
+    assert!(tui.paint().contains("protocol: torrent"));
+    tui.press(KeyCode::Esc);
+    assert!(tui.footer().contains("close details"));
+    assert!(!tui.paint().contains("protocol: torrent"));
+    tui.press(KeyCode::Esc);
+    assert!(!tui.paint().contains("infohash  RRRR"));
+    let before = server.searches();
+    server.set_fail_searches(1);
+    submit(&mut tui, "other");
+    tui.until("replacement failed", |screen| {
+        screen.contains("search failed")
+    })
+    .await;
+    assert!(tui.footer().contains("restore results"));
+    tui.press(KeyCode::Esc);
+    assert!(query_row(&mut tui).contains("rich"));
+    assert_eq!(server.searches(), before + 1);
+    let gate = Gate::new();
+    server.lock().search_gate = Some(gate);
+    submit(&mut tui, "again");
+    assert!(tui.footer().contains("cancel search"));
+    tui.press_ctrl('g');
+    assert!(query_row(&mut tui).contains("rich"));
+    assert!(tui.paint().contains("previous results restored"));
+}
+
+#[tokio::test]
+async fn grab_progress_can_hide_and_reopen_while_a_search_completes_independently() {
+    let server = FakeProwlarr::start().await;
+    let grab = Gate::new();
+    let search = Gate::new();
+    server.lock().grab_gate = Some(grab.clone());
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("grabbable")
+        .size(120, 40)
+        .build();
+    tui.wait_loaded().await;
+    for ch in ['a', 'd'] {
+        tui.press_char(ch);
+    }
+    assert!(tui.paint().contains("Grab 2 releases?"));
+    tui.press(KeyCode::Enter);
+    assert!(server.posts().is_empty());
+    for ch in ['d', 'y'] {
+        tui.press_char(ch);
+    }
+    tui.until("progress sent", |screen| screen.contains("sending"))
+        .await;
+    tui.press(KeyCode::Esc);
+    server.lock().search_gate = Some(search.clone());
+    submit(&mut tui, "other");
+    let waiting = tui.paint();
+    assert!(
+        waiting.contains("searching") && waiting.contains("grabbing"),
+        "{waiting}"
+    );
+    assert!(tui.footer().contains("d progress"));
+    tui.press_char('d');
+    assert!(tui.paint().contains("batch keeps running"));
+    tui.press(KeyCode::Esc);
+    grab.release();
+    // A running search paints progress in place of the stored result, so
+    // observe completion via its notification. After the search lands, the
+    // newer grab result must be the visible status without another POST.
+    let completed = tui
+        .until("grab done during replacement", |screen| {
+            screen.contains("selection cleared")
+        })
+        .await;
+    assert!(
+        completed.contains("searching") && tui.footer().contains("cancel search"),
+        "{completed}"
+    );
+    assert!(!tui.footer().contains("d progress"));
+    search.release();
+    let landed = tui.wait_loaded().await;
+    assert!(landed.contains("2 grabbed"), "{landed}");
+    tui.press_char('D');
+    assert!(tui.paint().contains("Flagged.Film.2012.1080p.GOOD"));
+    assert!(tui.paint().contains("Movie.2012.720p.SECOND"));
+    tui.press(KeyCode::Enter);
+    assert!(!tui.paint().contains("Flagged.Film.2012.1080p.GOOD"));
+    let posts = server.posts();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["guid"], "magnet:?xt=urn:btih:AAAA");
+    assert_eq!(posts[1]["guid"], "magnet:?xt=urn:btih:BBBB");
+    assert_eq!(server.search_queries(), ["grabbable", "other"]);
+}
+
+#[tokio::test]
+async fn history_picker_casefolds_preserves_draft_and_executes_the_highlight() {
+    let server = FakeProwlarr::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let history = root.path().join("history.json");
+    std::fs::write(
+        &history,
+        r#"["Straße Classic","STRASSE [today]","unrelated"]"#,
+    )
+    .unwrap();
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("movie")
+        .history(history)
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    let calls = server.searches();
+    tui.press_char('/');
+    tui.paste("  strasse ");
+    tui.press_ctrl('r');
+    let picker = tui.paint();
+    assert!(
+        picker.contains("Search history")
+            && picker.contains("Straße Classic")
+            && picker.contains("STRASSE [today]"),
+        "{picker}"
+    );
+    assert!(!picker.contains("unrelated"));
+    tui.press(KeyCode::Down);
+    tui.press(KeyCode::Up);
+    tui.press(KeyCode::Esc);
+    assert!(query_row(&mut tui).contains("  strasse"));
+    assert!(tui.footer().contains("enter search"));
+    assert_eq!(server.searches(), calls);
+    tui.press(KeyCode::Esc);
+    tui.press_ctrl('r');
+    assert!(tui.paint().contains("Search history"));
+    // From newest (movie) through unrelated to the two matching entries.
+    tui.press_ctrl('n');
+    tui.press_ctrl('n');
+    tui.press_ctrl('n');
+    tui.press_ctrl('p');
+    tui.press(KeyCode::Tab);
+    tui.press(KeyCode::Enter);
+    tui.wait_loaded().await;
+    assert!(query_row(&mut tui).contains("STRASSE [today]"));
+    assert_eq!(server.search_queries(), ["movie", "STRASSE [today]"]);
+}
+
+#[tokio::test]
+async fn help_scrolls_dismisses_and_quit_remains_a_body_binding() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("movie")
+        .size(80, 24)
+        .build();
+    tui.wait_loaded().await;
+    tui.press_char('?');
+    let top = tui.paint();
+    assert!(top.contains("Keyboard shortcuts"));
+    tui.press(KeyCode::End);
+    let end = tui.paint();
+    assert_ne!(top, end);
+    assert!(end.contains("Not grabbable"));
+    tui.press(KeyCode::Enter);
+    assert!(!tui.paint().contains("Keyboard shortcuts"));
+    tui.press_char('?');
+    tui.press(KeyCode::Esc);
+    assert!(!tui.paint().contains("Keyboard shortcuts"));
+    tui.press_char('q');
+    assert!(tui.app.exiting());
+}
+
+#[tokio::test]
+async fn folded_encode_picks_keep_their_numbers_and_send_only_the_confirmed_targets() {
+    let server = FakeProwlarr::start().await;
+    let gate = Gate::new();
+    server.lock().grab_gate = Some(gate.clone());
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("links")
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    let requests = server.raw_search_calls();
+    tui.press_char('z');
+    tui.press_char('j');
+    let alternate = result_at_cursor(&mut tui);
+    assert!(alternate.contains("PROXIED"));
+    let position = alternate.split_whitespace().next().unwrap();
+    tui.press_char(' ');
+    assert!(result_at_cursor(&mut tui).contains("DIRECT"));
+    tui.press_char('g');
+    tui.press_char('z');
+    assert!(tui.paint().contains("1 alt picked"));
+    tui.press_char(' ');
+    tui.press_char('d');
+    let confirm = tui.paint();
+    assert!(confirm.contains("Grab 2 releases?"));
+    let folded_label = "1.1  Links.Film.2012.1080p.PROXIED";
+    assert!(confirm.contains(folded_label), "{confirm}");
+    assert!(!confirm.contains("Links.Film.2012.1080p.DIRECT"));
+    assert!(server.posts().is_empty());
+    tui.press_char('y');
+    tui.until("grab running", |screen| screen.contains("sending"))
+        .await;
+    tui.press(KeyCode::Esc);
+    tui.press_char('g');
+    tui.press_char('z');
+    let expanded = tui.paint();
+    let alternate = expanded
+        .lines()
+        .find(|row| row.contains("PROXIED"))
+        .unwrap();
+    assert_eq!(alternate.split_whitespace().next(), Some(position));
+    assert!(alternate.contains('▪'));
+    tui.press_char('d');
+    assert!(tui.paint().contains(folded_label));
+    tui.press(KeyCode::Esc);
+    gate.release();
+    tui.until("batch completed", |screen| screen.contains("2 grabbed"))
+        .await;
+    let posts = server.posts();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["guid"], "magnet:?xt=urn:btih:LNK1");
+    assert_eq!(posts[1]["guid"], "https://tracker.example/details/2");
+    assert_eq!(server.raw_search_calls(), requests);
+}
+
+#[tokio::test]
+async fn hiding_and_refiltering_keeps_picks_and_clear_restores_browse_cue() {
+    let server = FakeProwlarr::start().await;
+    let root = tempfile::tempdir().unwrap();
+    fixtures::make_library(root.path());
+    let mut tui = TuiDriver::builder(&server.url)
+        .browse(true)
+        .categories(&[2000])
+        .library_root(root.path())
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    tui.until("browse library cue", |screen| {
+        screen.contains("1 already in library — l hides them")
+    })
+    .await;
+    let requests = server.raw_search_calls();
+    assert!(result_at_cursor(&mut tui).contains("GOOD"));
+    tui.press_char(' ');
+    assert!(tui.paint().contains("1 selected"));
+    assert!(!tui.paint().contains("l hides them"));
+    tui.press_char('l');
+    assert!(!tui.paint().contains("GOOD"));
+    tui.press_char('l');
+    assert!(
+        tui.paint()
+            .lines()
+            .any(|row| row.contains('▪') && row.contains("GOOD"))
+    );
+    tui.press_ctrl('f');
+    tui.type_text("SECOND");
+    assert!(!tui.paint().contains("GOOD"));
+    tui.press(KeyCode::Esc);
+    tui.press_char('0');
+    assert!(
+        tui.paint()
+            .lines()
+            .any(|row| row.contains('▪') && row.contains("GOOD"))
+    );
+    tui.press_char('A');
+    assert!(tui.paint().contains("1 already in library — l hides them"));
+    assert!(!tui.paint().contains("1 selected"));
+    assert_eq!(server.raw_search_calls(), requests);
+    assert!(server.posts().is_empty());
+}
+
+#[tokio::test]
+async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("Severance S02")
+        .kind(KindFilter::All)
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    let requests = server.raw_search_calls();
+    for (key, label) in [
+        ('p', "protocol any"),
+        ('s', "Size▼"),
+        ('x', "showing suspect"),
+        ('e', "showing foreign"),
+        ('m', "packs"),
+        ('v', "2160p"),
+    ] {
+        tui.press_char(key);
+        let screen = tui.paint();
+        assert!(screen.contains(label), "{key}: {screen}");
+    }
+    tui.press_char('l');
+    assert!(!tui.paint().contains("showing in-library"));
+    tui.press_char('0');
+    tui.press_char('t');
+    assert!(tui.paint().contains("all seasons") || tui.paint().contains("every season"));
+    tui.press_char('L');
+    assert!(tui.paint().contains("library check is not configured"));
+    assert_eq!(server.raw_search_calls(), requests);
+    tui.press_char('r');
+    tui.wait_loaded().await;
+    assert_eq!(server.search_queries(), ["Severance S02", "Severance S02"]);
+    tui.press_char('b');
+    assert!(query_row(&mut tui).contains("Severance S02"));
+    tui.press(KeyCode::Enter);
+    assert!(tui.paint().contains("browse requires categories"));
+    tui.type_text("movies");
+    tui.press(KeyCode::Enter);
+    tui.wait_loaded().await;
+    let calls = server.search_params();
+    assert_eq!(calls.len(), 3);
+    assert!(calls[2].get("query").is_none_or(|query| query == &[""]));
+    assert_eq!(calls[2]["categories"], ["2000"]);
+    assert!(server.posts().is_empty());
+}
+
+#[tokio::test]
+async fn show_count_changes_use_cached_rows() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("big")
+        .size(120, 30)
+        .build();
+    let baseline = tui.wait_loaded().await;
+    let calls = server.raw_search_calls();
+    let count = |screen: &str| -> usize {
+        screen
+            .lines()
+            .find_map(|line| {
+                let (n, _) = line.trim().split_once(" of ")?;
+                n.parse().ok()
+            })
+            .unwrap()
+    };
+    let initial = count(&baseline);
+    tui.press_char('+');
+    let widened = count(&tui.paint());
+    assert!(widened > initial);
+    tui.press_char('-');
+    assert!(count(&tui.paint()) < widened);
+    assert_eq!(server.raw_search_calls(), calls);
+}
+
+#[tokio::test]
+async fn up_next_shows_schedule_cancels_a_ready_queue_and_opens_cached_results() {
+    let server = FakeProwlarr::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let show = root.path().join("TV Shows/Alpha");
+    fs::create_dir_all(&show).unwrap();
+    fs::create_dir_all(root.path().join("Movies")).unwrap();
+    fs::write(show.join("Alpha S01E01.mkv"), []).unwrap();
+    {
+        let mut state = server.lock();
+        state.indexer_payload = Some(json!([{"id":1,"name":"Fixture","enable":true}]));
+        state.tvmaze_catalog = vec![
+            json!({"id":7,"name":"Alpha","status":"Running","_embedded":{"episodes":[
+                {"season":1,"number":1,"airdate":"2020-01-01"},
+                {"season":1,"number":2,"airdate":"2020-01-02"},
+            {"season":1,"number":3,"airdate":"2099-01-01"}
+            ]}}),
+        ];
+        state.search_payloads.insert("1".into(), json!([
+            {"title":"Alpha S01E02 1080p WEB-DL ENG","protocol":"torrent","seeders":30,"guid":"good","indexerId":1},
+            {"title":"Alpha S01E04 2160p WEB-DL ENG","protocol":"torrent","seeders":100,"guid":"other","indexerId":1}
+        ]));
+    }
+    let mut tui = TuiDriver::builder(&server.url)
+        .library_root(root.path())
+        .tvmaze(server.tvmaze_url())
+        .size(120, 40)
+        .build();
+    tui.until("indexed fixture", |screen| {
+        screen.contains("library index ready")
+    })
+    .await;
+    tui.press_ctrl('n');
+    assert!(tui.paint().contains("Up Next"));
+    tui.press_char('r');
+    let schedule = tui
+        .until("schedule checked", |screen| {
+            screen.contains("Schedule check complete")
+        })
+        .await;
+    assert!(schedule.contains("ready S01E02"));
+    tui.press_char('i');
+    let details = tui.paint();
+    assert!(
+        details.contains("Alpha · Esc back") && details.contains("2099-01-01"),
+        "{details}"
+    );
+    tui.press(KeyCode::Esc);
+    assert!(server.posts().is_empty() && server.raw_search_calls().is_empty());
+    let gate = Gate::new();
+    server.lock().search_gate = Some(gate.clone());
+    let started = server.search_started.notified();
+    tui.press_char('a');
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap();
+    tui.press(KeyCode::Esc);
+    assert!(tui.paint().contains("Search cancelled"));
+    gate.release();
+    tui.press_char('a');
+    tui.until("ready search completed", |screen| {
+        screen.contains("Search complete")
+    })
+    .await;
+    let query_count = server.raw_search_calls().len();
+    tui.press(KeyCode::Enter);
+    assert!(query_row(&mut tui).contains("Alpha S01E02"));
+    let cached = tui.paint();
+    assert!(cached.contains("1 not exact episode"), "{cached}");
+    assert!(!cached.contains("S01E04"));
+    assert_eq!(server.raw_search_calls().len(), query_count);
+    assert!(server.posts().is_empty());
+    assert!(
+        server
+            .lock()
+            .requests
+            .iter()
+            .filter(|r| r.path.starts_with("/tvmaze/"))
+            .all(|r| !r.headers.contains_key("x-api-key"))
+    );
+}
+
+#[tokio::test]
+async fn completed_grab_survives_failed_replacement_restore_and_cancel() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("grabbable")
+        .size(80, 24)
+        .build();
+    tui.wait_loaded().await;
+    let grab = Gate::new();
+    let search = Gate::new();
+    server.lock().grab_gate = Some(grab.clone());
+    server.lock().search_gate = Some(search.clone());
+    server.set_fail_searches(1);
+    let started = server.grab_started.notified();
+    for ch in ['a', 'd', 'y'] {
+        tui.press_char(ch);
+    }
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap();
+    assert!(tui.paint().contains("Grabbing…"));
+    tui.press(KeyCode::Esc);
+    submit(&mut tui, "replacement");
+    assert!(tui.footer().contains("cancel"));
+    grab.release();
+    tui.until("foreground completed the grab", |screen| {
+        screen.contains("selection cleared")
+    })
+    .await;
+    search.release();
+    let failure = tui
+        .until("replacement failed", |screen| {
+            screen.contains("search failed")
+        })
+        .await;
+    assert!(failure.contains("✓ 2 grabbed"), "{failure}");
+    tui.press(KeyCode::Esc);
+    assert!(tui.paint().contains("✓ 2 grabbed"));
+    assert!(query_row(&mut tui).contains("grabbable"));
+    server.lock().search_gate = Some(Gate::new());
+    submit(&mut tui, "cancelled replacement");
+    tui.press_ctrl('g');
+    let restored = tui.paint();
+    assert!(restored.contains("✓ 2 grabbed"), "{restored}");
+    assert!(
+        restored.contains("search cancelled") || restored.contains("previous results restored")
+    );
+    assert_eq!(server.posts().len(), 2);
+}
+
+#[tokio::test]
+async fn failed_grab_status_and_report_are_safe_at_narrow_widths() {
+    let server = FakeProwlarr::start().await;
+    {
+        let mut state = server.lock();
+        state
+            .fail_grab_guids
+            .insert("magnet:?xt=urn:btih:AAAA".to_owned());
+        state.grab_fail_message = "private-upstream-body".to_owned();
+    }
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("grabbable")
+        .size(80, 24)
+        .build();
+    tui.wait_loaded().await;
+    for ch in ['a', 'd', 'y'] {
+        tui.press_char(ch);
+    }
+    let complete = tui
+        .until("failed batch completed", |screen| {
+            screen.contains("Grab complete with failures")
+        })
+        .await;
+    assert!(complete.contains("HTTP 500"), "{complete}");
+    assert!(!complete.contains("private-upstream-body"));
+    assert_eq!(server.posts().len(), 2);
+    tui.until("foreground completed the grab", |screen| {
+        screen.contains("selection cleared")
+    })
+    .await;
+    tui.press(KeyCode::Enter);
+    let screen = tui.paint();
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains("1 grabbed") && line.contains("1 failed")),
+        "{screen}"
+    );
+    assert!(!screen.contains("2 selected"));
+    tui.press_char('D');
+    let report = tui.paint();
+    assert!(
+        report.contains("Session grab log") && report.contains("HTTP 500"),
+        "{report}"
+    );
+    assert!(!report.contains("private-upstream-body"));
+    tui.press_char('D');
+    assert!(!tui.paint().contains("Session grab log"));
+    assert_eq!(server.posts().len(), 2);
+}
