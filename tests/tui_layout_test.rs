@@ -15,10 +15,6 @@ fn header(screen: &str) -> &str {
         .unwrap_or_else(|| panic!("no results header:\n{screen}"))
 }
 
-fn resize(tui: &mut TuiDriver, width: u16, height: u16) {
-    tui.resize(width, height);
-}
-
 fn assert_bounded(tui: &mut TuiDriver, width: u16, height: u16) {
     let buffer = tui.buffer();
     assert_eq!((buffer.area.width, buffer.area.height), (width, height));
@@ -47,7 +43,7 @@ async fn responsive_headers_keep_their_columns_when_sorting() {
         tui.wait_loaded().await;
         let outbound = server.raw_search_calls();
         for width in [60, 72, 80, 99, 100, 110, 119, 120, 121, 130, 160, 190, 240] {
-            resize(&mut tui, width, 34);
+            tui.resize(width, 34);
             let screen = tui.paint();
             let columns = header(&screen);
             assert_eq!(
@@ -99,7 +95,7 @@ async fn rich_details_preserve_metadata_and_table_sizes_stay_compact() {
             .build();
         tui.wait_loaded().await;
         for width in [80, 120] {
-            resize(&mut tui, width, 40);
+            tui.resize(width, 40);
             let table = tui.paint();
             assert!(table.contains("18.6G"), "{table}");
             assert!(!table.contains("GiB"), "{table}");
@@ -217,7 +213,7 @@ async fn tall_details_scroll_under_a_steady_footer_then_restore_the_cursor() {
         assert!(tui.paint().contains("HASH-END"));
         for height in [8, 11, 12, 13, 14, 15, 20, 24, 30, 40, 50] {
             for width in [80, 120] {
-                resize(&mut tui, width, height);
+                tui.resize(width, height);
                 assert_bounded(&mut tui, width, height);
             }
         }
@@ -266,7 +262,7 @@ async fn modal_widths_follow_resize_without_restarting_the_workflow() {
     tui.press_char('a');
     tui.press_char('d');
     for width in [120, 80, 60, 120] {
-        resize(&mut tui, width, 40);
+        tui.resize(width, 40);
         assert_dialog(
             &mut tui,
             width,
@@ -283,7 +279,7 @@ async fn modal_widths_follow_resize_without_restarting_the_workflow() {
     tui.until("request in flight", |screen| screen.contains("sending"))
         .await;
     for width in [120, 80, 120] {
-        resize(&mut tui, width, 40);
+        tui.resize(width, 40);
         assert_dialog(
             &mut tui,
             width,
@@ -297,7 +293,7 @@ async fn modal_widths_follow_resize_without_restarting_the_workflow() {
         .await;
     tui.press_char('D');
     for width in [120, 80, 120] {
-        resize(&mut tui, width, 40);
+        tui.resize(width, 40);
         assert_dialog(
             &mut tui,
             width,
@@ -313,7 +309,7 @@ async fn modal_widths_follow_resize_without_restarting_the_workflow() {
             tui.press_char('?');
         }
         for width in [120, 80, 120] {
-            resize(&mut tui, width, 40);
+            tui.resize(width, 40);
             let expected = if key {
                 (usize::from(width) * 96 / 100).min(96)
             } else {
@@ -415,7 +411,7 @@ async fn dune_title_vectors_keep_years_services_and_release_groups() {
             .build();
         tui.wait_loaded().await;
         for (width, expected) in [(80, narrow), (120, wide)] {
-            resize(&mut tui, width, 34);
+            tui.resize(width, 34);
             let screen = tui.paint();
             let first = header(&screen);
             let row = screen
@@ -511,7 +507,7 @@ async fn filter_grid_places_twelve_tab_stops_and_retains_drafts_on_resize() {
     tui.press_ctrl('f');
     tui.type_text("Rich");
     for (width, height) in [(60, 12), (79, 24), (80, 24), (100, 30), (120, 40), (80, 24)] {
-        resize(&mut tui, width, height);
+        tui.resize(width, height);
         assert_bounded(&mut tui, width, height);
         assert!(tui.paint().contains("movies"));
         assert!(tui.paint().contains("Rich"));
@@ -533,7 +529,7 @@ async fn age_cells_keep_their_right_gutter_across_sort_and_height_changes() {
     tui.wait_loaded().await;
     tui.press_char('z');
     for width in [72, 80, 100, 120, 190] {
-        resize(&mut tui, width, 34);
+        tui.resize(width, 34);
         for _ in 0..3 {
             let screen = tui.paint();
             let h = header(&screen);
@@ -585,7 +581,7 @@ async fn query_edit_caret_and_result_cursor_survive_resize() {
     tui.press(KeyCode::Left);
     tui.press(KeyCode::Left);
     for (width, height) in [(80, 13), (60, 12), (120, 30)] {
-        resize(&mut tui, width, height);
+        tui.resize(width, height);
         assert_bounded(&mut tui, width, height);
         assert!(tui.lines()[1].contains("draft beta"));
         assert!(tui.footer().contains("enter search"));
@@ -636,7 +632,7 @@ async fn wide_quality_and_indexer_cells_use_the_extra_room_without_repeating_tit
         .build();
     tui.wait_loaded().await;
     for width in [160, 240] {
-        resize(&mut tui, width, 30);
+        tui.resize(width, 30);
         let screen = tui.paint();
         let h = header(&screen);
         let listing = screen.lines().skip_while(|&line| line != h).nth(1).unwrap();
@@ -668,7 +664,7 @@ async fn the_footer_separates_bold_key_from_muted_label_in_color_and_monochrome(
             .build();
         tui.wait_loaded().await;
         for width in [80, 100, 120] {
-            resize(&mut tui, width, 24);
+            tui.resize(width, 24);
             let footer = tui.footer();
             assert!(footer.ends_with("q quit"), "{width}: {footer}");
             let x = cell_len(footer.strip_suffix("q quit").unwrap()) as u16;

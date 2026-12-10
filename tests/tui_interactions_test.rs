@@ -493,14 +493,15 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
         .build();
     tui.wait_loaded().await;
     let requests = server.raw_search_calls();
-    for (key, label) in [
+    let local_keys = [
         ('p', "protocol any"),
         ('s', "Size▼"),
         ('x', "showing suspect"),
         ('e', "showing foreign"),
         ('m', "packs · m kind"),
         ('v', "2160p · v resolution"),
-    ] {
+    ];
+    for (key, label) in local_keys {
         let before = tui.paint();
         assert!(
             !before.contains(label),
@@ -510,15 +511,41 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
         let screen = tui.paint();
         assert!(screen.contains(label), "{key}: {screen}");
     }
+    let before_l = tui.paint();
+    assert!(before_l.contains("showing in-library"), "{before_l}");
     tui.press_char('l');
-    assert!(!tui.paint().contains("showing in-library"));
+    let before_reset = tui.paint();
+    assert!(
+        !before_reset.contains("showing in-library"),
+        "{before_reset}"
+    );
+    for (_, label) in local_keys {
+        assert!(
+            before_reset.contains(label),
+            "expected {label:?} before 0:\n{before_reset}"
+        );
+    }
     tui.press_char('0');
-    let before_t = tui.paint();
-    assert!(!before_t.contains("all seasons"), "{before_t}");
+    let after_reset = tui.paint();
+    assert!(
+        after_reset.contains("showing in-library"),
+        "0 should restore showing in-library:\n{after_reset}"
+    );
+    for (_, label) in local_keys {
+        assert!(
+            !after_reset.contains(label),
+            "0 should clear {label:?}:\n{after_reset}"
+        );
+    }
+    assert!(!after_reset.contains("all seasons"), "{after_reset}");
     tui.press_char('t');
     let after_t = tui.paint();
     assert!(after_t.contains("all seasons"), "{after_t}");
     assert!(after_t.contains("showing every season"), "{after_t}");
+    assert!(
+        !after_t.contains("library check is not configured"),
+        "{after_t}"
+    );
     tui.press_char('L');
     assert!(tui.paint().contains("library check is not configured"));
     assert_eq!(server.raw_search_calls(), requests);
