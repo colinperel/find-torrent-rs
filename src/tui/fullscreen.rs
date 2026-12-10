@@ -902,20 +902,62 @@ mod tests {
     }
 
     /// A PTY's master and its slave, which is never a controlling terminal.
-    fn lent_pty() -> (std::os::fd::OwnedFd, std::fs::File) {
-        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+    /// Both are opened close-on-exec (as `std` opens every file), so no
+    /// process another test starts meanwhile keeps the master open: only
+    /// dropping it here hangs up the slave. `posix_openpt` cannot ask for
+    /// that on macOS; opening `/dev/ptmx`, which it does, can.
+    fn lent_pty() -> (std::fs::File, std::fs::File) {
+        use rustix::{
+            io::{FdFlags, fcntl_getfd},
+            pty::{grantpt, ptsname, unlockpt},
+        };
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt, os::unix::fs::OpenOptionsExt};
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        let open = |path: &OsStr| {
+            std::fs::File::options()
+                .read(true)
+                .write(true)
+                .custom_flags(nix::libc::O_NOCTTY)
+                .open(path)
+                .unwrap()
+        };
+        let master = open(OsStr::new("/dev/ptmx"));
         grantpt(&master).unwrap();
         unlockpt(&master).unwrap();
         let name = ptsname(&master, Vec::new()).unwrap();
-        let slave = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .custom_flags(nix::libc::O_NOCTTY)
-            .open(OsStr::from_bytes(name.as_bytes()))
-            .unwrap();
+        let slave = open(OsStr::from_bytes(name.as_bytes()));
+        for end in [&master, &slave] {
+            assert!(fcntl_getfd(end).unwrap().contains(FdFlags::CLOEXEC));
+        }
         (master, slave)
+    }
+
+    /// Close `master` and wait, at most a bounded time, until the kernel
+    /// reports `slave` hung up (`POLLHUP` or `POLLERR`). Closing the last
+    /// descriptor is what hangs the slave up, and a process another test
+    /// is starting can hold a copy of every descriptor for a moment, so
+    /// the hangup can come a little after the close. Nothing is read.
+    fn hang_up(master: std::fs::File, slave: BorrowedFd<'_>) {
+        const WAIT: Duration = Duration::from_secs(5);
+        drop(master);
+        let deadline = std::time::Instant::now() + WAIT;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let timeout = Timespec::try_from(left).unwrap();
+            let mut fds = [PollFd::new(&slave, PollFlags::PRI)];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => panic!("no hangup within {WAIT:?} of closing the master"),
+                Ok(_) => {}
+                Err(Errno::INTR) => continue,
+                Err(error) => panic!("waiting for the hangup: {error}"),
+            }
+            let revents = fds[0].revents();
+            assert!(
+                revents.intersects(PollFlags::HUP | PollFlags::ERR)
+                    && !revents.contains(PollFlags::NVAL),
+                "waiting for the hangup: {revents:?}"
+            );
+            return;
+        }
     }
 
     /// The far end closes while the ownership query is being asked (here,
@@ -926,7 +968,7 @@ mod tests {
         let (master, slave) = lent_pty();
         let mut master = Some(master);
         let standing = classify(slave.as_fd(), |terminal| {
-            drop(master.take());
+            hang_up(master.take().unwrap(), terminal);
             ours(terminal)
         });
         assert_eq!(standing.unwrap(), Standing::Lost);
@@ -951,7 +993,7 @@ mod tests {
     #[test]
     fn a_terminal_that_hung_up_is_lost_whatever_the_query_says() {
         let (master, slave) = lent_pty();
-        drop(master);
+        hang_up(master, slave.as_fd());
         for answer in [Ok(true), Ok(false), Err(Errno::IO)] {
             let standing = classify(slave.as_fd(), |_| answer.map_err(io::Error::from));
             assert_eq!(standing.unwrap(), Standing::Lost);
