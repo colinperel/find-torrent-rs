@@ -1,0 +1,1011 @@
+//! Keyboard, painted-screen and wire contracts for local filters and recall.
+mod tui_harness;
+
+use crossterm::event::KeyCode::{Down, Enter, Esc, Tab, Up};
+use find_torrent::{models::ProtocolFilter, titles::KindFilter};
+use std::{fs, time::Duration};
+use tui_harness::{
+    TuiDriver, fixtures,
+    server::{FakeProwlarr, Gate},
+};
+
+fn assert_shows(screen: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(screen.contains(needle), "missing {needle:?}:\n{screen}");
+    }
+}
+
+fn edit(driver: &mut TuiDriver, value: &str) {
+    driver.press_ctrl('u');
+    driver.paste(value);
+}
+
+fn search(driver: &mut TuiDriver, query: &str) {
+    driver.press_char('/');
+    edit(driver, query);
+    driver.press(Enter);
+}
+
+fn browse(driver: &mut TuiDriver, categories: &str) {
+    driver.press_char('b');
+    edit(driver, categories);
+    driver.press(Enter);
+}
+
+#[tokio::test]
+async fn default_chips_are_absent_and_launch_chips_track_live_protocol() {
+    let fake = FakeProwlarr::start().await;
+    let mut plain = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .default_hide_in_library()
+        .build();
+    let default_screen = plain.wait_loaded().await;
+    let mut changed = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .default_hide_in_library()
+        .protocol(ProtocolFilter::Any)
+        .min_seeders(20)
+        .max_size_bytes(2 << 30)
+        .build();
+    let changed_screen = changed.wait_loaded().await;
+    for chip in ["protocol any", "seed ≥ 20", "size ≤ 2.00 GiB"] {
+        assert!(!default_screen.contains(chip), "{default_screen}");
+        assert_shows(&changed_screen, &[chip]);
+    }
+    let before = fake.raw_search_calls();
+    changed.press_char('p');
+    changed.press_char('p');
+    let screen = changed.paint();
+    assert_shows(&screen, &["seed ≥ 20", "size ≤ 2.00 GiB"]);
+    assert!(!screen.contains("protocol any"), "{screen}");
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn protocol_hint_widens_in_one_press_and_vanishes_at_any() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url).query("nothing").build();
+    let screen = driver
+        .until("empty search landed", |s| {
+            s.contains("no usable releases returned")
+        })
+        .await;
+    assert_shows(&screen, &["widen protocol (→ any)", "raise max size"]);
+    let before = fake.raw_search_calls();
+    driver.press_char('p');
+    let screen = driver.paint();
+    assert_shows(&screen, &["protocol any", "raise max size"]);
+    assert!(
+        !screen.contains("widen protocol") && !screen.contains("cycle protocol"),
+        "{screen}"
+    );
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn season_filter_keeps_unmarked_releases_and_toggles_without_network() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("seasonfixture S11")
+        .kind(KindFilter::All)
+        .build();
+    let screen = driver.wait_loaded().await;
+    assert_shows(
+        &screen,
+        &[
+            "S11E01",
+            "Complete",
+            "season 11",
+            "2 of 4 · 2 other seasons",
+        ],
+    );
+    assert!(
+        !screen.contains("S12E01") && !screen.contains("S13E01"),
+        "{screen}"
+    );
+    let before = fake.raw_search_calls();
+    driver.press_char('t');
+    assert_shows(
+        &driver.paint(),
+        &[
+            "S11E01",
+            "S12E01",
+            "S13E01",
+            "Complete",
+            "all seasons",
+            "showing every season",
+        ],
+    );
+    driver.press_char('t');
+    let screen = driver.paint();
+    assert_shows(
+        &screen,
+        &[
+            "S11E01",
+            "Complete",
+            "season 11 only",
+            "2 of 4 · 2 other seasons",
+        ],
+    );
+    assert!(
+        !screen.contains("S12E01") && !screen.contains("S13E01"),
+        "{screen}"
+    );
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn season_empty_explains_recovery_without_blaming_the_library() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("seasononly13 S11")
+        .kind(KindFilter::All)
+        .hide_in_library(true)
+        .build();
+    let screen = driver.wait_loaded().await;
+    assert_shows(&screen, &["none are season 11", "t   show every season"]);
+    assert!(!screen.contains("already in the library"), "{screen}");
+    let before = fake.raw_search_calls();
+    driver.press_ctrl('f');
+    edit(&mut driver, "Fixture");
+    assert_shows(&driver.paint(), &["none are season 11"]);
+    driver.press(Esc);
+    driver.press_char('t');
+    assert_shows(&driver.paint(), &["2 of 2", "S13E01"]);
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn browse_requires_categories_and_cancelled_switch_restores_browse_filters() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url).query("movie").build();
+    driver.wait_loaded().await;
+    let first = fake.raw_search_calls();
+    driver.press_char('b');
+    driver.press(Enter);
+    assert_shows(&driver.paint(), &["movie", "browse requires categories"]);
+    assert_eq!(fake.raw_search_calls(), first);
+    driver.paste("movies");
+    driver.press(Enter);
+    driver.wait_loaded().await;
+    let calls = fake.search_params();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["query"], [""]);
+    assert_eq!(calls[1]["categories"], ["2000"]);
+    driver.press_char('p');
+    assert_shows(&driver.paint(), &["protocol any"]);
+    search(&mut driver, "movie");
+    let screen = driver.wait_loaded().await;
+    assert!(
+        !screen.contains("protocol any"),
+        "search inherited browse preferences: {screen}"
+    );
+    browse(&mut driver, "movies");
+    assert_shows(&driver.wait_loaded().await, &["protocol any"]);
+    let before_switch = fake.raw_search_calls().len();
+    let gate = Gate::new();
+    fake.lock().search_gate = Some(gate.clone());
+    search(&mut driver, "held replacement");
+    driver
+        .until("replacement search pending", |screen| {
+            screen.contains("Esc cancels")
+        })
+        .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let started = fake.search_started.notified();
+            if fake.raw_search_calls().len() >= before_switch + 2 {
+                break;
+            }
+            started.await;
+        }
+    })
+    .await
+    .unwrap();
+    let pending = driver.paint();
+    assert!(!pending.contains("protocol any"), "{pending}");
+    driver.press(Esc);
+    gate.release();
+    let restored = driver.wait_loaded().await;
+    assert_shows(&restored, &["protocol any", "cat 2000"]);
+    assert!(!restored.contains("held replacement"), "{restored}");
+    assert_eq!(fake.raw_search_calls().len(), before_switch + 2);
+}
+
+#[tokio::test]
+async fn slash_edits_query_but_control_f_filters_title_without_submitting() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("shared")
+        .size(80, 24)
+        .build();
+    let screen = driver.wait_loaded().await;
+    assert_shows(&screen, &["GRP1", "GRP2", "GRP3"]);
+    let before = fake.raw_search_calls();
+    driver.press_ctrl('f');
+    driver.paste("GRP2");
+    let screen = driver.paint();
+    assert_shows(&screen, &["GRP2", "1 of 3"]);
+    assert!(
+        !screen.contains("GRP1") && !screen.contains("GRP3"),
+        "{screen}"
+    );
+    edit(&mut driver, "missing");
+    assert_shows(&driver.paint(), &["no rows match title “missing”"]);
+    driver.press(Esc);
+    driver.press_char('/');
+    edit(&mut driver, "unsubmitted");
+    assert_shows(
+        &driver.paint(),
+        &["unsubmitted", "no rows match title “missing”"],
+    );
+    driver.press(Esc);
+    driver.press_char('0');
+    assert_shows(&driver.paint(), &["GRP1", "GRP2", "GRP3", "3 of 3"]);
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn numeric_drafts_retain_last_applied_values_and_error_precedence() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .min_seeders(20)
+        .max_size_bytes(2 << 30)
+        .build();
+    driver.wait_loaded().await;
+    let before = fake.raw_search_calls();
+    driver.press_char('f');
+    for _ in 0..5 {
+        driver.press(Tab);
+    }
+    driver.paste("bad");
+    assert_shows(
+        &driver.paint(),
+        &["min seeders:", "seed ≥ 20", "size ≤ 2.00 GiB"],
+    );
+    driver.press(Tab);
+    driver.paste("7notavalidunit");
+    let screen = driver.paint();
+    assert_shows(&screen, &["min seeders:", "seed ≥ 20", "size ≤ 2.00 GiB"]);
+    assert!(!screen.contains("max size:"), "{screen}");
+    driver.send(tui_harness::shift_key(Tab));
+    edit(&mut driver, "7");
+    assert_shows(
+        &driver.paint(),
+        &["max size: unknown size unit", "seed ≥ 7", "size ≤ 2.00 GiB"],
+    );
+    driver.press(Esc);
+    let closed = driver.paint();
+    assert!(!closed.contains("max size:"), "{closed}");
+    driver.press_char('f');
+    for _ in 0..6 {
+        driver.press(Tab);
+    }
+    assert_shows(&driver.paint(), &["2G"]);
+    edit(&mut driver, "1073741825B");
+    driver.press(Esc);
+    driver.press_char('f');
+    assert_shows(&driver.paint(), &["1073741825B"]);
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn disabled_history_remembers_session_but_never_reads_or_writes_disk() {
+    let fake = FakeProwlarr::start().await;
+    for existing in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("state");
+        let path = dir.join("history");
+        let bytes = br#"["private old query"]"#;
+        if existing {
+            fs::create_dir(&dir).unwrap();
+            fs::write(&path, bytes).unwrap();
+        }
+        let mut driver = TuiDriver::builder(&fake.url)
+            .history_disabled(Some(path.clone()))
+            .build();
+        driver.press_ctrl('r');
+        assert_shows(&driver.paint(), &["query history is empty"]);
+        driver.type_text("movie");
+        driver.press(Enter);
+        driver.wait_loaded().await;
+        driver.press_ctrl('r');
+        let picker = driver.paint();
+        assert_shows(&picker, &["movie", "Search history"]);
+        assert!(!picker.contains("private old query"), "{picker}");
+        driver.press(Esc);
+        driver.press_char('q');
+        drop(driver);
+        if existing {
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        } else {
+            assert!(!dir.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel() {
+    let fake = FakeProwlarr::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("history");
+    fs::write(
+        &path,
+        br#"["movie", "Die Stra\u00dfe", "strasse film", "other [bold]"]"#,
+    )
+    .unwrap();
+    let mut driver = TuiDriver::builder(&fake.url).history(path.clone()).build();
+    driver.paste(" STRASSE ");
+    driver.press_ctrl('r');
+    let picker = driver.paint();
+    assert_shows(&picker, &["STRASSE", "strasse film", "Die Straße"]);
+    assert!(
+        picker.find("strasse film").unwrap() < picker.find("Die Straße").unwrap(),
+        "{picker}"
+    );
+    assert!(!picker.contains("other [bold]"), "{picker}");
+    driver.press(Down);
+    driver.press(Up);
+    driver.press_ctrl('n');
+    driver.press_ctrl('p');
+    driver.press(Esc);
+    driver.press_char('x');
+    assert_shows(&driver.paint(), &[" STRASSE x"]);
+    assert!(fake.raw_search_calls().is_empty());
+    driver.press_ctrl('r');
+    edit(&mut driver, "miss");
+    driver.press(Enter);
+    assert_shows(&driver.paint(), &["no matching queries"]);
+    assert!(fake.raw_search_calls().is_empty());
+    edit(&mut driver, "OVI");
+    driver.press(Enter);
+    driver.wait_loaded().await;
+    assert_eq!(fake.search_queries(), ["movie"]);
+    driver.press_ctrl('r');
+    assert_shows(&driver.paint(), &["other [bold]"]);
+    driver.press(Tab);
+    driver.press(Down);
+    driver.press(Enter);
+    driver.wait_loaded().await;
+    assert_eq!(fake.search_queries(), ["movie", "other [bold]"]);
+    driver.press_char('q');
+    drop(driver);
+    assert_eq!(
+        find_torrent::tui::history::QueryHistory::load(&path)
+            .unwrap()
+            .entries()
+            .last()
+            .unwrap(),
+        "other [bold]"
+    );
+    let mut fresh = TuiDriver::builder(&fake.url).history(path).build();
+    fresh.press(Up);
+    assert_shows(&fresh.paint(), &["other [bold]"]);
+    assert_eq!(fake.search_queries(), ["movie", "other [bold]"]);
+}
+
+#[tokio::test]
+async fn shared_prefix_is_display_only_and_stable_through_mark_repaints() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("shared")
+        .size(80, 24)
+        .build();
+    let loaded = driver.wait_loaded().await;
+    let titles = [
+        "S01E01 WEB-DL x264-GRP1",
+        "S01E02 WEB-DL x264-GRP2",
+        "S01E03 WEB-DL x264-GRP3",
+    ];
+    assert_shows(&loaded, &titles);
+    assert!(!loaded.contains("Fixture Show 2024"), "{loaded}");
+    for key in [' ', 'a', 'A'] {
+        driver.press_char(key);
+        let frame = driver.paint();
+        assert_shows(&frame, &titles);
+        assert!(!frame.contains("Fixture Show 2024"), "{key}:\n{frame}");
+    }
+    driver.press_char('g');
+    driver.press(Enter);
+    let full = "Fixture Show 2024 S01E01 1080p WEB-DL x264-GRP1";
+    assert_shows(&driver.paint(), &[full]);
+    driver.press(Enter);
+    driver.press_char(' ');
+    driver.press_char('d');
+    assert_shows(&driver.paint(), &[full]);
+    driver.press(Esc);
+    assert!(fake.posts().is_empty());
+    driver.press_char('d');
+    driver.press_char('y');
+    let complete = driver
+        .until("grab applied", |screen| {
+            screen.contains("1 grabbed") && !screen.contains("Grab complete")
+        })
+        .await;
+    assert_shows(&complete, &titles);
+    assert!(!complete.contains("Fixture Show 2024"), "{complete}");
+    assert_eq!(fake.posts()[0]["guid"], "magnet:?xt=urn:btih:SHAR1");
+    assert_eq!(fake.posts().len(), 1);
+    driver.press_ctrl('f');
+    driver.paste("GRP2");
+    let one = driver.paint();
+    assert_shows(&one, &["S01E02 Fixture Show 2024"]);
+    assert!(!one.contains("S01E02 S01E0"), "{one}");
+}
+
+#[tokio::test]
+async fn shared_prefix_is_not_stripped_when_rows_differ_or_would_blank() {
+    let fake = FakeProwlarr::start().await;
+    for (query, first, second) in [
+        ("unshared", "S01E01 Fixture Show 2024", "Another Thing 1999"),
+        (
+            "prefixonly",
+            "Fixture Show 2024 WEB-DL-GRP",
+            "Fixture Show 2024",
+        ),
+    ] {
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query(query)
+            .size(80, 24)
+            .build();
+        let shown = driver.wait_loaded().await;
+        assert!(shown.lines().any(|line| line.contains(first)), "{shown}");
+        assert!(
+            shown
+                .lines()
+                .any(|line| line.contains(second) && !line.contains(first)),
+            "{shown}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn kind_filter_cycles_from_all_to_packs_and_episodes_with_local_counts() {
+    let fake = FakeProwlarr::start().await;
+    for width in [80, 110, 160] {
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query("kindfixture")
+            .size(width, 40)
+            .build();
+        let loaded = driver.wait_loaded().await;
+        assert_shows(&loaded, &["4 of 4", "S01–03", "S01E01–02", "S01E05"]);
+        let before = fake.raw_search_calls();
+        driver.press_char('m');
+        let packs = driver.paint();
+        assert_shows(
+            &packs,
+            &["3 of 4", "1 episode hidden", "packs", "S01–03", "S01E01–02"],
+        );
+        assert!(!packs.contains("S01E05"), "{packs}");
+        driver.press_char('m');
+        let episodes = driver.paint();
+        assert_shows(&episodes, &["3 of 4", "1 pack hidden", "S01E05"]);
+        assert!(!episodes.contains("S01–03"), "{episodes}");
+        driver.press_char('m');
+        assert_shows(&driver.paint(), &["4 of 4", "S01–03", "S01E05"]);
+        assert_eq!(fake.raw_search_calls(), before);
+    }
+}
+
+#[tokio::test]
+async fn automatic_packs_keep_ambiguous_runs_but_episode_queries_allow_episodes() {
+    let fake = FakeProwlarr::start().await;
+    for (query, kind, count) in [
+        ("moreepisodes S01", "packs · m kind", "4 of 4"),
+        ("kindfixture.S01.Episode.05", "S01E05", "4 of 4"),
+        ("kindfixture S01", "packs · m kind", "3 of 4"),
+    ] {
+        let mut driver = TuiDriver::builder(&fake.url).query(query).build();
+        let screen = driver.wait_loaded().await;
+        assert_shows(&screen, &[kind, count]);
+    }
+    for explicit in [false, true] {
+        let mut builder = TuiDriver::builder(&fake.url).query("shared S01");
+        if explicit {
+            builder = builder.kind(KindFilter::Packs);
+        }
+        let mut driver = builder.build();
+        let screen = driver.wait_loaded().await;
+        assert_shows(&screen, &["m cycles packs"]);
+        let before = fake.raw_search_calls();
+        driver.press_char('m');
+        assert_shows(&driver.paint(), &["3 of 3", "S01E01", "S01E02", "S01E03"]);
+        assert_eq!(fake.raw_search_calls(), before);
+    }
+}
+
+#[tokio::test]
+async fn resolution_launch_set_and_cycle_recover_cached_rows() {
+    let fake = FakeProwlarr::start().await;
+    for width in [80, 120] {
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query("resolutionfixture")
+            .resolutions(&["2160p", "1080p"])
+            .size(width, 32)
+            .build();
+        let screen = driver.wait_loaded().await;
+        assert_shows(&screen, &["2160p,1080p · v resolution", "2 of 4"]);
+        let before = fake.raw_search_calls();
+        driver.press_char('f');
+        for _ in 0..10 {
+            driver.press(Tab);
+        }
+        driver.press(Enter);
+        assert_shows(
+            &driver.paint(),
+            &["res: 2160p,1080p", "res: all", "res: SD"],
+        );
+        driver.press(Esc);
+        driver.press(Esc);
+        for resolution in ["2160p", "1080p", "720p"] {
+            driver.press_char('v');
+            let screen = driver.paint();
+            assert_shows(
+                &screen,
+                &[&format!("{resolution} · v resolution"), "1 of 4"],
+            );
+        }
+        driver.press_char('v');
+        assert_shows(&driver.paint(), &["other resolutions hidden"]);
+        driver.press_char('v');
+        assert_shows(&driver.paint(), &["4 of 4"]);
+        driver.press_char('0');
+        assert_shows(&driver.paint(), &["2160p,1080p · v resolution", "2 of 4"]);
+        assert_eq!(fake.raw_search_calls(), before);
+    }
+}
+
+#[tokio::test]
+async fn library_hide_changes_browse_ownership_cue_without_fetching() {
+    let fake = FakeProwlarr::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    fixtures::make_library(temp.path());
+    let mut driver = TuiDriver::builder(&fake.url)
+        .browse(true)
+        .categories(&[2000])
+        .library_root(temp.path())
+        .build();
+    let shown = driver
+        .until("browse library cue", |s| s.contains("already in library"))
+        .await;
+    assert_shows(&shown, &["Flagged.Film", "◆"]);
+    let before = fake.raw_search_calls();
+    driver.press_char('l');
+    let hidden = driver.paint();
+    assert_shows(&hidden, &["1 hidden in library"]);
+    assert!(
+        !hidden.contains("Flagged.Film") && !hidden.contains("already in library"),
+        "{hidden}"
+    );
+    driver.press_char('l');
+    assert_shows(&driver.paint(), &["Flagged.Film", "already in library"]);
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn english_only_and_suspect_toggle_locally() {
+    let fake = FakeProwlarr::start().await;
+    let mut language = TuiDriver::builder(&fake.url)
+        .query("languages")
+        .size(160, 30)
+        .build();
+    language.wait_loaded().await;
+    language.press_char('z');
+    let screen = language.paint();
+    assert_shows(&screen, &["3 of 4", "1 foreign language", "e English"]);
+    assert!(!screen.contains("HINDI-GRP"), "{screen}");
+    let before = fake.raw_search_calls();
+    language.press_char('e');
+    assert_shows(
+        &language.paint(),
+        &["4 of 4", "HINDI-GRP", "showing foreign"],
+    );
+    language.press_char('e');
+    assert!(!language.paint().contains("HINDI-GRP"));
+    assert_eq!(fake.raw_search_calls(), before);
+
+    let mut suspect = TuiDriver::builder(&fake.url)
+        .query("VisionQuest")
+        .tvmaze(fake.tvmaze_url())
+        .size(160, 30)
+        .build();
+    let screen = suspect
+        .until("schedule classified suspects", |s| s.contains("3 suspect"))
+        .await;
+    assert_shows(&screen, &["2 of 5", "Rewind", "x suspect"]);
+    let before = fake.raw_search_calls();
+    assert_eq!(fake.tvmaze_calls().len(), 1);
+    suspect.press_char('x');
+    assert_shows(
+        &suspect.paint(),
+        &["5 of 5", "3 suspect shown", "showing suspect"],
+    );
+    suspect.press_char('x');
+    assert_shows(&suspect.paint(), &["2 of 5", "3 suspect"]);
+    assert_eq!(fake.raw_search_calls(), before);
+    assert_eq!(fake.tvmaze_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn kind_restores_cached_rows_after_replacement_cancellation_or_failure() {
+    for explicit in [false, true] {
+        for cancel in [false, true] {
+            let fake = FakeProwlarr::start().await;
+            let mut driver = TuiDriver::builder(&fake.url)
+                .query("kindfixture S01")
+                .build();
+            driver.wait_loaded().await;
+            if explicit {
+                driver.press_char('m');
+            }
+            let (kind, visible, hidden) = if explicit {
+                ("episodes · m kind", "S01E05", "S01–03")
+            } else {
+                ("packs · m kind", "S01–03", "S01E05")
+            };
+            assert_shows(&driver.paint(), &[kind, visible, "3 of 4"]);
+            let gate = Gate::new();
+            if cancel {
+                fake.lock().search_gate = Some(gate.clone());
+            } else {
+                fake.set_fail_searches(1);
+            }
+            search(&mut driver, "kindfixture S01E05");
+            if cancel {
+                // The pending frame shows the prospective request's local filters.
+                let pending = driver
+                    .until("replacement pending", |s| s.contains("Esc cancels"))
+                    .await;
+                assert_eq!(pending.contains(kind), explicit, "{pending}");
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let started = fake.search_started.notified();
+                        if fake.raw_search_calls().len() == 4 {
+                            break;
+                        }
+                        started.await;
+                    }
+                })
+                .await
+                .unwrap();
+            } else {
+                let failed = driver
+                    .until("replacement failed", |s| s.contains("HTTP 500"))
+                    .await;
+                assert_eq!(failed.contains(kind), explicit, "{failed}");
+            }
+            driver.press(Esc);
+            gate.release();
+            let restored = driver.wait_loaded().await;
+            assert_shows(&restored, &["kindfixture S01", "3 of 4", visible, kind]);
+            assert!(!restored.contains(hidden), "{restored}");
+            assert_eq!(
+                fake.search_queries(),
+                ["kindfixture S01", "kindfixture S01E05"]
+            );
+            assert_eq!(fake.raw_search_calls().len(), 4);
+        }
+    }
+}
+
+#[tokio::test]
+async fn kind_and_resolution_prefs_belong_to_the_mode_and_survive_new_queries() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("kindfixture S01")
+        .resolutions(&["2160p", "1080p"])
+        .build();
+    assert_shows(
+        &driver.wait_loaded().await,
+        &["packs · m kind", "2160p,1080p · v resolution"],
+    );
+    let before = fake.raw_search_calls();
+    driver.press_char('m');
+    driver.press_char('v');
+    driver.press_char('v');
+    assert_shows(
+        &driver.paint(),
+        &["episodes · m kind", "1080p · v resolution", "S01E05"],
+    );
+    assert_eq!(fake.raw_search_calls(), before);
+
+    browse(&mut driver, "movies");
+    let browse_screen = driver.wait_loaded().await;
+    assert_shows(&browse_screen, &["2160p,1080p · v resolution"]);
+    assert!(
+        !browse_screen.contains("episodes · m kind") && !browse_screen.contains("packs · m kind"),
+        "{browse_screen}"
+    );
+    driver.press_char('m');
+    driver.press_char('v');
+    assert_shows(&driver.paint(), &["packs · m kind", "2160p · v resolution"]);
+    search(&mut driver, "kindfixture S01E05");
+    let search_screen = driver.wait_loaded().await;
+    assert_shows(
+        &search_screen,
+        &["episodes · m kind", "1080p · v resolution", "3 of 4"],
+    );
+    assert!(
+        !search_screen.contains("2160p") && !search_screen.contains("S01–03"),
+        "{search_screen}"
+    );
+    browse(&mut driver, "movies");
+    assert_shows(
+        &driver.wait_loaded().await,
+        &["packs · m kind", "2160p · v resolution"],
+    );
+    assert_eq!(
+        fake.search_queries(),
+        ["kindfixture S01", "", "kindfixture S01E05", ""]
+    );
+    assert_eq!(fake.raw_search_calls().len(), 8);
+}
+
+#[tokio::test]
+async fn config_defaults_and_cli_overrides_reach_the_launch_filters_and_rows() {
+    use find_torrent::config::{HostDefaults, load_settings_with_env};
+
+    let fake = FakeProwlarr::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("find-torrent");
+    fs::create_dir(&config).unwrap();
+    let path = config.join("config.toml");
+    let env = [
+        (
+            "XDG_CONFIG_HOME".into(),
+            temp.path().to_str().unwrap().into(),
+        ),
+        ("PROWLARR_API_KEY".into(), fixtures::API_KEY.into()),
+        ("PROWLARR_URL".into(), fake.url.clone()),
+    ]
+    .into();
+    for overrides in [false, true] {
+        fs::write(&path, format!("history = false\nairdates = false\n[defaults]\nhide_in_library = false\nenglish_only = false\nhide_suspect = {overrides}\nseason_only = false\nmin_seeders = 188\nresolution = [\"1080p\", \"SD\"]\n")).unwrap();
+        let settings = load_settings_with_env(false, &HostDefaults::default(), &env).unwrap();
+        let mut builder = TuiDriver::builder(settings.base_url.to_string())
+            .query("seasonfixture S11")
+            .kind(KindFilter::All)
+            .default_hide_in_library()
+            .defaults(settings.defaults);
+        if overrides {
+            builder = builder
+                .english_only(true)
+                .include_suspect(true)
+                .min_seeders(0)
+                .resolutions(&["1080p"]);
+        }
+        let mut driver = builder.build();
+        let screen = driver.wait_loaded().await;
+        assert_shows(
+            &screen,
+            &[
+                "all seasons",
+                "S12E01",
+                "showing suspect",
+                "showing in-library",
+            ],
+        );
+        if overrides {
+            assert_shows(
+                &screen,
+                &[
+                    "4 of 4",
+                    "seed ≥ 0",
+                    "1080p · v resolution",
+                    "S13E01",
+                    "Complete",
+                ],
+            );
+            assert!(!screen.contains("showing foreign"), "{screen}");
+        } else {
+            assert_shows(
+                &screen,
+                &[
+                    "2 of 4",
+                    "seed ≥ 188",
+                    "1080p,SD · v resolution",
+                    "showing foreign",
+                ],
+            );
+            assert!(
+                !screen.contains("S13E01") && !screen.contains("Complete"),
+                "{screen}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn library_empty_reason_counts_only_rows_that_survived_season_filter() {
+    let fake = FakeProwlarr::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("Movies")).unwrap();
+    let season = temp.path().join("TV Shows/Fixture Show/Season 11");
+    fs::create_dir_all(&season).unwrap();
+    for episode in [1, 2] {
+        fs::write(
+            season.join(format!("Fixture Show - S11E{episode:02}.mkv")),
+            [],
+        )
+        .unwrap();
+    }
+    // Indexer 1 supplies three marked seasons. Replace just indexer 2's
+    // unmarked release with a second episode we can match on disk.
+    let mut second = fixtures::season_releases().pop().unwrap();
+    second["title"] = "Fixture Show S11E02 1080p WEB-DL x264-GRP".into();
+    fake.lock()
+        .search_payloads
+        .insert("2".into(), serde_json::json!([second]));
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("seasonfixture S11")
+        .kind(KindFilter::All)
+        .library_root(temp.path())
+        .build();
+    let screen = driver
+        .until("owned results classified", |s| {
+            s.contains("2 of 4") && s.lines().any(|line| line.contains("◆ S11E0"))
+        })
+        .await;
+    assert_shows(&screen, &["2 of 4", "2 other seasons"]);
+    let before = fake.raw_search_calls();
+    driver.press_char('l');
+    let hidden = driver.paint();
+    assert_shows(
+        &hidden,
+        &[
+            "2 match; all are already in the library and hidden",
+            "l   hide in-lib: off",
+        ],
+    );
+    assert!(!hidden.contains("none are season"), "{hidden}");
+    driver.press_char('l');
+    assert_shows(&driver.paint(), &["2 of 4", "◆"]);
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn chips_yield_to_a_result_row_and_return_when_the_screen_grows() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("shared")
+        .size(80, 24)
+        .build();
+    let screen = driver.wait_loaded().await;
+    assert_shows(
+        &screen,
+        &["showing in-library", "S01E01", "S01E02", "S01E03"],
+    );
+    let before = fake.raw_search_calls();
+    // Terminal::draw sizes from the backend, so update its reported size too.
+    driver.screen.backend_mut().resize(80, 6);
+    driver.resize(80, 6);
+    let narrow = driver.paint();
+    assert_shows(&narrow, &["Title", "S01E01", "q quit"]);
+    assert!(!narrow.contains("showing in-library"), "{narrow}");
+    driver.screen.backend_mut().resize(80, 24);
+    driver.resize(80, 24);
+    assert_shows(
+        &driver.paint(),
+        &["showing in-library", "S01E01", "S01E02", "S01E03"],
+    );
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .min_seeders(20)
+        .max_size_bytes(4 << 30)
+        .build();
+    driver.wait_loaded().await;
+    driver.press_char('s');
+    driver.press_char('e');
+    driver.press_char('f');
+    for _ in 0..5 {
+        driver.press(Tab);
+    }
+    edit(&mut driver, "35");
+    driver.press(Tab);
+    edit(&mut driver, "3G");
+    driver.press(Esc);
+    driver.press_ctrl('f');
+    driver.paste("FILM");
+    driver.press(Esc);
+    let searched = driver.paint();
+    assert_shows(
+        &searched,
+        &[
+            "seed ≥ 35",
+            "size ≤ 3.00 GiB",
+            "title “FILM”",
+            "showing foreign",
+        ],
+    );
+
+    browse(&mut driver, "movies");
+    let browsed = driver.wait_loaded().await;
+    assert_shows(&browsed, &["seed ≥ 20", "size ≤ 4.00 GiB", "cat 2000"]);
+    assert!(
+        !browsed.contains("showing foreign") && !browsed.contains("title “FILM”"),
+        "{browsed}"
+    );
+    let before = fake.raw_search_calls();
+    driver.press_char('p');
+    driver.press_char('l');
+    assert_shows(&driver.paint(), &["protocol any"]);
+    driver.press_char('0');
+    let reset = driver.paint();
+    assert_shows(
+        &reset,
+        &[
+            "seed ≥ 20",
+            "size ≤ 4.00 GiB",
+            "cat 2000",
+            "showing in-library",
+            "filters reset",
+        ],
+    );
+    assert!(!reset.contains("protocol any"), "{reset}");
+    assert_eq!(fake.raw_search_calls(), before);
+    search(&mut driver, "movie");
+    let restored = driver.wait_loaded().await;
+    assert_shows(
+        &restored,
+        &[
+            "seed ≥ 35",
+            "size ≤ 3.00 GiB",
+            "title “FILM”",
+            "showing foreign",
+        ],
+    );
+    let restored_calls = fake.raw_search_calls();
+    driver.press_char('0');
+    let reset_search = driver.paint();
+    assert_shows(
+        &reset_search,
+        &["seed ≥ 20", "size ≤ 4.00 GiB", "filters reset"],
+    );
+    assert!(
+        !reset_search.contains("title “FILM”") && !reset_search.contains("showing foreign"),
+        "{reset_search}"
+    );
+    assert_eq!(fake.raw_search_calls(), restored_calls);
+}
+
+#[tokio::test]
+async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
+    use find_torrent::tui::history::QueryHistory;
+
+    let fake = FakeProwlarr::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("private");
+    let path = dir.join("history");
+    let mut driver = TuiDriver::builder(&fake.url)
+        .browse(true)
+        .categories(&[2000])
+        .history(path.clone())
+        .build();
+    let loaded = driver.wait_loaded().await;
+    assert!(!loaded.contains("history could not"), "{loaded}");
+    driver.press_ctrl('r');
+    assert_shows(&driver.paint(), &["query history is empty"]);
+    assert!(!dir.exists());
+    search(&mut driver, "movie");
+    driver.wait_loaded().await;
+    search(&mut driver, "last query");
+    driver.press_char('q');
+    drop(driver);
+    assert_eq!(
+        QueryHistory::load(&path).unwrap().entries(),
+        ["movie", "last query"]
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
