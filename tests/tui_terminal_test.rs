@@ -1155,8 +1155,12 @@ fn stopped_while_reading_a_paste(split: Split, state: &str) -> Result<(Session, 
 
 /// A SIGSTOP while a paste is being read, a continue in the background
 /// with the rest of the paste, its end and a key typed while stopped: the
-/// program reads none of it until the foreground, then the paste through
-/// its end (a Ctrl+Q inside it is text) and the key after it.
+/// program starts no read of it until the foreground, then reads the paste
+/// through its end (a Ctrl+Q inside it is text) and the keys after it.
+/// Only a lent input read with the display as the controlling terminal
+/// can take one read there: the capped read whose check came before the
+/// stop. Nothing typed after it is read, and a stop with nothing queued
+/// lets no read through.
 #[test]
 fn a_paste_being_read_at_a_hard_stop_is_read_no_further_in_the_background() {
     for split in SPLITS {
@@ -1193,19 +1197,61 @@ fn a_paste_being_read_at_a_hard_stop_is_read_no_further_in_the_background() {
         session.settle(Duration::from_millis(500));
         let stops = session.report().matches("STOPPED").count();
         assert_eq!(stops, 2, "{state}: {}", session.diagnostic());
+        // At most the read admitted before the stop, capped inside the
+        // paste at the length of its end: a lent input on a controlling
+        // display only.
+        let unread = rustix::io::ioctl_fionread(&session.input.as_ref().unwrap().slave).unwrap();
+        let admitted = match split {
+            Split::Input => PASTE_END.len(),
+            Split::Display => 0,
+        };
+        assert!(
+            [queued, queued - admitted as i32].contains(&(unread as i32)),
+            "{state}: read in the background: {unread} bytes unread, not {queued}{}",
+            match split {
+                Split::Input => format!(" or {}", queued - admitted as i32),
+                Split::Display => String::new(),
+            }
+        );
+        // No read after it: a key typed now stays unread.
+        session.send("x");
+        until_unread(&session, unread as i32 + 1, &format!("{state}: typed"));
+        session.settle(Duration::from_millis(500));
         until_unread(
             &session,
-            queued,
-            &format!("{state}: read in the background"),
+            unread as i32 + 1,
+            &format!("{state}: read again in the background"),
         );
         let held = String::from_utf8_lossy(&session.output[since..]).into_owned();
         assert_eq!(held, "", "{state}: written in the background");
         session.command("fg");
-        session.until("the paste and the key after it", |s| {
-            s.contains("vend-while-stopped ?")
+        session.until("the paste and the keys after it", |s| {
+            s.contains("vend-while-stopped ?x")
         });
         until_unread(&session, 0, &format!("{state}: in the foreground"));
         session.until_fitted(&format!("{state} foreground"), display_grid, since);
+        // Stopped with nothing queued, no read is under way: a key typed
+        // while stopped is not read in the background at all.
+        kill_process_group(session.job(), Signal::STOP).unwrap();
+        let deadline = Instant::now() + DEADLINE;
+        while session.report().matches("STOPPED").count() < 3 {
+            assert!(Instant::now() < deadline, "{state}: no third stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        session.send("y");
+        until_unread(&session, 1, &format!("{state}: typed while stopped again"));
+        session.command("bg");
+        session.settle(Duration::from_millis(500));
+        until_unread(
+            &session,
+            1,
+            &format!("{state}: read in the background after an idle stop"),
+        );
+        session.command("fg");
+        session.until("the key typed while stopped again", |s| {
+            s.contains("vend-while-stopped ?xy")
+        });
+        until_unread(&session, 0, &format!("{state}: in the foreground again"));
         session.send(CTRL_Q);
         session.until_reported("EXIT Some(0)");
         session.assert_restored();
