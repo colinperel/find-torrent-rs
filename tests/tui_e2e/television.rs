@@ -399,13 +399,15 @@ async fn cached_group_posts_only_its_explicitly_confirmed_folded_alternate() {
     driver.press(Enter);
     let cached = driver.paint();
     assert!(
-        cached.contains("▸2") && cached.contains("1 not exact episode"),
+        cached.contains("▾2") && cached.contains("1 not exact episode"),
         "{cached}"
     );
-    driver.type_text("zj zd");
+    // 1080p untagged ranks #1 above 720p ENG; pick the alternate (720p ENG),
+    // fold the group, and confirm grabbing only that folded alternate.
+    driver.type_text("j zd");
     let confirm = driver.paint();
-    assert!(confirm.contains("Grab 1 release?") && confirm.contains(unknown));
-    for absent in [english, foreign, wrong] {
+    assert!(confirm.contains("Grab 1 release?") && confirm.contains(english));
+    for absent in [unknown, foreign, wrong] {
         assert!(!confirm.contains(absent));
     }
     assert!(fake.posts().is_empty());
@@ -415,12 +417,12 @@ async fn cached_group_posts_only_its_explicitly_confirmed_folded_alternate() {
             s.contains("1 grabbed") && !s.contains("Grab complete")
         })
         .await;
-    assert_eq!(fake.posts(), [post(2, "untagged-alternate")]);
+    assert_eq!(fake.posts(), [post(1, "english")]);
     driver.press_ctrl('n');
     driver.press(Enter);
-    assert!(driver.paint().contains("▸2"));
+    assert!(driver.paint().contains("▾2"));
     assert_eq!(fake.raw_search_calls(), searches);
-    assert_eq!(fake.posts(), [post(2, "untagged-alternate")]);
+    assert_eq!(fake.posts(), [post(1, "english")]);
 }
 
 #[tokio::test]

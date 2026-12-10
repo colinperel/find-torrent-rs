@@ -127,7 +127,9 @@ pub struct RowModel {
     unhidden: usize,
     /// Marks survive hiding: rows are rebuilt from these listings.
     selected_keys: HashSet<ListingKey>,
-    expanded_groups: HashSet<EncodeIdentity>,
+    /// Explicit per-group expand/collapse toggles overriding the automatic
+    /// dominant-group expansion rule.
+    group_overrides: HashMap<EncodeIdentity, bool>,
     /// Every derived row, by encode group; the head first.
     groups: Vec<Vec<ResultRow>>,
     /// `(group, member)` of each row on screen, in table order.
@@ -158,7 +160,7 @@ impl RowModel {
             prepared: None,
             unhidden: 0,
             selected_keys: HashSet::new(),
-            expanded_groups: HashSet::new(),
+            group_overrides: HashMap::new(),
             groups: Vec::new(),
             visible: Vec::new(),
             clock: Box::new(local_today),
@@ -471,14 +473,20 @@ impl RowModel {
 
     fn project_rows(&mut self) {
         self.visible.clear();
+        let is_browse = self.outcome.as_ref().is_some_and(|o| o.request.browse);
+        let total: usize = self.groups.iter().map(Vec::len).sum();
         for (g, group) in self.groups.iter_mut().enumerate() {
+            let group_len = group.len();
+            let default_expanded = !is_browse && group_len > 1 && group_len * 2 > total;
             let Some((head, alternates)) = group.split_first_mut() else {
                 continue;
             };
-            head.expanded = head
-                .group
-                .as_ref()
-                .is_some_and(|key| self.expanded_groups.contains(key));
+            head.expanded = head.group.as_ref().is_some_and(|key| {
+                self.group_overrides
+                    .get(key)
+                    .copied()
+                    .unwrap_or(default_expanded)
+            });
             head.folded_picks = if head.expanded {
                 0
             } else {
@@ -501,19 +509,28 @@ impl RowModel {
     /// `z` on a grouped row: expand or fold its encodes. False when the row
     /// is not in a group.
     pub fn toggle_group(&mut self, index: usize) -> bool {
-        let Some(key) = self.row(index).and_then(|row| row.group.clone()) else {
+        let Some((key, expanded)) = self
+            .row(index)
+            .and_then(|row| row.group.clone().map(|key| (key, row.expanded)))
+        else {
             return false;
         };
-        if !self.expanded_groups.remove(&key) {
-            self.expanded_groups.insert(key);
-        }
+        self.group_overrides.insert(key, !expanded);
         self.project_rows();
         true
     }
 
-    /// Whether the session expanded this encode group.
+    /// Whether this encode group is currently expanded.
     pub fn is_expanded(&self, group: &EncodeIdentity) -> bool {
-        self.expanded_groups.contains(group)
+        if let Some(found) = self
+            .groups
+            .iter()
+            .filter_map(|members| members.first())
+            .find(|head| head.group.as_ref() == Some(group))
+        {
+            return found.expanded;
+        }
+        self.group_overrides.get(group).copied().unwrap_or(false)
     }
 
     // ── picks ────────────────────────────────────────────────────────
@@ -612,7 +629,7 @@ impl RowModel {
     /// A new search: picks and expansion belonged to the old results.
     pub fn reset_view(&mut self) {
         self.clear_marks();
-        self.expanded_groups.clear();
+        self.group_overrides.clear();
     }
 
     pub fn clear_marks(&mut self) {
@@ -952,24 +969,30 @@ mod tests {
                 Some(format!("{:040x}", 3)),
             ),
         ];
+        // A dominant non-browse group (>50% of displayed rows) opens by default.
         let outcome = outcome(releases.clone(), false);
         let mut model = RowModel::new(2, true);
         let filters = filters();
         model.derive(Some(outcome.clone()), &filters, |_| 10);
-        assert_eq!(titles(&model), [&releases[0].title, &releases[2].title]);
+        assert_eq!(
+            titles(&model),
+            [&releases[0].title, &releases[1].title, &releases[2].title]
+        );
         let head = model.row(0).cloned();
         assert!(
             head.as_ref()
-                .is_some_and(|h| h.group_size == 2 && !h.expanded)
+                .is_some_and(|h| h.group_size == 2 && h.expanded)
         );
-        assert_eq!(model.folded_count(), 1);
-        assert!(model.toggle_group(0) && model.len() == 3);
+        assert_eq!(model.folded_count(), 0);
         assert_eq!(
             model.row(1).map(|r| (r.position, r.alternate_number)),
             Some((2, 1))
         );
         assert!(model.set_selected(1, true));
-        assert!(model.toggle_group(0));
+        // Pressing `z` folds the auto-expanded group and keeps the alternate's pick.
+        assert!(model.toggle_group(0) && model.len() == 2);
+        assert_eq!(titles(&model), [&releases[0].title, &releases[2].title]);
+        assert_eq!(model.folded_count(), 1);
         assert_eq!(
             model.row(0).map(|r| (r.selected, r.folded_picks)),
             Some((false, 1))
@@ -1067,5 +1090,77 @@ mod tests {
         let picked = model.anchor(0);
         model.derive(Some(both), &filters, |_| 10);
         assert_eq!(model.anchor_index(keep_top(picked, 0).as_ref()), 1);
+    }
+
+    #[test]
+    fn dominant_search_group_auto_expands_while_balanced_and_browse_stay_folded() {
+        let balanced = vec![
+            release(
+                "Alpha Film 2024 1080p",
+                "a1",
+                80,
+                Some(format!("{:040x}", 1)),
+            ),
+            release(
+                "Alpha Film 2024 720p",
+                "a2",
+                40,
+                Some(format!("{:040x}", 2)),
+            ),
+            release(
+                "Beta Film 2024 1080p",
+                "b1",
+                70,
+                Some(format!("{:040x}", 3)),
+            ),
+            release("Beta Film 2024 720p", "b2", 30, Some(format!("{:040x}", 4))),
+        ];
+        let filters = filters();
+        // Balanced 2+2 search groups are neither >50%, so both stay folded.
+        let mut balanced_model = model();
+        balanced_model.derive(Some(outcome(balanced, false)), &filters, |_| 10);
+        assert_eq!(balanced_model.len(), 2);
+        assert_eq!(balanced_model.folded_count(), 2);
+
+        // Dominant 3-of-4 group stays folded in browse mode, but auto-expands in search.
+        let dominant = vec![
+            release(
+                "Dune Part Two 2024 2160p",
+                "d1",
+                90,
+                Some(format!("{:040x}", 1)),
+            ),
+            release(
+                "Dune Part Two 2024 1080p",
+                "d2",
+                70,
+                Some(format!("{:040x}", 2)),
+            ),
+            release(
+                "Dune Part Two 2024 720p",
+                "d3",
+                50,
+                Some(format!("{:040x}", 3)),
+            ),
+            release("Dune 2021 1080p", "o1", 60, Some(format!("{:040x}", 4))),
+        ];
+        let mut browse_model = model();
+        browse_model.derive(Some(outcome(dominant.clone(), true)), &filters, |_| 10);
+        assert_eq!(browse_model.len(), 2);
+        assert_eq!(browse_model.folded_count(), 2);
+
+        let mut search_model = model();
+        let search_out = outcome(dominant, false);
+        search_model.derive(Some(search_out.clone()), &filters, |_| 10);
+        assert_eq!(search_model.len(), 4);
+        assert_eq!(search_model.folded_count(), 0);
+        // Manual collapse persists across re-derives until reset_view().
+        assert!(search_model.toggle_group(0));
+        assert_eq!(search_model.len(), 2);
+        search_model.derive(Some(search_out.clone()), &filters, |_| 10);
+        assert_eq!(search_model.len(), 2);
+        search_model.reset_view();
+        search_model.derive(Some(search_out), &filters, |_| 10);
+        assert_eq!(search_model.len(), 4);
     }
 }

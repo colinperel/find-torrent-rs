@@ -398,14 +398,9 @@ pub fn filter_listings(
         .len();
     c.exclude(Suspect, |i| f.hide_suspect && flags[i].is_some());
     let mut foreign = HashSet::new();
-    let mut english = HashSet::new();
     for &i in &c.rows {
-        let evidence = titles::language_evidence(&releases[i].title);
-        if evidence.foreign_audio() {
+        if titles::language_evidence(&releases[i].title).foreign_audio() {
             foreign.insert(i);
-        }
-        if evidence.english_audio() {
-            english.insert(i);
         }
     }
     let foreign_total = foreign
@@ -423,7 +418,7 @@ pub fn filter_listings(
     });
     rank(&mut c.rows, releases, f.sort_order);
     if f.prefer_english {
-        c.rows.sort_by_key(|i| !english.contains(i))
+        c.rows.sort_by_key(|i| foreign.contains(i));
     }
     let unhidden = c.representatives(releases, overlays.prefer_listing);
     let kept = if let Some(test) = overlays.in_library {

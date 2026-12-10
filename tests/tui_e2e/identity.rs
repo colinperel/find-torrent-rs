@@ -170,7 +170,12 @@ async fn folded_and_expanded_alternate_picks_remain_distinct_from_the_group_head
     driver.press_char(' ');
     assert!(row(&driver.paint(), "LOW").contains('▪'));
     hold.release();
-    let folded = landed(&mut driver, "alt picked").await;
+    let expanded = landed(&mut driver, "HIGH").await;
+    assert!(row(&expanded, "HIGH").contains("▾2"));
+    assert!(row(&expanded, "LOW").contains('▪') && !row(&expanded, "HIGH").contains('▪'));
+    // Folding the dominant group hides LOW and moves its pick onto the badge.
+    driver.press_char('z');
+    let folded = driver.paint();
     assert!(row(&folded, "HIGH").contains("▸2 [1 alt picked]"));
     assert!(!row(&folded, "HIGH").contains('▪') && !folded.contains("LOW"));
     driver.press_char('d');

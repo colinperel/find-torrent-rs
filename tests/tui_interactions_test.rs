@@ -42,7 +42,6 @@ async fn links_are_gated_by_details_and_vetted_per_listing() {
         .size(140, 40)
         .build();
     tui.wait_loaded().await;
-    tui.press_char('z');
     assert!(result_at_cursor(&mut tui).contains("MAGNET"));
     for ch in ['c', 'o'] {
         tui.press_char(ch);
@@ -393,7 +392,6 @@ async fn folded_encode_picks_keep_their_numbers_and_send_only_the_confirmed_targ
         .build();
     tui.wait_loaded().await;
     let requests = server.raw_search_calls();
-    tui.press_char('z');
     tui.press_char('j');
     let alternate = result_at_cursor(&mut tui);
     assert!(alternate.contains("PROXIED"));

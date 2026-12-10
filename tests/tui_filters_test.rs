@@ -591,7 +591,6 @@ async fn english_only_and_suspect_toggle_locally() {
         .size(160, 30)
         .build();
     language.wait_loaded().await;
-    language.press_char('z');
     let screen = language.paint();
     assert_shows(&screen, &["3 of 4", "1 foreign language", "e English"]);
     assert!(!screen.contains("HINDI-GRP"), "{screen}");

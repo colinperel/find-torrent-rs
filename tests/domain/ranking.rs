@@ -21,21 +21,27 @@ fn view(rows: &[Release], f: &Filters) -> FilteredResults {
 fn english_ranking_applies_only_when_requested() {
     let rows = [
         Release {
-            seeders: Some(10.into()),
-            ..row("Fixture.2024.1080p.ENG-GRP")
+            seeders: Some(33.into()),
+            ..row("Dune.Part.Two.2024.1080p.ITA.ENG-G66")
         },
         Release {
-            seeders: Some(100.into()),
-            ..row("Fixture.2024.2160p.MULTI-GRP")
+            seeders: Some(412.into()),
+            ..row("Dune.Part.Two.2024.2160p.REMUX-FGT")
+        },
+        Release {
+            seeders: Some(500.into()),
+            ..row("Dune.Part.Two.2024.2160p.REMUX.FRENCH-GRP")
         },
     ];
     let mut f = Filters {
         sort_order: SortOrder::Quality,
         ..list()
     };
-    assert_eq!(view(&rows, &f).kept, [1, 0]);
+    assert_eq!(view(&rows, &f).kept, [2, 1, 0]);
     f.prefer_english = true;
-    assert_eq!(view(&rows, &f).kept, [0, 1]);
+    // Untagged English keeps its quality rank above ENG-tagged lower tiers,
+    // while foreign-only audio sorts below English-compatible releases.
+    assert_eq!(view(&rows, &f).kept, [1, 0, 2]);
 }
 
 #[test]

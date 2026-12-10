@@ -527,7 +527,6 @@ async fn age_cells_keep_their_right_gutter_across_sort_and_height_changes() {
         .size(120, 34)
         .build();
     tui.wait_loaded().await;
-    tui.press_char('z');
     for width in [72, 80, 100, 120, 190] {
         tui.resize(width, 34);
         for _ in 0..3 {
