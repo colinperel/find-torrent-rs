@@ -141,6 +141,10 @@ impl ShowRow {
         self.is_ready() || self.is_searched()
     }
 
+    fn is_primary(&self) -> bool {
+        self.is_ready() || self.is_searched() || self.is_grabbed()
+    }
+
     fn other_order(&self) -> OtherOrder {
         if !self.lookup_complete && self.note == "not checked" {
             OtherOrder::NotChecked
@@ -1097,9 +1101,7 @@ impl UpNext {
         self.library.other_expanded = Some(next);
         let prefer = if !next {
             match current {
-                Some(DisplayItem::Show(i))
-                    if !self.library.rows[i].is_ready() && !self.library.rows[i].is_searched() =>
-                {
+                Some(DisplayItem::Show(i)) if !self.library.rows[i].is_primary() => {
                     Some(DisplayItem::OtherToggle {
                         count: 0,
                         expanded: false,
@@ -1120,11 +1122,7 @@ impl UpNext {
         n: usize,
         total: usize,
     ) {
-        let had_actionable = self
-            .library
-            .rows
-            .iter()
-            .any(|row| row.is_ready() || row.is_searched());
+        let had_actionable = self.library.rows.iter().any(ShowRow::is_primary);
         let previous = self.highlighted_item();
         match result {
             Ok(schedule) => {
@@ -1144,11 +1142,7 @@ impl UpNext {
                 row.note = error.to_string();
             }
         }
-        let has_actionable = self
-            .library
-            .rows
-            .iter()
-            .any(|row| row.is_ready() || row.is_searched());
+        let has_actionable = self.library.rows.iter().any(ShowRow::is_primary);
         if !had_actionable && has_actionable {
             // Jump to the top READY row as soon as the first actionable show appears.
             self.list.reset(Some(0));

@@ -880,6 +880,62 @@ async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details()
         Some(Effect::OpenEpisodeResults(out)) if out.is_empty()
     ));
 
+    // All indexers fail on a single Enter search: stay open, show the error, and allow retry.
+    let mut failing = Harness::new(&fake, true, 100, 30);
+    fake.state().failing_indexers.extend([1, 2]);
+    failing
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    failing.press(&[ch('r')]);
+    failing.until(|h| !checking(h)).await;
+    failing.press(&[key(KeyCode::Enter)]);
+    failing.until(|h| !dialog(h).busy()).await;
+    assert!(
+        failing.workflows.is_open(),
+        "failed search should keep Up Next open"
+    );
+    let err_screen = failing.text();
+    assert!(
+        err_screen.contains("HTTP 500") && !err_screen.contains("Search complete"),
+        "{err_screen}"
+    );
+    // Once indexers recover, pressing Enter retries and auto-opens Alpha.
+    fake.state().failing_indexers.clear();
+    fake.state().search_payloads.insert(
+        1,
+        vec![json!({"indexerId": 1, "protocol": "torrent", "title": "Alpha S01E04 1080p ENG", "guid": "a", "seeders": 20})],
+    );
+    failing.press(&[key(KeyCode::Enter)]);
+    failing.until(|h| !h.workflows.is_open()).await;
+    assert!(matches!(
+        failing.effects.last(),
+        Some(Effect::OpenEpisodeResults(out))
+            if out.releases().next().map(|r| r.title.as_str()) == Some("Alpha S01E04 1080p ENG")
+    ));
+
+    // Collapsing Other with `z` while a grabbed row is highlighted keeps the
+    // grabbed row selected so Enter opens its cached results instead of toggling Other.
+    failing
+        .workflows
+        .mark_up_next_grabbed(&["alpha".to_owned()]);
+    failing
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    failing.press(&[ch('z'), ch('j')]); // expand Other, move from READY Bravo (0) to ✓ Alpha (1)
+    assert_eq!(dialog(&failing).highlighted(), 1);
+    failing.press(&[ch('z')]); // collapse Other while ✓ Alpha is highlighted
+    assert_eq!(dialog(&failing).highlighted(), 1);
+    failing.press(&[key(KeyCode::Enter)]);
+    assert!(
+        !failing.workflows.is_open(),
+        "Enter on grabbed row after collapsing Other should open cached results"
+    );
+    assert!(matches!(
+        failing.effects.last(),
+        Some(Effect::OpenEpisodeResults(out))
+            if out.releases().next().map(|r| r.title.as_str()) == Some("Alpha S01E04 1080p ENG")
+    ));
+
     // If ScheduleDetails is open on top when a single search lands, don't hijack it.
     let mut second = Harness::new(&fake, true, 100, 30);
     fake.state().search_payloads.insert(
