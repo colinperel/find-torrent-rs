@@ -381,6 +381,11 @@ impl SearchController {
         Some(&self.state)
     }
 
+    /// True when the currently displayed loaded results originated from Up Next.
+    pub fn from_up_next(&self) -> bool {
+        matches!(&self.state, SessionState::Loaded(loaded) if loaded.from_up_next)
+    }
+
     /// Open a completed Up Next result without starting another request.
     pub fn show_cached(&mut self, outcome: SearchOutcome) -> &Loaded {
         self.cancelled.cancel();
@@ -388,6 +393,7 @@ impl SearchController {
         self.transition(SessionState::Loaded(Loaded {
             outcome,
             generation: self.generation,
+            from_up_next: true,
         }));
         match &self.state {
             SessionState::Loaded(loaded) => loaded,
@@ -522,6 +528,7 @@ impl SearchController {
         self.transition(SessionState::Loaded(Loaded {
             outcome,
             generation: finished.generation,
+            from_up_next: false,
         }));
         Some(SearchUpdate::Landed { finished })
     }

@@ -125,12 +125,16 @@ impl ShowRow {
         up_next_search_plan(self.ready_episodes())
     }
 
+    fn is_grabbed(&self) -> bool {
+        self.grabbed && (self.target().is_some() || self.outcome.is_some())
+    }
+
     fn is_ready(&self) -> bool {
-        self.outcome.is_none() && self.target().is_some()
+        !self.grabbed && self.outcome.is_none() && self.target().is_some()
     }
 
     fn is_searched(&self) -> bool {
-        self.outcome.is_some()
+        self.outcome.is_some() || self.is_grabbed()
     }
 
     fn other_order(&self) -> OtherOrder {
@@ -165,7 +169,7 @@ impl ShowRow {
         self.outcome = None;
         let mut note = "no unique matching series".to_owned();
         if let (Some(schedule), Some(progress)) = (&self.schedule, progress) {
-            if progress.ready_episodes != prev_ready {
+            if !prev_ready.is_empty() && progress.ready_episodes != prev_ready {
                 self.grabbed = false;
             }
             note = if let Some(summary) = format_ready_summary(&progress.ready_episodes) {
@@ -200,25 +204,23 @@ impl ShowRow {
             text.push_span(Span::styled(terminal_text(&self.name), BOLD));
             text.push_span(Span::styled(" · ", MUTED));
             text.push_span(Span::styled(terminal_text(&self.note), SUCCESS));
+        } else if self.is_grabbed() {
+            text.push_span(Span::styled(
+                format!("{GRABBED_GLYPH} "),
+                SUCCESS.patch(BOLD),
+            ));
+            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
+            text.push_span(Span::styled(" · ", MUTED));
+            text.push_span(Span::styled("grabbed", SUCCESS));
+            text.push_span(Span::styled(
+                format!(" · {}", terminal_text(&self.note)),
+                MUTED,
+            ));
         } else if self.is_searched() {
-            if self.grabbed {
-                text.push_span(Span::styled(
-                    format!("{GRABBED_GLYPH} "),
-                    SUCCESS.patch(BOLD),
-                ));
-                text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-                text.push_span(Span::styled(" · ", MUTED));
-                text.push_span(Span::styled("grabbed", SUCCESS));
-                text.push_span(Span::styled(
-                    format!(" · {}", terminal_text(&self.note)),
-                    MUTED,
-                ));
-            } else {
-                text.push_span(Span::styled("SEARCHED ", ACCENT.patch(BOLD)));
-                text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-                text.push_span(Span::styled(" · ", MUTED));
-                text.push_span(Span::styled(terminal_text(&self.note), ACCENT));
-            }
+            text.push_span(Span::styled("SEARCHED ", ACCENT.patch(BOLD)));
+            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
+            text.push_span(Span::styled(" · ", MUTED));
+            text.push_span(Span::styled(terminal_text(&self.note), ACCENT));
         } else {
             text.push_span(Span::styled(terminal_text(&self.name), BOLD));
             let note_style = match self.other_order() {
@@ -293,7 +295,9 @@ pub struct UpNextLibrary {
     pub rows: Vec<ShowRow>,
     pub cursor: usize,
     selected_tokens: Option<Vec<String>>,
-    other_expanded: bool,
+    /// `None` auto-expands the non-actionable section until actionable shows
+    /// exist; explicit `z`/toggle locks `Some(bool)`.
+    other_expanded: Option<bool>,
     checked_any: bool,
 }
 
@@ -330,7 +334,7 @@ impl UpNextLibrary {
             rows,
             cursor: 0,
             selected_tokens: None,
-            other_expanded: false,
+            other_expanded: None,
             checked_any: false,
         })
     }
@@ -399,6 +403,10 @@ impl UpNextLibrary {
         }
     }
 
+    fn other_expanded(&self, has_actionable: bool) -> bool {
+        self.other_expanded.unwrap_or(!has_actionable)
+    }
+
     fn display_items(&self) -> Vec<DisplayItem> {
         let mut ready = Vec::new();
         let mut searched = Vec::new();
@@ -412,26 +420,19 @@ impl UpNextLibrary {
                 other.push(i);
             }
         }
-        if ready.is_empty() && searched.is_empty() {
-            other.sort_by(|&a, &b| {
-                self.rows[a]
-                    .other_order()
-                    .cmp(&self.rows[b].other_order())
-                    .then_with(|| self.rows[a].name.cmp(&self.rows[b].name))
-            });
-            return other.into_iter().map(DisplayItem::Show).collect();
-        }
+        let has_actionable = !ready.is_empty() || !searched.is_empty();
         let mut items: Vec<DisplayItem> = ready
             .into_iter()
             .chain(searched)
             .map(DisplayItem::Show)
             .collect();
         if !other.is_empty() {
+            let expanded = self.other_expanded(has_actionable);
             items.push(DisplayItem::OtherToggle {
                 count: other.len(),
-                expanded: self.other_expanded,
+                expanded,
             });
-            if self.other_expanded {
+            if expanded {
                 other.sort_by(|&a, &b| {
                     self.rows[a]
                         .other_order()
@@ -614,7 +615,9 @@ impl UpNextHost {
     /// Mark a show as grabbed (`✓`) after a successful grab from its results.
     pub(crate) fn mark_grabbed(&mut self, open: Option<&mut UpNext>, tokens: &[String]) {
         if let Some(up_next) = open {
+            let prefer = up_next.highlighted_item();
             up_next.library.mark_grabbed(tokens);
+            up_next.sync_highlight(prefer);
         }
         if let Some(cached) = &mut self.cache {
             cached.mark_grabbed(tokens);
@@ -1036,17 +1039,17 @@ impl UpNext {
     }
 
     fn toggle_other(&mut self) {
-        let has_toggle = self
-            .library
-            .display_items()
-            .iter()
-            .any(|item| matches!(item, DisplayItem::OtherToggle { .. }));
-        if !has_toggle {
+        let items = self.library.display_items();
+        let Some(expanded) = items.iter().find_map(|item| match item {
+            DisplayItem::OtherToggle { expanded, .. } => Some(*expanded),
+            DisplayItem::Show(_) => None,
+        }) else {
             return;
-        }
+        };
         let current = self.highlighted_item();
-        self.library.other_expanded = !self.library.other_expanded;
-        let prefer = if !self.library.other_expanded {
+        let next = !expanded;
+        self.library.other_expanded = Some(next);
+        let prefer = if !next {
             match current {
                 Some(DisplayItem::Show(i))
                     if !self.library.rows[i].is_ready() && !self.library.rows[i].is_searched() =>
@@ -1089,6 +1092,8 @@ impl UpNext {
                 let row = &mut self.library.rows[index];
                 row.schedule = None;
                 row.progress = None;
+                row.outcome = None;
+                row.grabbed = false;
                 row.lookup_complete = false;
                 row.note = error.to_string();
             }
@@ -1116,7 +1121,7 @@ impl UpNext {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| row.target().is_some() && row.outcome.is_none())
+            .filter(|(_, row)| row.is_ready())
             .map(|(i, _)| i);
         self.queue.extend(ready);
         if self.queue.is_empty() {
@@ -1292,13 +1297,13 @@ impl UpNext {
         hints.push(("a", "search all ready"));
         hints.push(("↵", "search/open"));
         hints.push(("i", "dates"));
-        if items
-            .iter()
-            .any(|item| matches!(item, DisplayItem::OtherToggle { .. }))
-        {
+        if let Some(expanded) = items.iter().find_map(|item| match item {
+            DisplayItem::OtherToggle { expanded, .. } => Some(*expanded),
+            DisplayItem::Show(_) => None,
+        }) {
             hints.push((
                 "z",
-                if self.library.other_expanded {
+                if expanded {
                     "collapse other"
                 } else {
                     "expand other"

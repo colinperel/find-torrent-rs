@@ -46,10 +46,15 @@ pub fn header_line(
     if room == 0 {
         return header;
     }
-    let up_next_badge = up_next_ready.filter(|&n| n > 0);
-    if splash && up_next_badge.is_none() {
+    if splash && up_next_ready.is_none() {
         return header;
     }
+    let up_next_span = |ready: usize| {
+        Span::styled(
+            format!("Up Next: {} ready", grouped(ready)),
+            if ready > 0 { SUCCESS } else { MUTED },
+        )
+    };
     let mut context = Line::default();
     if !splash {
         if let Some((current, total)) = row_position {
@@ -58,14 +63,11 @@ pub fn header_line(
                 MUTED,
             ));
         }
-        if let Some(ready) = up_next_badge {
+        if let Some(ready) = up_next_ready {
             if !context.spans.is_empty() {
                 context.push_span(Span::styled(" · ", MUTED));
             }
-            context.push_span(Span::styled(
-                format!("Up Next: {} ready", grouped(ready)),
-                SUCCESS,
-            ));
+            context.push_span(up_next_span(ready));
         }
         if probe_error.is_some() {
             if !context.spans.is_empty() {
@@ -92,11 +94,8 @@ pub fn header_line(
             }
             context.push_span(Span::styled(terminal_text(&described), MUTED));
         }
-    } else if let Some(ready) = up_next_badge {
-        context.push_span(Span::styled(
-            format!("Up Next: {} ready", grouped(ready)),
-            SUCCESS,
-        ));
+    } else if let Some(ready) = up_next_ready {
+        context.push_span(up_next_span(ready));
     }
     if context.spans.is_empty() {
         return header;

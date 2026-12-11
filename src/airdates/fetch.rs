@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use chrono::{DateTime, NaiveDateTime, Utc};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
 use url::Url;
@@ -39,10 +40,32 @@ impl std::error::Error for AirdatesError {}
 
 const MAX_RETRY_AFTER_SECS: u64 = 30;
 
+fn parse_http_date(raw: &str) -> Option<DateTime<Utc>> {
+    if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
+        return Some(dt.to_utc());
+    }
+    // RFC 9110 §5.6.7 obsolete HTTP-date formats (RFC 850 and ANSI C asctime).
+    for fmt in ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(raw, fmt) {
+            return Some(naive.and_utc());
+        }
+    }
+    None
+}
+
+fn parse_retry_after_value(raw: &str, now: DateTime<Utc>) -> Option<Duration> {
+    let raw = raw.trim();
+    if let Ok(secs) = raw.parse::<u64>() {
+        return Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
+    }
+    let until = parse_http_date(raw)?;
+    let wait = (until - now).to_std().unwrap_or(Duration::ZERO);
+    Some(wait.min(Duration::from_secs(MAX_RETRY_AFTER_SECS)))
+}
+
 fn parse_retry_after(response: &reqwest::Response) -> Option<Duration> {
-    let raw = response.headers().get("retry-after")?.to_str().ok()?.trim();
-    let secs = raw.parse::<u64>().ok()?;
-    Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
+    let raw = response.headers().get("retry-after")?.to_str().ok()?;
+    parse_retry_after_value(raw, Utc::now())
 }
 
 async fn request(
@@ -208,4 +231,41 @@ fn parse_show(body: &Value, wanted: &[String]) -> Result<Option<ShowSchedule>, A
         wire_text(&body["status"]).map(str::to_owned),
         undated,
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_parses_delay_seconds_and_http_dates_bounded() {
+        let now = DateTime::parse_from_rfc2822("Thu, 10 Dec 2026 19:00:00 GMT")
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            parse_retry_after_value("12", now),
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(
+            parse_retry_after_value("120", now),
+            Some(Duration::from_secs(MAX_RETRY_AFTER_SECS))
+        );
+        assert_eq!(
+            parse_retry_after_value("Thu, 10 Dec 2026 19:00:20 GMT", now),
+            Some(Duration::from_secs(20))
+        );
+        assert_eq!(
+            parse_retry_after_value("Thu, 10 Dec 2026 19:05:00 GMT", now),
+            Some(Duration::from_secs(MAX_RETRY_AFTER_SECS))
+        );
+        assert_eq!(
+            parse_retry_after_value("Thu, 10 Dec 2026 18:59:50 GMT", now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            parse_retry_after_value("Thursday, 10-Dec-26 19:00:15 GMT", now),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(parse_retry_after_value("not-a-delay", now), None);
+    }
 }

@@ -367,15 +367,42 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
         .await;
     let after_grab = driver.paint();
     assert!(after_grab.contains("Up Next: 1 ready"), "{after_grab}");
+    // Starting another search from Up Next results and cancelling it restores
+    // both the cached listings AND the Esc-back-to-Up-Next origin.
+    let hold = Gate::new();
+    fake.lock().search_gate = Some(hold.clone());
+    driver.press_char('/');
+    driver.type_text("dune");
+    driver.press(Enter);
+    recorded("held replacement", || {
+        fake.raw_search_calls().len() > searches.len()
+    })
+    .await;
+    driver.press(Esc);
+    hold.release();
+    let restored = driver.settle(Duration::from_millis(150)).await;
+    assert!(restored.contains("Bravo S01E04"), "{restored}");
+    assert!(restored.contains("esc up next"), "{restored}");
     driver.press(Esc);
     let back_in_up_next = driver.paint();
     assert!(
         back_in_up_next.contains("✓ Bravo") && back_in_up_next.contains("grabbed"),
         "{back_in_up_next}"
     );
-    assert_eq!(fake.raw_search_calls(), searches);
+    // Grabbing the last remaining ready show (Alpha) updates header to `Up Next: 0 ready`.
+    driver.press(crossterm::event::KeyCode::Up);
+    driver.press(Enter);
+    driver.press_char('d');
+    driver.press_char('y');
+    driver
+        .until("alpha grabbed", |s| {
+            s.contains("1 grabbed") && !s.contains("Grab complete")
+        })
+        .await;
+    let zero_ready = driver.paint();
+    assert!(zero_ready.contains("Up Next: 0 ready"), "{zero_ready}");
     assert_tvmaze_has_no_key(&fake, dates);
-    assert_eq!(fake.posts().len(), 1);
+    assert_eq!(fake.posts().len(), 2);
 }
 
 #[tokio::test]

@@ -194,9 +194,15 @@ impl ScheduleCache {
         }
     }
 
-    /// Atomically write the cache file with owner-only permissions.
+    /// Atomically write the cache file with owner-only permissions, evicting
+    /// the oldest entries if needed so the file stays within `MAX_CACHE_BYTES`.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        self.save_with_limit(path, MAX_CACHE_BYTES)
+    }
+
+    fn save_with_limit(&self, path: &Path, max_bytes: u64) -> io::Result<()> {
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let bytes = encode_bounded(&self.entries, max_bytes)?;
         let mut builder = DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -214,16 +220,52 @@ impl ScheduleCache {
             file.as_file()
                 .set_permissions(fs::Permissions::from_mode(0o600))?;
         }
-        let disk = DiskCache {
-            version: CACHE_VERSION,
-            entries: self.entries.clone(),
-        };
-        serde_json::to_writer(&mut file, &disk)?;
-        file.write_all(b"\n")?;
+        file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
+}
+
+fn serialize_entries(entries: &BTreeMap<String, CachedEntry>) -> io::Result<Vec<u8>> {
+    let mut buf = serde_json::to_vec(&DiskCache {
+        version: CACHE_VERSION,
+        entries: entries.clone(),
+    })?;
+    buf.push(b'\n');
+    Ok(buf)
+}
+
+/// Encode `entries` within `max_bytes`, dropping the oldest entries first so
+/// the written file never exceeds `load`'s byte limit.
+fn encode_bounded(entries: &BTreeMap<String, CachedEntry>, max_bytes: u64) -> io::Result<Vec<u8>> {
+    let full = serialize_entries(entries)?;
+    if (full.len() as u64) <= max_bytes || entries.is_empty() {
+        return Ok(full);
+    }
+    let mut newest: Vec<(&String, i64)> = entries.iter().map(|(k, v)| (k, v.fetched_at)).collect();
+    newest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+
+    let subset = |keep: usize| -> BTreeMap<String, CachedEntry> {
+        newest[..keep]
+            .iter()
+            .filter_map(|(k, _)| entries.get(*k).map(|v| ((*k).clone(), v.clone())))
+            .collect()
+    };
+
+    let (mut lo, mut hi) = (0usize, newest.len());
+    let mut best = serialize_entries(&BTreeMap::new())?;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let encoded = serialize_entries(&subset(mid))?;
+        if (encoded.len() as u64) <= max_bytes {
+            best = encoded;
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    Ok(best)
 }
 
 #[cfg(test)]
@@ -311,5 +353,65 @@ mod tests {
         fs::write(&path, b"{not json").unwrap();
         let corrupt = ScheduleCache::load(&path, now, ttl);
         assert!(corrupt.get(url, true, "Severance", now, ttl).is_none());
+    }
+
+    #[test]
+    fn save_evicts_oldest_entries_to_fit_byte_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tvmaze-cache.json");
+        let base = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let ttl = Duration::from_secs(12 * 3600);
+        let url = "https://api.tvmaze.com";
+
+        let mut cache = ScheduleCache::default();
+        for i in 0..5u32 {
+            let mut airdates = BTreeMap::new();
+            for ep in 1..=10u32 {
+                airdates.insert(
+                    Episode::new(1, ep),
+                    NaiveDate::from_ymd_opt(2026, 10, ep).unwrap(),
+                );
+            }
+            let name = format!("Show{i}");
+            let sched = ShowSchedule::new(&name, airdates, Some("Running".into()), BTreeSet::new());
+            cache.insert(
+                url,
+                true,
+                &name,
+                Some(&sched),
+                base + chrono::Duration::seconds(i64::from(i)),
+            );
+        }
+        let full_len = serialize_entries(&cache.entries).unwrap().len() as u64;
+        let budget = full_len / 2;
+        cache.save_with_limit(&path, budget).unwrap();
+
+        let written_len = fs::metadata(&path).unwrap().len();
+        assert!(written_len <= budget, "{written_len} > {budget}");
+
+        let loaded = ScheduleCache::load(&path, base + chrono::Duration::seconds(10), ttl);
+        // Newest entry survived; oldest entry was evicted to fit the budget.
+        assert!(
+            loaded
+                .get(
+                    url,
+                    true,
+                    "Show4",
+                    base + chrono::Duration::seconds(10),
+                    ttl
+                )
+                .is_some()
+        );
+        assert!(
+            loaded
+                .get(
+                    url,
+                    true,
+                    "Show0",
+                    base + chrono::Duration::seconds(10),
+                    ttl
+                )
+                .is_none()
+        );
     }
 }

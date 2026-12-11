@@ -378,14 +378,20 @@ async fn up_next_binds_plain_keys_and_its_list_wraps() {
     assert_eq!(tvmaze_requests(&fake), 0, "Ctrl+R checks nothing");
     assert!(matches!(h.workflows.modals().top(), Some(Modal::UpNext(_))));
     assert!(h.effects.is_empty(), "{:?}", h.effects);
-    let rows = dialog(&h).library.rows.len();
+    let items = dialog(&h).library.display_items().len();
+    assert_eq!(items, dialog(&h).library.rows.len() + 1);
     assert_eq!(dialog(&h).highlighted(), 0);
     h.press(&[key(KeyCode::Up)]);
-    assert_eq!(dialog(&h).highlighted(), rows - 1);
+    assert_eq!(dialog(&h).highlighted(), items - 1);
     h.press(&[key(KeyCode::Down)]);
     assert_eq!(dialog(&h).highlighted(), 0);
     h.press(&[key(KeyCode::PageUp)]);
     assert_eq!(dialog(&h).highlighted(), 0, "pages do not wrap");
+    // Section header is present and toggleable even with zero actionable rows.
+    h.press(&[ch('z')]);
+    assert_eq!(dialog(&h).library.display_items().len(), 1);
+    h.press(&[key(KeyCode::Enter)]);
+    assert_eq!(dialog(&h).library.display_items().len(), items);
 }
 
 // R1 / oracle: an aired episode past u32 is still a target: the oracle
@@ -472,19 +478,19 @@ async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
         h.press(&[key(code)]);
         trail.push(view(&mut h));
     }
-    assert_eq!(trail, [(5, 2), (10, 17), (4, 12)]);
+    assert_eq!(trail, [(5, 1), (10, 16), (5, 13)]);
     h.press(&[key(KeyCode::Esc)]);
 
     let mut h = Harness::new(&fake, true, 100, 24);
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     h.press(&[key(KeyCode::End)]);
-    assert_eq!(view(&mut h), (29, 44));
+    assert_eq!(view(&mut h), (30, 45));
     h.cx = crate::tui::dialogs::ModalCx {
         width: 80,
         height: 24,
     };
-    assert_eq!(view(&mut h), (29, 44), "Textual keeps the scroll row");
+    assert_eq!(view(&mut h), (30, 45), "Textual keeps the scroll row");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -624,4 +630,124 @@ async fn hint_bar_uses_bold_keys_and_muted_labels_like_main_footer() {
     }
     assert!(found_bold_r, "hint key should be bold");
     assert!(found_muted_label, "hint label should be muted");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+
+    // Search Alpha, then mark Alpha grabbed.
+    h.press(&[key(KeyCode::Enter)]);
+    h.until(|h| !dialog(h).busy()).await;
+    h.workflows.mark_up_next_grabbed(&["alpha".to_owned()]);
+    assert!(h.text().contains("✓ Alpha") && h.text().contains("grabbed"));
+
+    // Shift+R with unchanged TVmaze catalog keeps Alpha grabbed, excludes it
+    // from ready_count, and `a` queues only Bravo (not Alpha).
+    h.press(&[ch('R')]);
+    h.until(|h| !checking(h)).await;
+    let after_refresh = h.text();
+    assert!(
+        after_refresh.contains("✓ Alpha")
+            && after_refresh.contains("grabbed")
+            && !after_refresh.contains("READY Alpha"),
+        "{after_refresh}"
+    );
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(1)
+    );
+    let before_queue = fake.search_queries().len();
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(&fake.search_queries()[before_queue..], ["Bravo S01E04"]);
+
+    // Marking an unsearched show grabbed (e.g. grabbed from ordinary results)
+    // also keeps rendering, counting, and `a` in agreement.
+    let mut second = Harness::new(&fake, true, 100, 30);
+    second
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    second.press(&[ch('r')]);
+    second.until(|h| !checking(h)).await;
+    second.workflows.mark_up_next_grabbed(&["alpha".to_owned()]);
+    second.workflows.mark_up_next_grabbed(&["bravo".to_owned()]);
+    let both = second.text();
+    assert!(
+        both.contains("✓ Alpha") && both.contains("✓ Bravo"),
+        "{both}"
+    );
+    assert_eq!(
+        second
+            .workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(0)
+    );
+    let before_second_a = fake.search_queries().len();
+    second.press(&[ch('a')]);
+    second.settle().await;
+    assert_eq!(fake.search_queries().len(), before_second_a);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_refresh_clears_stale_search_outcome() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    h.press(&[key(KeyCode::Enter)]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert!(h.text().contains("SEARCHED Alpha"));
+
+    // Shift+R with TVmaze HTTP 500 invalidates dependent search state so Alpha
+    // neither renders as SEARCHED nor opens stale cached results on Enter.
+    fake.state().tvmaze_status = 500;
+    h.press(&[ch('R')]);
+    h.until(|h| !checking(h)).await;
+    let after_err = h.text();
+    assert!(!after_err.contains("SEARCHED Alpha"), "{after_err}");
+    assert!(after_err.contains("HTTP 500"), "{after_err}");
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(0)
+    );
+    // Navigate to Alpha (row 1 after section header) and press Enter: must not open stale results.
+    h.effects.clear();
+    h.press(&[key(KeyCode::Down), key(KeyCode::Enter)]);
+    assert!(h.effects.is_empty(), "{:?}", h.effects);
+}
+
+#[test]
+fn header_renders_zero_ready_only_when_checked() {
+    let unchecked =
+        crate::tui::lines::header_line(80, false, None, Some(2), None, false, None, None);
+    let zero = crate::tui::lines::header_line(80, false, None, Some(2), None, false, None, Some(0));
+    let ready =
+        crate::tui::lines::header_line(80, false, None, Some(2), None, false, None, Some(2));
+    assert!(!unchecked.to_string().contains("Up Next:"));
+    assert!(zero.to_string().contains("Up Next: 0 ready"), "{zero}");
+    assert!(ready.to_string().contains("Up Next: 2 ready"), "{ready}");
+    let zero_span = zero
+        .spans
+        .iter()
+        .find(|s| s.content.contains("Up Next: 0 ready"))
+        .expect("zero ready span");
+    assert_eq!(zero_span.style.fg, Some(Color::DarkGray));
+    let ready_span = ready
+        .spans
+        .iter()
+        .find(|s| s.content.contains("Up Next: 2 ready"))
+        .expect("ready span");
+    assert_eq!(ready_span.style.fg, Some(Color::Green));
 }

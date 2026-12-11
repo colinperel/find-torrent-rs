@@ -494,6 +494,9 @@ pub struct Loaded {
     pub outcome: SearchOutcome,
     /// The search that produced it, so a late TVmaze answer lands only here.
     pub generation: u64,
+    /// True when opened from Up Next, so Esc returns there and cancelling or
+    /// dismissing a later search restores this origin alongside the rows.
+    pub from_up_next: bool,
 }
 
 /// A search in flight; its answers fold into `merged` as they land.
