@@ -169,7 +169,7 @@ impl ShowRow {
         self.outcome = None;
         let mut note = "no unique matching series".to_owned();
         if let (Some(schedule), Some(progress)) = (&self.schedule, progress) {
-            if !prev_ready.is_empty() && progress.ready_episodes != prev_ready {
+            if progress.ready_episodes != prev_ready {
                 self.grabbed = false;
             }
             note = if let Some(summary) = format_ready_summary(&progress.ready_episodes) {
@@ -397,7 +397,7 @@ impl UpNextLibrary {
 
     fn mark_grabbed(&mut self, tokens: &[String]) {
         for row in &mut self.rows {
-            if row.tokens == tokens {
+            if row.tokens == tokens && (row.target().is_some() || row.outcome.is_some()) {
                 row.grabbed = true;
             }
         }

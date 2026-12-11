@@ -751,3 +751,59 @@ fn header_renders_zero_ready_only_when_checked() {
         .expect("ready span");
     assert_eq!(ready_span.style.fg, Some(Color::Green));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn caught_up_ordinary_grab_does_not_suppress_newly_aired_episode() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+
+    // Upcoming is checked and caught up (owns S01E01..E04, S01E05 is future).
+    // Grabbing an older Upcoming episode from ordinary results must not mark it
+    // grabbed or suppress a newly aired episode discovered on Shift+R.
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(2)
+    );
+    h.workflows.mark_up_next_grabbed(&["upcoming".to_owned()]);
+
+    // Now S01E05 airs and Shift+R refreshes TVmaze.
+    {
+        let mut state = fake.state();
+        let upcoming = state
+            .tvmaze_catalog
+            .iter_mut()
+            .find(|s| s["name"] == "Upcoming")
+            .expect("Upcoming in catalog");
+        upcoming["_embedded"]["episodes"] = json!([
+            {"season": 1, "number": 4, "airdate": "2026-10-10"},
+            {"season": 1, "number": 5, "airdate": "2026-10-20"},
+        ]);
+    }
+    h.press(&[ch('R')]);
+    h.until(|h| !checking(h)).await;
+
+    let refreshed = h.text();
+    assert!(
+        refreshed.contains("READY Upcoming") && !refreshed.contains("✓ Upcoming"),
+        "{refreshed}"
+    );
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(3)
+    );
+    // Pressing `a` queues Upcoming along with Alpha and Bravo.
+    let before = fake.search_queries().len();
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(
+        &fake.search_queries()[before..],
+        ["Alpha S01E04", "Bravo S01E04", "Upcoming S01E05"]
+    );
+}
