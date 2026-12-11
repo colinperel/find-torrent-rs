@@ -101,6 +101,7 @@ pub struct ServerState {
     pub tvmaze_shows: HashMap<String, Value>,
     pub tvmaze_catalog: Vec<Value>,
     pub tvmaze_status: u16,
+    pub tvmaze_rate_limits: usize,
     pub tvmaze_body: Option<Vec<u8>>,
     pub tvmaze_gate: Option<Gate>,
     pub tvmaze_calls: Vec<TvmazeCall>,
@@ -132,6 +133,7 @@ impl Default for ServerState {
             tvmaze_shows,
             tvmaze_catalog: Vec::new(),
             tvmaze_status: 200,
+            tvmaze_rate_limits: 0,
             tvmaze_body: None,
             tvmaze_gate: None,
             tvmaze_calls: Vec::new(),
@@ -371,8 +373,13 @@ fn status_reason(code: u16) -> &'static str {
 }
 
 async fn write_bytes(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+    let extra = if status == 429 {
+        "Retry-After: 0\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
         status_reason(status),
         body.len()
     );
@@ -569,7 +576,13 @@ async fn serve_connection(
 
     if path == "/tvmaze/search/shows" {
         let (status, matches) = {
-            let st = state.lock().unwrap();
+            let mut st = state.lock().unwrap();
+            let status = if st.tvmaze_rate_limits > 0 {
+                st.tvmaze_rate_limits -= 1;
+                429
+            } else {
+                st.tvmaze_status
+            };
             let q = params
                 .get("q")
                 .and_then(|v| v.first())
@@ -581,7 +594,7 @@ async fn serve_connection(
                 .filter(|show| show.get("name").and_then(Value::as_str) == Some(q))
                 .map(|show| json!({"show": show}))
                 .collect();
-            (st.tvmaze_status, Value::Array(matches))
+            (status, Value::Array(matches))
         };
         write_json(&mut stream, status, &matches, false).await;
     } else if let Some(id_str) = path.strip_prefix("/tvmaze/shows/") {

@@ -125,13 +125,20 @@ impl Environment<'_> {
             .join("config.toml"))
     }
 
-    fn history_path(&self) -> Option<PathBuf> {
+    fn state_dir(&self) -> Option<PathBuf> {
         Some(
             self.xdg_root("XDG_STATE_HOME", ".local/state")
                 .ok()?
-                .join(APP_NAME)
-                .join("history"),
+                .join(APP_NAME),
         )
+    }
+
+    fn history_path(&self) -> Option<PathBuf> {
+        Some(self.state_dir()?.join("history"))
+    }
+
+    fn tvmaze_cache_path(&self) -> Option<PathBuf> {
+        Some(self.state_dir()?.join("tvmaze-cache.json"))
     }
 
     fn flag(&self, name: &str) -> Result<bool> {
@@ -265,6 +272,7 @@ fn load(remote: bool, host: &HostDefaults, env: &Environment<'_>) -> Result<Sett
                 )
             })
             .transpose()?,
+        tvmaze_cache_path: user.airdates.then(|| env.tvmaze_cache_path()).flatten(),
         defaults: user.defaults,
     })
 }

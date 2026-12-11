@@ -250,11 +250,107 @@ fn scan_episodes(dir: &Path, series: &mut Series, visit_subfolder: bool) {
     }
 }
 
+/// Series tokens for a TV release (single episode, multi-episode range, or
+/// season pack), used to attribute a grabbed release back to its library show.
+pub fn release_series_tokens(title: &str) -> Option<Vec<String>> {
+    let parsed = parsed_title(title);
+    if let Some((tokens, _, _)) = release_episodes(parsed) {
+        return Some(tokens);
+    }
+    pack_seasons(parsed).map(|(tokens, _)| tokens)
+}
+
+/// Minimum missing frontier episodes in one season before Up Next falls back
+/// to a season-wide search (catching season packs as well as single episodes).
+pub const SEASON_PACK_FALLBACK_THRESHOLD: usize = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpNextSearchPlan {
+    /// Search one exact episode (e.g. `Show S04E08`).
+    Episode(Episode),
+    /// Search the season (e.g. `Show S04`) to catch season packs when many
+    /// episodes in that season have aired since the owned frontier.
+    Season {
+        season: Magnitude,
+        episodes: Vec<Episode>,
+    },
+}
+
+/// Choose between an exact episode search and a season-pack fallback for a
+/// running show's sorted, unique ready episodes.
+pub fn up_next_search_plan(ready_episodes: &[Episode]) -> Option<UpNextSearchPlan> {
+    let first = ready_episodes.first()?;
+    let season = &first.0;
+    let in_season: Vec<Episode> = ready_episodes
+        .iter()
+        .take_while(|ep| &ep.0 == season)
+        .cloned()
+        .collect();
+    if in_season.len() >= SEASON_PACK_FALLBACK_THRESHOLD
+        && u32::try_from(season.as_biguint()).is_ok()
+    {
+        Some(UpNextSearchPlan::Season {
+            season: season.clone(),
+            episodes: in_season,
+        })
+    } else {
+        Some(UpNextSearchPlan::Episode(first.clone()))
+    }
+}
+
+/// Format sorted, unique episodes into compact contiguous ranges per season,
+/// e.g. `["S04E08–E10", "S05E01"]`.
+pub fn format_episode_ranges(episodes: &[Episode]) -> Vec<String> {
+    let mut ranges = Vec::new();
+    let mut iter = episodes.iter().peekable();
+    while let Some(Episode(season, first)) = iter.next() {
+        let mut numbers = vec![first];
+        while let Some(Episode(_, number)) = iter.next_if(|Episode(s, _)| s == season) {
+            numbers.push(number);
+        }
+        let mut numbers = numbers.into_iter().peekable();
+        while let Some(start) = numbers.next() {
+            let mut end = start;
+            while let Some(next) =
+                numbers.next_if(|next| end.as_biguint() + 1u32 == *next.as_biguint())
+            {
+                end = next;
+            }
+            if start == end {
+                ranges.push(format!("S{season:02}E{start:02}"));
+            } else {
+                ranges.push(format!("S{season:02}E{start:02}–E{end:02}"));
+            }
+        }
+    }
+    ranges
+}
+
+/// Human summary for all aired-but-missing frontier episodes of a running show:
+/// `S01E04` for one episode, `S04E08–E10 (3 aired)` for multiple.
+pub fn format_ready_summary(ready_episodes: &[Episode]) -> Option<String> {
+    let count = ready_episodes.len();
+    if count == 0 {
+        return None;
+    }
+    let ranges = format_episode_ranges(ready_episodes);
+    if count == 1 {
+        return ranges.into_iter().next();
+    }
+    let shown = if ranges.len() > 3 {
+        format!("{}, …", ranges[..3].join(", "))
+    } else {
+        ranges.join(", ")
+    };
+    Some(format!("{shown} ({count} aired)"))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct EpisodeProgress {
     pub missing: BTreeSet<Episode>,
     pub backlog: Vec<Episode>,
     pub ready: Option<Episode>,
+    pub ready_episodes: Vec<Episode>,
     pub upcoming: Vec<(NaiveDate, Episode)>,
     pub dates_incomplete: bool,
 }
@@ -265,7 +361,8 @@ impl EpisodeProgress {
     }
 }
 
-/// Separate gaps before the owned frontier from the next aired episode of a running series.
+/// Separate gaps before the owned frontier from the aired episodes after the
+/// owned frontier of a running series.
 pub fn episode_progress(
     schedule: &ShowSchedule,
     owned: &BTreeSet<Episode>,
@@ -279,17 +376,19 @@ pub fn episode_progress(
         .take_while(|&ep| frontier.is_some_and(|last| ep <= last))
         .cloned()
         .collect();
-    let ready = frontier
+    let ready_episodes: Vec<Episode> = frontier
         .filter(|_| schedule.status() == Some("Running"))
-        .and_then(|frontier| {
+        .map(|frontier| {
             missing
                 .range((
                     std::ops::Bound::Excluded(frontier),
                     std::ops::Bound::Unbounded,
                 ))
-                .next()
                 .cloned()
-        });
+                .collect()
+        })
+        .unwrap_or_default();
+    let ready = ready_episodes.first().cloned();
     let mut upcoming = schedule
         .airdates()
         .range(Episode::new(1, 0)..)
@@ -306,6 +405,7 @@ pub fn episode_progress(
         missing,
         backlog,
         ready,
+        ready_episodes,
         upcoming,
         dates_incomplete,
     }
@@ -611,7 +711,68 @@ fn scan_warning(kind: &str, path: &Path) -> String {
 mod tests {
     use std::cell::Cell;
 
-    use super::{Episode, episode_groups, fit_episode_groups};
+    use super::{
+        Episode, UpNextSearchPlan, episode_groups, fit_episode_groups, format_episode_ranges,
+        format_ready_summary, release_series_tokens, up_next_search_plan,
+    };
+
+    #[test]
+    fn ready_summary_and_search_plan_handle_single_multi_and_season_pack_fallback() {
+        assert_eq!(format_ready_summary(&[]), None);
+        assert_eq!(up_next_search_plan(&[]), None);
+
+        let one = vec![Episode::new(4, 8)];
+        assert_eq!(format_ready_summary(&one).as_deref(), Some("S04E08"));
+        assert_eq!(
+            up_next_search_plan(&one),
+            Some(UpNextSearchPlan::Episode(Episode::new(4, 8)))
+        );
+
+        let two = vec![Episode::new(4, 8), Episode::new(4, 9)];
+        assert_eq!(
+            format_ready_summary(&two).as_deref(),
+            Some("S04E08–E09 (2 aired)")
+        );
+        assert_eq!(
+            up_next_search_plan(&two),
+            Some(UpNextSearchPlan::Episode(Episode::new(4, 8)))
+        );
+
+        let three = vec![Episode::new(4, 8), Episode::new(4, 9), Episode::new(4, 10)];
+        assert_eq!(
+            format_ready_summary(&three).as_deref(),
+            Some("S04E08–E10 (3 aired)")
+        );
+        assert_eq!(
+            up_next_search_plan(&three),
+            Some(UpNextSearchPlan::Season {
+                season: 4u64.into(),
+                episodes: three.clone(),
+            })
+        );
+
+        let cross = vec![Episode::new(3, 10), Episode::new(4, 1), Episode::new(4, 2)];
+        assert_eq!(format_episode_ranges(&cross), ["S03E10", "S04E01–E02"]);
+        assert_eq!(
+            format_ready_summary(&cross).as_deref(),
+            Some("S03E10, S04E01–E02 (3 aired)")
+        );
+        // Only 1 episode missing in season 3 -> search exact S03E10 rather than whole S03 pack.
+        assert_eq!(
+            up_next_search_plan(&cross),
+            Some(UpNextSearchPlan::Episode(Episode::new(3, 10)))
+        );
+
+        assert_eq!(
+            release_series_tokens("Bravo S01E04 1080p ENG"),
+            Some(vec!["bravo".to_owned()])
+        );
+        assert_eq!(
+            release_series_tokens("Trio S04 Complete 1080p WEB-DL"),
+            Some(vec!["trio".to_owned()])
+        );
+        assert_eq!(release_series_tokens("Dune 2021 2160p WEB-DL"), None);
+    }
 
     #[test]
     fn large_episode_status_groups_once_and_measures_only_the_needed_prefix() {

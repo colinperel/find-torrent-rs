@@ -95,6 +95,8 @@ pub struct Context<'a> {
     pub retry_failed: bool,
     pub grab_running: bool,
     pub has_grab_log: bool,
+    pub return_to_up_next: bool,
+    pub up_next_available: bool,
     /// None for standalone/skeleton rows or no cursor.
     pub group_expanded: Option<bool>,
 }
@@ -117,6 +119,8 @@ impl<'a> Context<'a> {
             retry_failed: false,
             grab_running: false,
             has_grab_log: false,
+            return_to_up_next: false,
+            up_next_available: false,
             group_expanded: None,
         }
     }
@@ -613,6 +617,7 @@ impl Controls {
                 bindings::Back::CancelSearch => Action::CancelSearch,
                 bindings::Back::RestoreResults => Action::RestoreResults,
                 bindings::Back::Details => Action::ToggleDetails,
+                bindings::Back::UpNext => Action::UpNext,
             },
             Move(move_by) => Action::MoveCursor(move_by),
             Page(direction) => Action::MoveCursor(CursorMove::HalfPage(

@@ -623,6 +623,10 @@ fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
         f.load(false).history_path,
         Some(state_root.join("find-torrent/history"))
     );
+    assert_eq!(
+        f.load(false).tvmaze_cache_path,
+        Some(state_root.join("find-torrent/tvmaze-cache.json"))
+    );
     for home in ["", "relative/home", "/bad\0home"] {
         f.env("HOME", home);
         assert!(f.load(false).history_path.is_some());
@@ -871,7 +875,11 @@ fn history_and_airdates_toggles_and_top_level_schema_are_strict() {
     f.env(TVMAZE, "not a URL");
     let settings = f.load(false);
     assert!(!settings.history);
-    assert!(settings.history_path.is_none() && settings.tvmaze_url.is_none());
+    assert!(
+        settings.history_path.is_none()
+            && settings.tvmaze_url.is_none()
+            && settings.tvmaze_cache_path.is_none()
+    );
     assert_eq!(fs::read_to_string(history).unwrap(), "untouched");
     for (text, field) in [
         ("history = 'false'", "history"),

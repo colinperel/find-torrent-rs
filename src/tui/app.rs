@@ -120,6 +120,9 @@ pub struct App {
     chrome_dirty: bool,
     chrome: Option<view::Chrome>,
     table: Option<super::table_view::PreparedTable>,
+    /// True when the currently displayed results were opened from Up Next
+    /// (enables Esc-back to Up Next).
+    from_up_next: bool,
     exiting: bool,
 }
 
@@ -154,6 +157,7 @@ impl App {
             search_client: client.clone(),
             limit: launch.limit.clone(),
             tvmaze_url: tvmaze_url.clone(),
+            tvmaze_cache_path: settings.tvmaze_cache_path.clone(),
             post: mailbox(&tx, Message::Workflow),
             spawn: spawn.clone(),
         });
@@ -204,6 +208,7 @@ impl App {
             chrome_dirty: true,
             chrome: None,
             table: None,
+            from_up_next: false,
             exiting: false,
         })
     }
@@ -283,6 +288,7 @@ impl App {
         self.cursor = 0;
         self.scroll.reset();
         self.rows.reset_view();
+        self.from_up_next = false;
         self.controls.enter_request(&request, &mut self.filters);
         if !request.browse && !request.query.is_empty() {
             self.remember(&request.query);
@@ -528,6 +534,14 @@ impl App {
                 Effect::GrabStarted => self.sync_spinner(),
                 Effect::GrabProgressed => self.table = None,
                 Effect::GrabFinished(batch) => {
+                    for (row, outcome) in batch.rows().iter().zip(batch.outcomes()) {
+                        if outcome.as_deref() == Some("")
+                            && let Some(tokens) =
+                                crate::library::release_series_tokens(&row.release.title)
+                        {
+                            self.workflows.mark_up_next_grabbed(&tokens);
+                        }
+                    }
                     self.rows.finish_picks(&batch.picks());
                     self.table = None;
                     self.set_status(
@@ -544,6 +558,7 @@ impl App {
                     self.rows.reset_view();
                     self.cursor = 0;
                     self.scroll.reset();
+                    self.from_up_next = true;
                     let warning = super::lines::search_warnings(&outcome);
                     self.session.show_cached(*outcome);
                     self.restored();

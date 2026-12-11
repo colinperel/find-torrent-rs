@@ -272,9 +272,10 @@ async fn up_next(fake: &FakeProwlarr, root: &TempDir) -> TuiDriver {
         .tvmaze(fake.tvmaze_url())
         .size(120, 35)
         .build();
-    visible(&mut driver, "library index ready").await;
+    let splash = visible(&mut driver, "library index ready").await;
+    assert!(splash.contains("^n up next"), "{splash}");
     driver.press_ctrl('n');
-    assert!(driver.paint().contains("Search all ready"));
+    assert!(driver.paint().contains("search all ready"));
     assert_tvmaze_has_no_key(fake, 0);
     driver
 }
@@ -284,28 +285,47 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     let fake = FakeProwlarr::start().await;
     let root = catalog(&fake);
     let mut driver = up_next(&fake, &root).await;
+    // Persistent 429 retries up to 3 times (4 total requests) then stops cleanly.
     fake.lock().tvmaze_status = 429;
     driver.press_char('r');
-    visible(&mut driver, "rate limit").await;
-    assert_tvmaze_has_no_key(&fake, 1);
+    visible(&mut driver, "resumes unchecked").await;
+    assert_tvmaze_has_no_key(&fake, 4);
     assert!(fake.raw_search_calls().is_empty());
-    fake.lock().tvmaze_status = 200;
+    // Transient 429 waits, retries automatically, and finishes without pressing r again.
+    {
+        let mut st = fake.lock();
+        st.tvmaze_status = 200;
+        st.tvmaze_rate_limits = 1;
+    }
     driver.press_char('r');
     let schedule = visible(&mut driver, "Schedule check complete").await;
     for expected in [
-        "Alpha",
+        "READY Alpha",
         "ready S01E04",
         "older gaps: S01E02",
         "upcoming S01E05",
-        "no unique matching series",
-        "caught up",
-        "running status unknown",
+        "READY Bravo",
+        "Caught up / ended / other",
     ] {
         assert!(
             schedule.contains(expected),
             "missing {expected}:\n{schedule}"
         );
     }
+    // `z` expands the collapsed section to reveal caught up / ended / unmatched shows.
+    driver.press_char('z');
+    let expanded = driver.paint();
+    for expected in [
+        "no unique matching series",
+        "caught up",
+        "running status unknown",
+    ] {
+        assert!(
+            expanded.contains(expected),
+            "missing {expected}:\n{expanded}"
+        );
+    }
+    driver.press_char('z');
     driver.press_char('i');
     assert!(driver.paint().contains("2099-12-10"));
     driver.press(Esc);
@@ -317,25 +337,45 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     assert_eq!(fake.search_queries(), ["Alpha S01E04", "Bravo S01E04"]);
     assert_eq!(searches.len(), 4);
     assert!(searches.iter().all(|call| call["categories"] == ["5000"]));
-    // Rate limit + one catalog lookup for six names + five unique schedules.
-    let dates = 12;
+    // 4 persistent 429s + 1 transient 429 + 6 catalog lookups + 5 unique schedules.
+    let dates = 16;
     assert_tvmaze_has_no_key(&fake, dates);
     driver.press(Enter);
     let alpha = driver.paint();
     assert!(query(&alpha).contains("Alpha S01E04") && alpha.contains("1 of 3"));
     assert!(alpha.contains("indexer YTS failed") && !alpha.contains("Bravo"));
+    assert!(alpha.contains("Up Next: 2 ready"), "{alpha}");
+    assert!(alpha.contains("esc up next"), "{alpha}");
     driver.press_char('d');
     assert!(driver.paint().contains("Grab 1 release?"));
     driver.press_char('n');
-    driver.press_ctrl('n');
+    // Esc returns directly to Up Next from results opened via Up Next.
+    driver.press(Esc);
+    assert!(driver.paint().contains("search all ready"));
     driver.press(Down);
     driver.press(Enter);
     let bravo = driver.paint();
     assert!(query(&bravo).contains("Bravo S01E04") && bravo.contains("1 of 3"));
     assert!(!bravo.contains("Alpha"));
+    // Grabbing Bravo marks it `✓` in Up Next and decrements header count to 1 ready.
+    driver.press_char('d');
+    driver.press_char('y');
+    driver
+        .until("bravo grabbed", |s| {
+            s.contains("1 grabbed") && !s.contains("Grab complete")
+        })
+        .await;
+    let after_grab = driver.paint();
+    assert!(after_grab.contains("Up Next: 1 ready"), "{after_grab}");
+    driver.press(Esc);
+    let back_in_up_next = driver.paint();
+    assert!(
+        back_in_up_next.contains("✓ Bravo") && back_in_up_next.contains("grabbed"),
+        "{back_in_up_next}"
+    );
     assert_eq!(fake.raw_search_calls(), searches);
     assert_tvmaze_has_no_key(&fake, dates);
-    assert!(fake.posts().is_empty());
+    assert_eq!(fake.posts().len(), 1);
 }
 
 #[tokio::test]
@@ -365,7 +405,7 @@ async fn up_next_disabled_or_cancelled_never_completes_an_implicit_search_or_gra
     assert!(!cancelled.contains("exact listings"));
     assert_eq!(fake.search_queries(), ["Alpha S01E04"]);
     driver.press(Esc);
-    assert!(!driver.paint().contains("Search all ready"));
+    assert!(!driver.paint().contains("search all ready"));
     assert!(fake.posts().is_empty());
 }
 

@@ -944,6 +944,7 @@ fn scan_warns_only_for_unreadable_explicit_roots() {
         history: false,
         history_path: None,
         tvmaze_url: None,
+        tvmaze_cache_path: None,
         defaults: ConfigDefaults::default(),
     };
     let (library, warnings) = scan_libraries(&settings);

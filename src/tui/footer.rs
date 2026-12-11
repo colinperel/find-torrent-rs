@@ -15,6 +15,7 @@ pub enum Action {
     Back,
     History,
     OpenHistorySearch,
+    OpenUpNext,
     CopyLink,
     OpenInfo,
     ToggleGroup,
@@ -49,8 +50,8 @@ impl Action {
             ShowGrabLog | SelectCursor | Browse | ToggleSuspect | CycleKind | CycleResolution
             | ResetFilters => 0,
             CycleProtocol | CycleSort | ToggleHideLibrary | ToggleEnglishOnly => 1,
-            History | OpenHistorySearch | CopyLink | OpenInfo | ToggleSelect | SelectAll
-            | ClearSelection | ToggleFilterBar => 2,
+            History | OpenHistorySearch | OpenUpNext | CopyLink | OpenInfo | ToggleSelect
+            | SelectAll | ClearSelection | ToggleFilterBar => 2,
             _ => Self::ESSENTIAL,
         }
     }

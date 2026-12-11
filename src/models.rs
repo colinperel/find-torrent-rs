@@ -274,6 +274,7 @@ pub struct Settings {
     pub history: bool,
     pub history_path: Option<std::path::PathBuf>,
     pub tvmaze_url: Option<url::Url>,
+    pub tvmaze_cache_path: Option<std::path::PathBuf>,
     pub defaults: ConfigDefaults,
 }
 

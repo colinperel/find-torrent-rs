@@ -92,31 +92,52 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
             .open_up_next(Some(&library), false, today(), None)
             .is_empty()
     );
-    assert!(h.text().contains("Search all ready"));
+    assert!(h.text().contains("search all ready"));
     assert_eq!(tvmaze_requests(&fake), 0, "opening never contacts TVmaze");
 
+    // Persistent 429 retries bounded times and stops cleanly.
     fake.state().tvmaze_status = 429;
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
     assert!(h.text().contains("rate limit"));
-    assert_eq!(tvmaze_requests(&fake), 1, "a rate limit stops the run");
+    assert_eq!(
+        tvmaze_requests(&fake),
+        1 + RATE_LIMIT_BACKOFF.len(),
+        "persistent 429 retries then stops"
+    );
     assert!(fake.state().searches.is_empty());
 
+    // Transient 429 waits, retries automatically, and completes the full check.
     fake.state().tvmaze_status = 200;
+    fake.state().tvmaze_rate_limits = 2;
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
     let text = h.text();
     for label in [
-        "Alpha",
+        "READY Alpha",
         "ready S01E04",
         "older gaps: S01E02",
         "upcoming S01E05",
+        "READY Bravo",
+        "Caught up / ended / other (4)",
+    ] {
+        assert!(text.contains(label), "{label}: {text}");
+    }
+    assert!(
+        !text.contains("no unique matching series"),
+        "other shows are collapsed by default once ready shows exist"
+    );
+    // `z` expands the collapsed section to reveal caught up / ended / unmatched shows.
+    h.press(&[ch('z')]);
+    let expanded = h.text();
+    for label in [
         "no unique matching series",
         "caught up",
         "running status unknown",
     ] {
-        assert!(text.contains(label), "{label}: {text}");
+        assert!(expanded.contains(label), "{label}: {expanded}");
     }
+    h.press(&[ch('z')]);
     h.press(&[ch('i')]);
     assert!(matches!(
         h.workflows.modals().top(),
@@ -133,6 +154,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
             .all(|(_, _, categories)| categories == &["5000"])
     );
     assert!(h.text().contains("1 indexer(s) failed"));
+    assert!(h.text().contains("SEARCHED Alpha"));
     assert!(fake.posts().is_empty());
 
     h.press(&[key(KeyCode::Enter)]);
@@ -144,10 +166,30 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     assert_eq!(outcome.failures.len(), 1);
     assert!(!h.workflows.is_open());
 
+    // Marking Alpha grabbed shows `✓` and reduces the header ready count from 2 to 1.
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(2)
+    );
+    let alpha_tokens =
+        crate::library::release_series_tokens(&titles[0]).expect("Alpha episode tokens");
+    h.workflows.mark_up_next_grabbed(&alpha_tokens);
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(1)
+    );
+
     // Reopening reuses the session rows and cached results without requests.
     let (checks, searches) = (tvmaze_requests(&fake), fake.state().searches.len());
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
+    let reopened = h.text();
+    assert!(
+        reopened.contains("✓ Alpha") && reopened.contains("grabbed"),
+        "{reopened}"
+    );
     h.press(&[key(KeyCode::Down), key(KeyCode::Enter)]);
     let Some(Effect::OpenEpisodeResults(outcome)) = h.effects.last() else {
         panic!("{:?}", h.effects)
@@ -411,9 +453,9 @@ fn view(h: &mut Harness) -> (usize, usize) {
     (dialog(h).highlighted(), dialog(h).list.offset())
 }
 
-// R2 / oracle pilot (Textual 7.5 compact `OptionList#up-next-shows`): at
-// 80×24 the list shows 15 rows of 71 cells, 3 rows per show, so pages land
-// on 5, 10, then 5; a resize keeps the scroll row.
+// Compact footer-styled hints fit on one line at 80×24, giving the list
+// 16 rows of 71 cells (3 rows per show), so pages land on 5, 10, then 4;
+// a resize keeps the scroll row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
     let fake = Fake::start().await;
@@ -430,7 +472,7 @@ async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
         h.press(&[key(code)]);
         trail.push(view(&mut h));
     }
-    assert_eq!(trail, [(5, 3), (10, 18), (5, 15)]);
+    assert_eq!(trail, [(5, 2), (10, 17), (4, 12)]);
     h.press(&[key(KeyCode::Esc)]);
 
     let mut h = Harness::new(&fake, true, 100, 24);
@@ -443,4 +485,143 @@ async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
         height: 24,
     };
     assert_eq!(view(&mut h), (29, 44), "Textual keeps the scroll row");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn multi_episode_ready_shows_all_aired_and_uses_season_pack_fallback() {
+    let fake = Fake::start().await;
+    let root = tempfile::tempdir().expect("library root");
+    for (show, owned) in [("Duo", 7u32), ("Trio", 7u32)] {
+        let dir = root.path().join(show);
+        std::fs::create_dir_all(&dir).expect("series folder");
+        std::fs::write(dir.join(format!("{show}.S04E{owned:02}.mkv")), "").expect("ep");
+    }
+    {
+        let mut state = fake.state();
+        state.tvmaze_catalog.push(json!({
+            "name": "Duo", "id": 1, "status": "Running", "_embedded": {"episodes": [
+                {"season": 4, "number": 7, "airdate": "2026-10-01"},
+                {"season": 4, "number": 8, "airdate": "2026-10-08"},
+                {"season": 4, "number": 9, "airdate": "2026-10-15"},
+            ]}
+        }));
+        state.tvmaze_catalog.push(json!({
+            "name": "Trio", "id": 2, "status": "Running", "_embedded": {"episodes": [
+                {"season": 4, "number": 7, "airdate": "2026-10-01"},
+                {"season": 4, "number": 8, "airdate": "2026-10-08"},
+                {"season": 4, "number": 9, "airdate": "2026-10-15"},
+                {"season": 4, "number": 10, "airdate": "2026-10-22"},
+            ]}
+        }));
+        state.search_payloads.insert(
+            1,
+            vec![
+                json!({"title": "Duo S04E08 1080p ENG", "indexer": "Fixture One", "protocol": "torrent",
+                    "guid": "duo8", "infoHash": "d8", "indexerId": 1, "seeders": 20, "size": 1_000_000_000u64}),
+                json!({"title": "Trio S04 Complete 1080p WEB-DL", "indexer": "Fixture One", "protocol": "torrent",
+                    "guid": "trio-pack", "infoHash": "tp", "indexerId": 1, "seeders": 40, "size": 8_000_000_000u64}),
+                json!({"title": "Trio S04E08 1080p WEB-DL", "indexer": "Fixture One", "protocol": "torrent",
+                    "guid": "trio8", "infoHash": "t8", "indexerId": 1, "seeders": 15, "size": 1_000_000_000u64}),
+            ],
+        );
+    }
+    let library = rescan(&root);
+    let mut h = Harness::new(&fake, true, 120, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    let screen = h.text();
+    assert!(screen.contains("ready S04E08–E09 (2 aired)"), "{screen}");
+    assert!(screen.contains("ready S04E08–E10 (3 aired)"), "{screen}");
+
+    // Details for Trio note the season-pack fallback.
+    h.press(&[key(KeyCode::Down), ch('i')]);
+    assert!(
+        h.text().contains("searches season for packs"),
+        "{}",
+        h.text()
+    );
+    h.press(&[key(KeyCode::Esc)]);
+
+    // `a` searches exact episode for 2-aired Duo and season query for 3-aired Trio.
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(fake.search_queries(), ["Duo S04E08", "Trio S04"]);
+    let searched = h.text();
+    assert!(searched.contains("1 exact listings"), "{searched}");
+    assert!(searched.contains("listings (season)"), "{searched}");
+
+    // Opening Trio keeps the season pack (not stripped by an exact-episode target).
+    h.press(&[key(KeyCode::Enter)]);
+    let Some(Effect::OpenEpisodeResults(outcome)) = h.effects.last() else {
+        panic!("{:?}", h.effects)
+    };
+    let titles: Vec<_> = outcome.releases().map(|r| r.title.as_str()).collect();
+    assert!(
+        titles.contains(&"Trio S04 Complete 1080p WEB-DL"),
+        "{titles:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn disk_cache_hydrates_new_session_and_shift_r_forces_refresh() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let cache_dir = tempfile::tempdir().expect("cache dir");
+    let cache_path = cache_dir.path().join("tvmaze-cache.json");
+
+    let mut first = Harness::with_cache(&fake, true, Some(cache_path.clone()), 100, 30);
+    first
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    first.press(&[ch('r')]);
+    first.until(|h| !checking(h)).await;
+    let requests_after_first = tvmaze_requests(&fake);
+    assert!(requests_after_first > 0);
+    assert!(cache_path.exists());
+
+    // A brand-new Workflows session hydrates directly from disk with zero TVmaze requests.
+    let mut second = Harness::with_cache(&fake, true, Some(cache_path.clone()), 100, 30);
+    second
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    let hydrated = second.text();
+    assert!(
+        hydrated.contains("Loaded") && hydrated.contains("READY Alpha"),
+        "{hydrated}"
+    );
+    assert_eq!(tvmaze_requests(&fake), requests_after_first);
+
+    // Shift+R forces a live refresh from TVmaze.
+    second.press(&[ch('R')]);
+    second.until(|h| !checking(h)).await;
+    assert!(tvmaze_requests(&fake) > requests_after_first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hint_bar_uses_bold_keys_and_muted_labels_like_main_footer() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    let buf = h.buffer();
+    let mut found_bold_r = false;
+    let mut found_muted_label = false;
+    for y in 0..buf.area.height {
+        let cells: Vec<&str> = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+        let needle = [
+            "r", " ", "c", "h", "e", "c", "k", " ", "d", "a", "t", "e", "s",
+        ];
+        if let Some(pos) = cells.windows(needle.len()).position(|w| w == needle) {
+            let key_cell = &buf[(pos as u16, y)];
+            let label_cell = &buf[((pos + 2) as u16, y)];
+            found_bold_r = key_cell.modifier.contains(Modifier::BOLD);
+            found_muted_label = label_cell.fg == Color::DarkGray;
+            break;
+        }
+    }
+    assert!(found_bold_r, "hint key should be bold");
+    assert!(found_muted_label, "hint label should be muted");
 }

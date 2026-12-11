@@ -123,7 +123,7 @@ async fn up_next_opens_only_exact_episode_results_from_cache() {
     app.event(key(KeyCode::Esc)).unwrap(); // move from the splash query to the pane
     open_protocol_with_drafts(&mut app, &mut screen);
     app.event(ctrl('n')).unwrap();
-    assert!(paint(&mut app, &mut screen).contains("Search all ready"));
+    assert!(paint(&mut app, &mut screen).contains("search all ready"));
     app.event(key(KeyCode::Esc)).unwrap();
     assert_protocol_resumed(&mut app, &mut screen);
     assert_eq!(dates.load(Ordering::SeqCst), 0);

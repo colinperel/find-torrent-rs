@@ -44,6 +44,7 @@ fn settings(url: &str, root: &std::path::Path) -> Settings {
         history: false,
         history_path: None,
         tvmaze_url: None,
+        tvmaze_cache_path: None,
         defaults: Default::default(),
     }
 }

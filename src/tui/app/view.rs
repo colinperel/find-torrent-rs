@@ -323,6 +323,11 @@ impl App {
                 .show_status(width)
                 .map_or_else(Line::default, |status| Line::raw(status.to_string()))
         };
+        let up_next_ready = self.workflows.up_next_ready_count(
+            self.rows.library.as_ref(),
+            self.rows.clock_today(),
+            self.session.request().indexer.as_deref(),
+        );
         Chrome {
             pane,
             details,
@@ -334,6 +339,7 @@ impl App {
                 self.rows.library.as_deref(),
                 self.jobs.rescanning,
                 row_position,
+                up_next_ready,
             ),
             chips: self.chips(),
             show_status,

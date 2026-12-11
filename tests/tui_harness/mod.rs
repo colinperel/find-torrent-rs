@@ -64,6 +64,7 @@ pub struct DriverBuilder {
     history: bool,
     history_path: Option<PathBuf>,
     tvmaze_url: Option<String>,
+    tvmaze_cache_path: Option<PathBuf>,
     links: LinkSession,
     size: (u16, u16),
     open_fails: bool,
@@ -95,6 +96,7 @@ impl DriverBuilder {
             history: false,
             history_path: None,
             tvmaze_url: None,
+            tvmaze_cache_path: None,
             links: LinkSession::default(),
             size: (120, 32),
             open_fails: false,
@@ -227,6 +229,11 @@ impl DriverBuilder {
         self
     }
 
+    pub fn tvmaze_cache(mut self, path: PathBuf) -> Self {
+        self.tvmaze_cache_path = Some(path);
+        self
+    }
+
     pub fn links(mut self, links: LinkSession) -> Self {
         self.links = links;
         self
@@ -254,6 +261,7 @@ impl DriverBuilder {
             history: self.history,
             history_path: self.history_path,
             tvmaze_url: self.tvmaze_url.map(|u| u.parse().unwrap()),
+            tvmaze_cache_path: self.tvmaze_cache_path,
             defaults: self.defaults,
         };
         let mut filters = LaunchFilters::resolve(

@@ -35,6 +35,9 @@ pub struct Shared {
     pub grab_status: HashMap<String, u16>,
     pub tvmaze_catalog: Vec<Value>,
     pub tvmaze_status: u16,
+    /// Emit this many transient HTTP 429 responses (with `Retry-After: 0`)
+    /// before resuming normal `tvmaze_status` handling.
+    pub tvmaze_rate_limits: usize,
     pub tvmaze_requests: usize,
 }
 
@@ -142,7 +145,14 @@ async fn tvmaze_gate(app: &App) -> Option<Response> {
     if let Ok(permit) = app.tvmaze_permits.acquire().await {
         permit.forget();
     }
-    let state = app.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = app.state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.tvmaze_rate_limits > 0 {
+        state.tvmaze_rate_limits -= 1;
+        return Some((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]).into_response());
+    }
+    if state.tvmaze_status == 429 {
+        return Some((StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")]).into_response());
+    }
     (state.tvmaze_status != 200).then(|| {
         StatusCode::from_u16(state.tvmaze_status)
             .unwrap_or(StatusCode::OK)
@@ -307,6 +317,16 @@ pub struct Harness {
 
 impl Harness {
     pub fn new(fake: &Fake, tvmaze: bool, width: u16, height: u16) -> Self {
+        Self::with_cache(fake, tvmaze, None, width, height)
+    }
+
+    pub fn with_cache(
+        fake: &Fake,
+        tvmaze: bool,
+        tvmaze_cache_path: Option<std::path::PathBuf>,
+        width: u16,
+        height: u16,
+    ) -> Self {
         let (sender, messages) = mpsc::unbounded_channel();
         let handle = tokio::runtime::Handle::current();
         let spawn: Spawn = Arc::new(move |work| {
@@ -318,6 +338,7 @@ impl Harness {
             search_client: client(),
             limit: 50u64.into(),
             tvmaze_url: tvmaze.then(|| fake.tvmaze_url()),
+            tvmaze_cache_path,
             spawn,
             post: Arc::new(move |msg| {
                 let _ = sender.send(msg);

@@ -3,7 +3,7 @@
 use super::{
     presentation::{
         ACCENT, BOLD, ColumnLayout, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, REVERSED,
-        SELECTED_GLYPH, SPINNER_FRAMES, TuiWidth, WARNING, ellipsize_line, hanging_indent,
+        SELECTED_GLYPH, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING, ellipsize_line, hanging_indent,
         line_width, release_meta, release_quality, sort_header, suspect_warning, wrap_text,
     },
     rows::RowModel,
@@ -30,6 +30,7 @@ use std::{path::Path, time::Duration};
 
 const APP_NAME: &str = "find-torrent";
 
+#[allow(clippy::too_many_arguments)]
 pub fn header_line(
     width: usize,
     splash: bool,
@@ -38,43 +39,64 @@ pub fn header_line(
     library: Option<&LibraryScan>,
     rescanning: bool,
     row_position: Option<(usize, usize)>,
+    up_next_ready: Option<usize>,
 ) -> Line<'static> {
     let mut header = Line::from(Span::styled(APP_NAME, BOLD));
     let room = width.saturating_sub(APP_NAME.len() + 3);
-    if splash || room == 0 {
+    if room == 0 {
+        return header;
+    }
+    let up_next_badge = up_next_ready.filter(|&n| n > 0);
+    if splash && up_next_badge.is_none() {
         return header;
     }
     let mut context = Line::default();
-    if let Some((current, total)) = row_position {
+    if !splash {
+        if let Some((current, total)) = row_position {
+            context.push_span(Span::styled(
+                format!("row {}/{}", grouped(current), grouped(total)),
+                MUTED,
+            ));
+        }
+        if let Some(ready) = up_next_badge {
+            if !context.spans.is_empty() {
+                context.push_span(Span::styled(" · ", MUTED));
+            }
+            context.push_span(Span::styled(
+                format!("Up Next: {} ready", grouped(ready)),
+                SUCCESS,
+            ));
+        }
+        if probe_error.is_some() {
+            if !context.spans.is_empty() {
+                context.push_span(Span::styled(" · ", MUTED));
+            }
+            context.push_span(Span::styled("prowlarr unreachable", ERROR));
+        } else if let Some(count) = indexer_count {
+            if !context.spans.is_empty() {
+                context.push_span(Span::styled(" · ", MUTED));
+            }
+            context.push_span(Span::styled(
+                format!("{count} indexer{}", if count == 1 { "" } else { "s" }),
+                MUTED,
+            ));
+        }
+        let described = if library.is_none() || rescanning {
+            Some("library scanning…".to_owned())
+        } else {
+            library.and_then(LibraryScan::describe)
+        };
+        if let Some(described) = described {
+            if !context.spans.is_empty() {
+                context.push_span(Span::styled(" · ", MUTED));
+            }
+            context.push_span(Span::styled(terminal_text(&described), MUTED));
+        }
+    } else if let Some(ready) = up_next_badge {
         context.push_span(Span::styled(
-            format!("row {}/{}", grouped(current), grouped(total)),
-            MUTED,
+            format!("Up Next: {} ready", grouped(ready)),
+            SUCCESS,
         ));
-    }
-    if probe_error.is_some() {
-        if !context.spans.is_empty() {
-            context.push_span(Span::styled(" · ", MUTED));
-        }
-        context.push_span(Span::styled("prowlarr unreachable", ERROR));
-    } else if let Some(count) = indexer_count {
-        if !context.spans.is_empty() {
-            context.push_span(Span::styled(" · ", MUTED));
-        }
-        context.push_span(Span::styled(
-            format!("{count} indexer{}", if count == 1 { "" } else { "s" }),
-            MUTED,
-        ));
-    }
-    let described = if library.is_none() || rescanning {
-        Some("library scanning…".to_owned())
-    } else {
-        library.and_then(LibraryScan::describe)
-    };
-    if let Some(described) = described {
-        if !context.spans.is_empty() {
-            context.push_span(Span::styled(" · ", MUTED));
-        }
-        context.push_span(Span::styled(terminal_text(&described), MUTED));
     }
     if context.spans.is_empty() {
         return header;

@@ -67,6 +67,15 @@ impl App {
             retry_failed: self.session.failed().is_some() || self.jobs.probe_error.is_some(),
             grab_running: self.workflows.grabs().running(),
             has_grab_log: !self.workflows.grabs().reports().is_empty(),
+            return_to_up_next: self.from_up_next,
+            up_next_available: self.settings.tvmaze_url.is_some()
+                && (self.settings.tv_dir.is_some()
+                    || self
+                        .rows
+                        .library
+                        .as_ref()
+                        .and_then(|l| l.episodes())
+                        .is_some()),
             group_expanded: row.and_then(|r| r.group.as_ref().map(|_| r.expanded)),
         }
     }
@@ -417,6 +426,7 @@ impl App {
                 self.effects(e);
             }
             Action::UpNext => {
+                self.from_up_next = false;
                 let e = self.workflows.open_up_next(
                     self.rows.library.as_ref(),
                     self.jobs.rescanning,

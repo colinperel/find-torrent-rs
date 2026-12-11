@@ -37,33 +37,44 @@ impl fmt::Display for AirdatesError {
 }
 impl std::error::Error for AirdatesError {}
 
+const MAX_RETRY_AFTER_SECS: u64 = 30;
+
+fn parse_retry_after(response: &reqwest::Response) -> Option<Duration> {
+    let raw = response.headers().get("retry-after")?.to_str().ok()?.trim();
+    let secs = raw.parse::<u64>().ok()?;
+    Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
+}
+
 async fn request(
     http: &Client,
     base: &Url,
     path: &str,
     params: &[(&str, &str)],
     allow_missing: bool,
-) -> Result<Option<Value>, AirdatesError> {
+) -> Result<Option<Value>, (AirdatesError, Option<Duration>)> {
     let url = base
         .join(path)
-        .map_err(|_| AirdatesError::CannotReach("InvalidURL"))?;
+        .map_err(|_| (AirdatesError::CannotReach("InvalidURL"), None))?;
     let response = http
         .get(url)
         .query(params)
         .send()
         .await
-        .map_err(|e| AirdatesError::CannotReach(transport_kind(&e)))?;
+        .map_err(|e| (AirdatesError::CannotReach(transport_kind(&e)), None))?;
     match response.status() {
         StatusCode::OK => bounded_json(response, "TVmaze", "schedule lookup", None)
             .await
             .map(Some)
             .map_err(|e| match e {
-                BodyError::Transport(kind) => AirdatesError::CannotReach(kind),
-                BodyError::Rejected(_) => AirdatesError::UnexpectedResponse,
+                BodyError::Transport(kind) => (AirdatesError::CannotReach(kind), None),
+                BodyError::Rejected(_) => (AirdatesError::UnexpectedResponse, None),
             }),
         StatusCode::NOT_FOUND if allow_missing => Ok(None),
-        StatusCode::TOO_MANY_REQUESTS => Err(AirdatesError::RateLimited),
-        status => Err(AirdatesError::Http(status)),
+        StatusCode::TOO_MANY_REQUESTS => {
+            let retry_after = parse_retry_after(&response);
+            Err((AirdatesError::RateLimited, retry_after))
+        }
+        status => Err((AirdatesError::Http(status), None)),
     }
 }
 
@@ -76,24 +87,39 @@ pub async fn fetch_schedule(
     show: &str,
     unique: bool,
 ) -> Result<Option<ShowSchedule>, AirdatesError> {
-    let base = tvmaze_base_url(base_url).map_err(|_| AirdatesError::CannotReach("InvalidURL"))?;
+    fetch_schedule_with_retry_after(base_url, show, unique)
+        .await
+        .map_err(|(err, _)| err)
+}
+
+/// Same as [`fetch_schedule`], also returning any bounded `Retry-After` hint
+/// received with an HTTP 429 response.
+pub async fn fetch_schedule_with_retry_after(
+    base_url: &str,
+    show: &str,
+    unique: bool,
+) -> Result<Option<ShowSchedule>, (AirdatesError, Option<Duration>)> {
+    let base =
+        tvmaze_base_url(base_url).map_err(|_| (AirdatesError::CannotReach("InvalidURL"), None))?;
     let http = safe_http_client(Some(Duration::from_secs(5)))
-        .map_err(|_| AirdatesError::CannotReach("InitializationError"))?;
+        .map_err(|_| (AirdatesError::CannotReach("InitializationError"), None))?;
     let tokens = title_tokens(show);
     let body = if unique {
         let list = request(&http, &base, "search/shows", &[("q", show)], false)
             .await?
-            .ok_or(AirdatesError::UnexpectedResponse)?;
-        let candidates = list.as_array().ok_or(AirdatesError::UnexpectedResponse)?;
+            .ok_or((AirdatesError::UnexpectedResponse, None))?;
+        let candidates = list
+            .as_array()
+            .ok_or((AirdatesError::UnexpectedResponse, None))?;
         let mut ids = BTreeSet::new();
         for candidate in candidates {
             let show = &candidate["show"];
             let id = Magnitude::from_json(&show["id"])
                 .filter(|id| !id.is_zero())
-                .ok_or(AirdatesError::UnexpectedResponse)?;
+                .ok_or((AirdatesError::UnexpectedResponse, None))?;
             let name = show["name"]
                 .as_str()
-                .ok_or(AirdatesError::UnexpectedResponse)?;
+                .ok_or((AirdatesError::UnexpectedResponse, None))?;
             if title_tokens(name) == tokens {
                 ids.insert(id);
             }
@@ -127,6 +153,7 @@ pub async fn fetch_schedule(
         .map(|v| parse_show(v, &tokens))
         .transpose()
         .map(Option::flatten)
+        .map_err(|err| (err, None))
 }
 
 fn parse_show(body: &Value, wanted: &[String]) -> Result<Option<ShowSchedule>, AirdatesError> {

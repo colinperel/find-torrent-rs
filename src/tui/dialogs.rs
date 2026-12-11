@@ -19,6 +19,7 @@ pub(crate) mod options;
 #[cfg(test)]
 pub(crate) mod fake;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
@@ -192,6 +193,13 @@ impl ModalStack {
         self.modals.last_mut()
     }
 
+    fn up_next(&self) -> Option<&UpNext> {
+        self.modals.iter().find_map(|modal| match modal {
+            Modal::UpNext(up_next) => Some(&**up_next),
+            _ => None,
+        })
+    }
+
     fn up_next_mut(&mut self) -> Option<&mut UpNext> {
         self.modals.iter_mut().find_map(|modal| match modal {
             Modal::UpNext(up_next) => Some(&mut **up_next),
@@ -210,6 +218,8 @@ pub struct WorkflowDeps {
     pub limit: Magnitude,
     /// The TVmaze base URL, or `None` when air dates are disabled.
     pub tvmaze_url: Option<String>,
+    /// Optional disk path for the persistent TVmaze schedule cache.
+    pub tvmaze_cache_path: Option<PathBuf>,
     pub spawn: Spawn,
     pub post: Mailbox,
 }
@@ -233,6 +243,7 @@ impl Workflows {
             deps.search_client,
             deps.limit,
             deps.tvmaze_url,
+            deps.tvmaze_cache_path,
             deps.spawn,
             deps.post,
         );
@@ -241,6 +252,23 @@ impl Workflows {
             grabs,
             up_next,
         }
+    }
+
+    /// Count of ungrabbed ready shows once Up Next has checked dates for this
+    /// library snapshot, day, and indexer.
+    pub fn up_next_ready_count(
+        &self,
+        library: Option<&Arc<LibraryScan>>,
+        today: NaiveDate,
+        indexer: Option<&str>,
+    ) -> Option<usize> {
+        self.up_next
+            .ready_count(self.modals.up_next(), library, today, indexer)
+    }
+
+    /// Mark an Up Next show as grabbed (`✓`) after a successful grab.
+    pub fn mark_up_next_grabbed(&mut self, tokens: &[String]) {
+        self.up_next.mark_grabbed(self.modals.up_next_mut(), tokens);
     }
 
     /// Any dialog is open: it owns the keys, and the app draws no cursor.

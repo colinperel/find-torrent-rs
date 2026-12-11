@@ -16,6 +16,7 @@ pub(super) enum Back {
     CancelSearch,
     RestoreResults,
     Details,
+    UpNext,
 }
 
 impl Back {
@@ -28,6 +29,7 @@ impl Back {
             Self::CancelSearch => "cancel search",
             Self::RestoreResults => "restore results",
             Self::Details => "close details",
+            Self::UpNext => "up next",
         }
     }
 }
@@ -153,7 +155,7 @@ const QUIT_SHORTCUTS: &[Binding] = &[
 const SCREEN: &[Binding] = &[
     binding!(Esc, Escape; Back, "esc", "back"),
     binding!(ctrl 'r', HistorySearch; OpenHistorySearch, "^r", "history"),
-    binding!(ctrl 'n', Run(Effect::UpNext)),
+    binding!(ctrl 'n', Run(Effect::UpNext); OpenUpNext, "^n", "up next"),
     binding!(KeyCode::Tab, Traverse(true); FocusNext, "tab", "next"),
     binding!(BackTab, Traverse(false)),
 ];
@@ -380,6 +382,14 @@ impl Controls {
                     }
                     None
                 }
+                Effect::UpNext
+                    if !context.up_next_available
+                        || self.dropdown.is_some()
+                        || !matches!(self.focus, Focus::Query | Focus::Results | Focus::Pane) =>
+                {
+                    hint = None;
+                    None
+                }
                 Effect::Quit
                     if binding.mods == KeyModifiers::CONTROL
                         && matches!(
@@ -458,6 +468,7 @@ impl Controls {
             Focus::Results | Focus::Pane if context.details_open && context.real_rows => {
                 Some(Back::Details)
             }
+            Focus::Results | Focus::Pane if context.return_to_up_next => Some(Back::UpNext),
             _ => None,
         }
     }
