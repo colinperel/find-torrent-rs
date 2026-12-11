@@ -218,7 +218,17 @@ pub struct NamedCategory {
     pub id: u64,
     pub alias: &'static str,
     pub label: &'static str,
-    pub aliases: &'static [&'static str],
+    pub extra_aliases: &'static [&'static str],
+}
+
+impl NamedCategory {
+    fn matches_alias(&self, folded: &str) -> bool {
+        self.alias == folded || self.extra_aliases.contains(&folded)
+    }
+
+    fn all_aliases(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.alias).chain(self.extra_aliases.iter().copied())
+    }
 }
 
 /// Known top-level Newznab categories in picker display order.
@@ -227,49 +237,49 @@ pub const NAMED_CATEGORIES: &[NamedCategory] = &[
         id: 2000,
         alias: "movies",
         label: "Movies",
-        aliases: &["movie", "movies"],
+        extra_aliases: &["movie"],
     },
     NamedCategory {
         id: 5000,
         alias: "tv",
         label: "TV",
-        aliases: &["tv"],
+        extra_aliases: &[],
     },
     NamedCategory {
         id: 3000,
         alias: "music",
         label: "Music",
-        aliases: &["audio", "music"],
+        extra_aliases: &["audio"],
     },
     NamedCategory {
         id: 4000,
         alias: "apps",
         label: "Apps",
-        aliases: &["apps", "pc", "software"],
+        extra_aliases: &["pc", "software"],
     },
     NamedCategory {
         id: 1000,
         alias: "games",
         label: "Games",
-        aliases: &["console", "games"],
+        extra_aliases: &["console"],
     },
     NamedCategory {
         id: 7000,
         alias: "books",
         label: "Books",
-        aliases: &["book", "books"],
+        extra_aliases: &["book"],
     },
     NamedCategory {
         id: 8000,
         alias: "other",
         label: "Other",
-        aliases: &["other"],
+        extra_aliases: &[],
     },
     NamedCategory {
         id: 6000,
         alias: "xxx",
         label: "XXX",
-        aliases: &["xxx"],
+        extra_aliases: &[],
     },
 ];
 
@@ -302,7 +312,7 @@ pub(crate) fn category_ids_with(s: &str, invalid: InvalidToken) -> Result<Vec<Ma
         let folded = casefold(part);
         let id = if let Some(category) = NAMED_CATEGORIES
             .iter()
-            .find(|category| category.aliases.contains(&folded.as_str()))
+            .find(|category| category.matches_alias(&folded))
         {
             category.id.into()
         } else {
@@ -314,7 +324,7 @@ pub(crate) fn category_ids_with(s: &str, invalid: InvalidToken) -> Result<Vec<Ma
                 Err(_) => {
                     let mut aliases: Vec<&str> = NAMED_CATEGORIES
                         .iter()
-                        .flat_map(|category| category.aliases.iter().copied())
+                        .flat_map(NamedCategory::all_aliases)
                         .collect();
                     aliases.sort_unstable();
                     return Err(format!(

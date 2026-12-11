@@ -235,22 +235,38 @@ impl Controls {
             } else {
                 Choice::Category(String::new())
             }
-        } else if let Some(known) = category_ids(raw)
-            .ok()
-            .filter(|ids| ids.len() == 1)
-            .and_then(|ids| {
-                NAMED_CATEGORIES
-                    .iter()
-                    .find(|category| ids[0] == category.id.into())
-            })
+        } else if let Ok(ids) = category_ids(raw)
+            && !ids.is_empty()
         {
-            Choice::Category(known.alias.to_owned())
-        } else {
-            let custom = Choice::Category(raw.to_owned());
-            if !choices.contains(&custom) {
-                choices.push(custom.clone());
+            if let Some(known) = (ids.len() == 1)
+                .then(|| {
+                    NAMED_CATEGORIES
+                        .iter()
+                        .find(|category| ids[0] == category.id.into())
+                })
+                .flatten()
+            {
+                Choice::Category(known.alias.to_owned())
+            } else {
+                let custom = Choice::Category(raw.to_owned());
+                if !choices.contains(&custom) {
+                    choices.push(custom.clone());
+                }
+                custom
             }
-            custom
+        } else {
+            // Invalid/partial draft: never offer an unsubmittable choice.
+            // Highlight a matching named category (or the first named choice)
+            // without altering the text field until the user confirms.
+            let needle = casefold(raw);
+            let matched = NAMED_CATEGORIES
+                .iter()
+                .find(|category| {
+                    category.alias.starts_with(&needle)
+                        || casefold(category.label).starts_with(&needle)
+                })
+                .unwrap_or(&NAMED_CATEGORIES[0]);
+            Choice::Category(matched.alias.to_owned())
         };
         DropdownState::new(ControlId::Categories, choices, &active)
     }

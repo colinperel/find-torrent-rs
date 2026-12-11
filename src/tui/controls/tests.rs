@@ -1148,6 +1148,29 @@ fn category_picker_keeps_all_for_search_and_preserves_custom_drafts() {
         assert_eq!(app.key(Enter), Action::Noop);
         assert_eq!(app.input(ControlId::Categories).value, draft);
     }
+
+    // Invalid/partial draft is never offered as a choice; Esc preserves it, Enter picks the highlighted valid category.
+    assert_eq!(app.key(Esc), Action::Noop);
+    assert_eq!(app.key(Char('b')), Action::Noop);
+    app.modified(Char('u'), KeyModifiers::CONTROL);
+    app.paste("mov");
+    assert_eq!(app.key(Down), Action::Noop);
+    let menu = app
+        .controls
+        .dropdown()
+        .expect("invalid draft browse picker");
+    assert!(!menu.options.iter().any(|opt| opt == "mov"));
+    assert_eq!(menu.options[menu.selected], "Movies (2000)");
+    assert_eq!(app.key(Esc), Action::Noop);
+    assert_eq!(app.input(ControlId::Categories).value, "mov");
+    assert_eq!(app.key(Down), Action::Noop);
+    assert_eq!(app.key(Enter), Action::Noop);
+    assert_eq!(app.input(ControlId::Categories).value, "movies");
+    let Action::Search(request) = app.key(Enter) else {
+        panic!("Enter should submit browse for Movies (2000)");
+    };
+    assert!(request.browse);
+    assert_eq!(request.categories, Some(vec![2000.into()]));
 }
 
 #[test]
