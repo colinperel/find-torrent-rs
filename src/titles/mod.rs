@@ -11,7 +11,7 @@ mod quality;
 mod seasons;
 mod tokens;
 
-pub use encode_identity::{EncodeIdentity, encode_identity};
+pub use encode_identity::{EncodeIdentity, MediaKind, duplicate_media_counts, encode_identity};
 pub use episodes::{
     EPISODE_PATTERN, EPISODE_TRAILING_AMBIGUITY, EpisodeTarget, ReleaseEpisodes, episode_span,
     has_episode_marker, indexed_episodes, release_episodes,

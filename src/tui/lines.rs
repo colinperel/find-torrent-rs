@@ -85,38 +85,61 @@ pub fn header_line(
     header
 }
 
+pub fn owned_show_banner_overhead(hidden: usize) -> usize {
+    let noun = if hidden == 1 { "release" } else { "releases" };
+    let count = grouped(hidden);
+    cell_len(LIB_GLYPH) + 1 + cell_len(&format!(" — {count} {noun} hidden · l show"))
+}
+
 pub fn owned_banner(width: usize, title: Option<&str>, hidden: usize) -> Line<'static> {
     let noun = if hidden == 1 { "release" } else { "releases" };
     let count = grouped(hidden);
-    let mut spans = vec![Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD))];
     if let Some(title) = title {
-        spans.push(Span::styled(terminal_text(title), WARNING.patch(BOLD)));
-        spans.push(Span::styled(
-            format!(" is in your library — {count} {noun} hidden · "),
-            WARNING,
-        ));
-    } else {
-        spans.push(Span::styled(
+        let prefix_cells = cell_len(LIB_GLYPH) + 1;
+        let middle = format!(" is in your library — {count} {noun} hidden · ");
+        let action_cells = cell_len("l show");
+        let title_room = width.saturating_sub(prefix_cells + cell_len(&middle) + action_cells);
+        if title_room >= 8 {
+            let fitted = ellipsize(&terminal_text(title), title_room);
+            return Line::from(vec![
+                Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD)),
+                Span::styled(fitted, WARNING.patch(BOLD)),
+                Span::styled(middle, WARNING),
+                Span::styled("l", WARNING.patch(BOLD)),
+                Span::styled(" show", WARNING),
+            ]);
+        }
+    }
+    let line = Line::from(vec![
+        Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD)),
+        Span::styled(
             format!("{count} {noun} already in your library (hidden) · "),
             WARNING,
-        ));
-    }
-    spans.push(Span::styled("l", WARNING.patch(BOLD)));
-    spans.push(Span::styled(" show", WARNING));
-    ellipsize_line(&Line::from(spans), width)
+        ),
+        Span::styled("l", WARNING.patch(BOLD)),
+        Span::styled(" show", WARNING),
+    ]);
+    ellipsize_line(&line, width)
 }
 
 pub fn owned_show_banner(width: usize, status: &str, hidden: usize) -> Line<'static> {
     let noun = if hidden == 1 { "release" } else { "releases" };
     let count = grouped(hidden);
-    let line = Line::from(vec![
+    let prefix_cells = cell_len(LIB_GLYPH) + 1;
+    let middle = format!(" — {count} {noun} hidden · ");
+    let action_cells = cell_len("l show");
+    let status_room = width.saturating_sub(prefix_cells + cell_len(&middle) + action_cells);
+    if status_room < 8 {
+        return owned_banner(width, None, hidden);
+    }
+    let fitted = ellipsize(&terminal_text(status), status_room);
+    Line::from(vec![
         Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD)),
-        Span::styled(terminal_text(status), WARNING),
-        Span::styled(format!(" — {count} {noun} hidden · "), WARNING),
+        Span::styled(fitted, WARNING),
+        Span::styled(middle, WARNING),
         Span::styled("l", WARNING.patch(BOLD)),
         Span::styled(" show", WARNING),
-    ]);
-    ellipsize_line(&line, width)
+    ])
 }
 
 pub fn filters_line(

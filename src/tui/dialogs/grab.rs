@@ -20,7 +20,7 @@ use super::chrome::{Scroll, Sheet, SheetSpec, percent};
 use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
-use crate::titles::{EncodeIdentity, encode_identity};
+use crate::titles::{MediaKind, duplicate_media_counts};
 use crate::tui::grabbing::{GrabBatch, grab_row_label};
 use crate::tui::presentation::{
     BOLD, ERROR, LIB_GLYPH, MUTED, REVERSED, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING,
@@ -72,38 +72,18 @@ fn shared_notes(shared: &[(ResultRow, ResultRow)], width: usize) -> Vec<Line<'st
         .collect()
 }
 
-fn duplicate_media_notes(send: &[ResultRow], width: usize) -> Vec<Line<'static>> {
-    let mut counts: BTreeMap<EncodeIdentity, usize> = BTreeMap::new();
-    let mut order: Vec<EncodeIdentity> = Vec::new();
-    for row in send {
-        let Some(identity) = row
-            .group
-            .clone()
-            .or_else(|| encode_identity(&row.release.title))
-        else {
-            continue;
-        };
-        let count = counts.entry(identity.clone()).or_insert(0);
-        if *count == 0 {
-            order.push(identity);
-        }
-        *count += 1;
-    }
-    let mut lines = Vec::new();
-    for identity in order {
-        let count = counts[&identity];
-        if count < 2 {
-            continue;
-        }
-        let kind = if identity.2.is_empty() {
-            "film"
-        } else {
-            "episode"
-        };
-        let note = format!("⚠ {count} picks are the same {kind}");
-        lines.extend(wrap_text(&Line::styled(note, WARNING), width));
-    }
-    lines
+fn duplicate_media_notes(duplicates: &[(MediaKind, usize)], width: usize) -> Vec<Line<'static>> {
+    duplicates
+        .iter()
+        .flat_map(|&(kind, count)| {
+            let noun = match kind {
+                MediaKind::Film => "film",
+                MediaKind::Episode => "episode",
+            };
+            let note = format!("⚠ {count} picks are the same {noun}");
+            wrap_text(&Line::styled(note, WARNING), width)
+        })
+        .collect()
 }
 
 /// Glyph, status word and style for one batch row.
@@ -148,6 +128,7 @@ pub struct ConfirmGrab {
     send: Vec<ResultRow>,
     shared: Vec<(ResultRow, ResultRow)>,
     matches: Vec<Option<String>>,
+    duplicate_media: Vec<(MediaKind, usize)>,
     focus: ConfirmFocus,
     scroll: Scroll,
 }
@@ -164,10 +145,15 @@ impl ConfirmGrab {
         shared: Vec<(ResultRow, ResultRow)>,
         matches: Vec<Option<String>>,
     ) -> Self {
+        let duplicate_media = duplicate_media_counts(
+            send.iter()
+                .map(|row| (row.group.as_ref(), row.release.title.as_str())),
+        );
         Self {
             send,
             shared,
             matches,
+            duplicate_media,
             focus: ConfirmFocus::Cancel,
             scroll: Scroll::default(),
         }
@@ -186,7 +172,10 @@ impl ConfirmGrab {
     pub fn body(&self, width: usize) -> Vec<Line<'static>> {
         let mut body = Vec::new();
         push(&mut body, shared_notes(&self.shared, width));
-        push(&mut body, duplicate_media_notes(&self.send, width));
+        push(
+            &mut body,
+            duplicate_media_notes(&self.duplicate_media, width),
+        );
         if !body.is_empty() {
             body.push(Line::default());
         }

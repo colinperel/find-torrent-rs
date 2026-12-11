@@ -499,3 +499,30 @@ fn wrapped_widths_keep_the_status_separator_and_wide_words() {
         ["界界 ·", "codec", "AB.", "界界.", "字-CD"]
     );
 }
+
+#[test]
+fn owned_banners_preserve_hidden_count_and_action_at_narrow_widths() {
+    let long_film = "An Extraordinarily Long Film Title That Exceeds Normal Width (2024)";
+    let film_banner = lines::owned_banner(78, Some(long_film), 12);
+    let film_text = film_banner.to_string();
+    assert!(crate::formatting::cell_len(&film_text) <= 78, "{film_text}");
+    assert!(
+        film_text.contains("12 releases hidden · l show"),
+        "{film_text}"
+    );
+    assert!(film_text.starts_with("◆ An Extraordinarily"), "{film_text}");
+
+    let long_tv = "VisionQuest · S01E01–E08 owned · S01E09–E12 aired (latest aired 2026-10-20)";
+    let show_banner = lines::owned_show_banner(78, long_tv, 9);
+    let show_text = show_banner.to_string();
+    assert!(crate::formatting::cell_len(&show_text) <= 78, "{show_text}");
+    assert!(
+        show_text.contains("9 releases hidden · l show"),
+        "{show_text}"
+    );
+    assert!(show_text.starts_with("◆ VisionQuest"), "{show_text}");
+    assert_eq!(
+        lines::owned_show_banner_overhead(9),
+        crate::formatting::cell_len("◆  — 9 releases hidden · l show")
+    );
+}

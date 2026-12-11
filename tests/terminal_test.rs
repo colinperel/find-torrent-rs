@@ -188,6 +188,7 @@ fn counts(
     FilteredResults {
         kept: (0..received.min(unique)).collect(),
         unhidden: vec![],
+        library_hidden_rows: vec![],
         hidden: hidden.iter().copied().collect(),
         flags: vec![],
         received_count: received,

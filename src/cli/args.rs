@@ -35,7 +35,7 @@ pub struct Arguments {
     #[arg(long, default_value_t = Magnitude::from(DEFAULT_SEARCH_LIMIT), value_parser = positive_int, allow_negative_numbers = true)]
     pub limit: Magnitude,
 
-    /// Maximum filtered results to display (default: 20, or terminal height in --tui).
+    /// Maximum filtered results to display (default: 20 in CLI, or all filtered groups up to 500 in --tui).
     #[arg(short = 'n', long, value_parser = positive_int, allow_negative_numbers = true)]
     pub show: Option<Magnitude>,
 

@@ -304,22 +304,24 @@ impl App {
 
         let (copy, open) = self.link_availability();
         let row_position = (!self.rows.is_empty()).then_some((self.cursor + 1, self.rows.len()));
-        let show_status = match (
-            self.rows.show_status(width),
-            self.rows.library_hidden_dominant(),
-        ) {
-            (Some(status), true) => {
-                lines::owned_show_banner(width, &status, self.rows.library_hidden)
+        let show_status = if self.rows.library_hidden_dominant()
+            && !self.session.on_splash()
+            && self.session.failed().is_none()
+        {
+            let hidden = self.rows.library_hidden;
+            let overhead = lines::owned_show_banner_overhead(hidden);
+            let status_room = width.saturating_sub(overhead);
+            if status_room >= 8
+                && let Some(status) = self.rows.show_status(status_room)
+            {
+                lines::owned_show_banner(width, &status, hidden)
+            } else {
+                lines::owned_banner(width, self.rows.library_hidden_title.as_deref(), hidden)
             }
-            (Some(status), false) => Line::raw(status.to_string()),
-            (None, true) if !self.session.on_splash() && self.session.failed().is_none() => {
-                lines::owned_banner(
-                    width,
-                    self.rows.library_hidden_title.as_deref(),
-                    self.rows.library_hidden,
-                )
-            }
-            (None, _) => Line::default(),
+        } else {
+            self.rows
+                .show_status(width)
+                .map_or_else(Line::default, |status| Line::raw(status.to_string()))
         };
         Chrome {
             pane,

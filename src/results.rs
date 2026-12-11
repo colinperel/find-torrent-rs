@@ -248,6 +248,8 @@ pub struct Overlays<'a> {
 pub struct FilteredResults {
     pub kept: Vec<usize>,
     pub unhidden: Vec<usize>,
+    /// Representatives from `unhidden` whose content lost its last eligible mirror to `Library`.
+    pub library_hidden_rows: Vec<usize>,
     pub hidden: BTreeMap<ExclusionReason, usize>,
     pub flags: Vec<Option<Suspicion>>,
     pub received_count: usize,
@@ -421,15 +423,23 @@ pub fn filter_listings(
         c.rows.sort_by_key(|i| foreign.contains(i));
     }
     let unhidden = c.representatives(releases, overlays.prefer_listing);
-    let kept = if let Some(test) = overlays.in_library {
+    let (kept, library_hidden_rows) = if let Some(test) = overlays.in_library {
         c.exclude(Library, |i| test(releases[i]));
-        c.representatives(releases, overlays.prefer_listing)
+        let kept = c.representatives(releases, overlays.prefer_listing);
+        let kept_keys: HashSet<_> = kept.iter().map(|&i| c.key(i)).collect();
+        let hidden_rows = unhidden
+            .iter()
+            .copied()
+            .filter(|&i| !kept_keys.contains(&c.key(i)))
+            .collect();
+        (kept, hidden_rows)
     } else {
-        unhidden.clone()
+        (unhidden.clone(), Vec::new())
     };
     FilteredResults {
         kept,
         unhidden,
+        library_hidden_rows,
         hidden: c.hidden,
         flags,
         received_count: releases.len(),

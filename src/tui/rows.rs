@@ -399,10 +399,10 @@ impl RowModel {
         self.resolution_hidden = filtered.count(Reason::Resolution);
         self.library_hidden = filtered.count(Reason::Library);
         self.kept_count = filtered.kept.len();
-        if self.library_hidden > 0 {
+        if !filtered.library_hidden_rows.is_empty() {
             let mut label_counts: HashMap<String, usize> = HashMap::new();
             let mut first_order: Vec<String> = Vec::new();
-            for &i in &filtered.unhidden {
+            for &i in &filtered.library_hidden_rows {
                 if let Some(matched) = self.library_match(releases[i]) {
                     let count = label_counts.entry(matched.clone()).or_insert(0);
                     if *count == 0 {
@@ -1185,5 +1185,56 @@ mod tests {
         search_model.reset_view();
         search_model.derive(Some(search_out), &filters);
         assert_eq!(search_model.len(), 4);
+    }
+
+    #[test]
+    fn library_hidden_title_excludes_content_surviving_via_unmatched_mirror() {
+        let root = tempfile::tempdir().unwrap();
+        let movies = root.path().join("Movies");
+        std::fs::create_dir_all(movies.join("Alpha Film (2024)")).unwrap();
+        std::fs::create_dir_all(movies.join("Beta Film (2024)")).unwrap();
+        let scan =
+            crate::library::LibraryScan::new(crate::library::LibraryIndex::scan(&movies), None);
+        let shared_hash = "1".repeat(40);
+        // Alpha Film (2024) has a second mirror with the same hash whose title
+        // does not match the library, so that content survives in `kept` and is
+        // NOT actually hidden. Only Beta Film (2024) and one Alpha Film (2024)
+        // without an unmatched mirror are hidden (1 vs 1 = no strict majority).
+        let releases = vec![
+            release(
+                "Alpha.Film.2024.2160p.WEB-DL",
+                "a1",
+                90,
+                Some(shared_hash.clone()),
+            ),
+            release(
+                "Unmatched.Alias.2024.2160p.WEB-DL",
+                "a2",
+                50,
+                Some(shared_hash),
+            ),
+            release(
+                "Alpha.Film.2024.1080p.WEB-DL",
+                "a3",
+                70,
+                Some("2".repeat(40)),
+            ),
+            release(
+                "Beta.Film.2024.1080p.WEB-DL",
+                "b1",
+                60,
+                Some("3".repeat(40)),
+            ),
+        ];
+        let mut model = model();
+        model.library = Some(Arc::new(scan));
+        let mut filters = filters();
+        filters.hide_in_library = true;
+        model.derive(Some(outcome(releases, false)), &filters);
+        assert_eq!(model.library_hidden, 2);
+        assert_eq!(model.len(), 1);
+        assert!(model.library_hidden_dominant());
+        // Neither Alpha nor Beta has >50% of the 2 actually-hidden releases.
+        assert_eq!(model.library_hidden_title, None);
     }
 }

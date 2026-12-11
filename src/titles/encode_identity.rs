@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::kind::has_loose_episode;
 use super::tokens::{WORD_TOKEN, normalized_name};
@@ -88,4 +88,48 @@ pub fn encode_identity(title: &str) -> Option<EncodeIdentity> {
         return None;
     }
     Some((name, decimal(year.as_str())?, Vec::new()))
+}
+
+/// Whether an [`EncodeIdentity`] represents a film or an episode/span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Film,
+    Episode,
+}
+
+impl MediaKind {
+    pub fn of(identity: &EncodeIdentity) -> Self {
+        if identity.2.is_empty() {
+            Self::Film
+        } else {
+            Self::Episode
+        }
+    }
+}
+
+/// Count duplicate encodes sharing the same media identity across a set of
+/// picks, returning `(kind, count)` for each identity with `count >= 2` in
+/// first-seen order.
+pub fn duplicate_media_counts<'a>(
+    items: impl IntoIterator<Item = (Option<&'a EncodeIdentity>, &'a str)>,
+) -> Vec<(MediaKind, usize)> {
+    let mut counts: BTreeMap<EncodeIdentity, usize> = BTreeMap::new();
+    let mut order: Vec<EncodeIdentity> = Vec::new();
+    for (cached, title) in items {
+        let Some(identity) = cached.cloned().or_else(|| encode_identity(title)) else {
+            continue;
+        };
+        let count = counts.entry(identity.clone()).or_insert(0);
+        if *count == 0 {
+            order.push(identity);
+        }
+        *count += 1;
+    }
+    order
+        .into_iter()
+        .filter_map(|identity| {
+            let count = counts[&identity];
+            (count >= 2).then(|| (MediaKind::of(&identity), count))
+        })
+        .collect()
 }
