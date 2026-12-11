@@ -73,10 +73,10 @@ impl OptionList {
     ) -> bool {
         let last = count.checked_sub(1);
         match code {
-            KeyCode::Up => self.step(false, count),
-            KeyCode::Down => self.step(true, count),
-            KeyCode::Home => self.highlight(last.map(|_| 0)),
-            KeyCode::End => self.highlight(last),
+            KeyCode::Up | KeyCode::Char('k') => self.step(false, count),
+            KeyCode::Down | KeyCode::Char('j') => self.step(true, count),
+            KeyCode::Home | KeyCode::Char('g') => self.highlight(last.map(|_| 0)),
+            KeyCode::End | KeyCode::Char('G') => self.highlight(last),
             KeyCode::PageUp => self.page(false, count, heights, view),
             KeyCode::PageDown => self.page(true, count, heights, view),
             _ => return false,
@@ -241,5 +241,24 @@ mod tests {
             "stable frames"
         );
         assert_eq!(list.offset, 1, "the tall option's first row on top");
+    }
+
+    #[test]
+    fn vim_keys_navigate_and_jump_in_option_list() {
+        let heights = [1, 1, 1, 1];
+        let mut list = OptionList::new(Some(0));
+        assert!(list.key(KeyCode::Char('j'), 4, &heights, 4));
+        assert_eq!(list.highlighted(), Some(1));
+        assert!(list.key(KeyCode::Char('G'), 4, &heights, 4));
+        assert_eq!(list.highlighted(), Some(3));
+        assert!(list.key(KeyCode::Char('k'), 4, &heights, 4));
+        assert_eq!(list.highlighted(), Some(2));
+        assert!(list.key(KeyCode::Char('g'), 4, &heights, 4));
+        assert_eq!(list.highlighted(), Some(0));
+        // Wrapping matches Up/Down.
+        assert!(list.key(KeyCode::Char('k'), 4, &heights, 4));
+        assert_eq!(list.highlighted(), Some(3));
+        assert!(list.key(KeyCode::Char('j'), 4, &heights, 4));
+        assert_eq!(list.highlighted(), Some(0));
     }
 }

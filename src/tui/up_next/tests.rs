@@ -181,7 +181,8 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
         Some(1)
     );
 
-    // Reopening reuses the session rows and cached results without requests.
+    // Reopening reuses the session rows and cached results without requests,
+    // and auto-advances the cursor past the just-grabbed Alpha onto Bravo.
     let (checks, searches) = (tvmaze_requests(&fake), fake.state().searches.len());
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
@@ -190,7 +191,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
         reopened.contains("✓ Alpha") && reopened.contains("grabbed"),
         "{reopened}"
     );
-    h.press(&[key(KeyCode::Down), key(KeyCode::Enter)]);
+    h.press(&[key(KeyCode::Enter)]);
     let Some(Effect::OpenEpisodeResults(outcome)) = h.effects.last() else {
         panic!("{:?}", h.effects)
     };
@@ -642,10 +643,16 @@ async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
 
-    // Search Alpha, then mark Alpha grabbed.
+    // Enter on Alpha searches and auto-opens results; mark Alpha grabbed and reopen.
     h.press(&[key(KeyCode::Enter)]);
-    h.until(|h| !dialog(h).busy()).await;
+    h.until(|h| !h.workflows.is_open()).await;
+    assert!(matches!(
+        h.effects.last(),
+        Some(Effect::OpenEpisodeResults(_))
+    ));
     h.workflows.mark_up_next_grabbed(&["alpha".to_owned()]);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
     assert!(h.text().contains("✓ Alpha") && h.text().contains("grabbed"));
 
     // Shift+R with unchanged TVmaze catalog keeps Alpha grabbed, excludes it
@@ -706,7 +713,13 @@ async fn failed_refresh_clears_stale_search_outcome() {
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
     h.press(&[key(KeyCode::Enter)]);
-    h.until(|h| !dialog(h).busy()).await;
+    h.until(|h| !h.workflows.is_open()).await;
+    assert!(matches!(
+        h.effects.last(),
+        Some(Effect::OpenEpisodeResults(_))
+    ));
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
     assert!(h.text().contains("SEARCHED Alpha"));
 
     // Shift+R with TVmaze HTTP 500 invalidates dependent search state so Alpha
@@ -806,5 +819,175 @@ async fn caught_up_ordinary_grab_does_not_suppress_newly_aired_episode() {
     assert_eq!(
         &fake.search_queries()[before..],
         ["Alpha S01E04", "Bravo S01E04", "Upcoming S01E05"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    assert!(h.text().contains("↵ open"));
+
+    // Hold search so we can verify the inline SEARCHING row indicator.
+    fake.hold_searches();
+    h.press(&[key(KeyCode::Enter)]);
+    h.settle().await;
+    let searching_screen = h.text();
+    assert!(
+        searching_screen.contains("SEARCHING Alpha"),
+        "{searching_screen}"
+    );
+    assert!(!searching_screen.contains("0 queued"), "{searching_screen}");
+
+    // Releasing the search auto-opens Alpha's results in one Enter press.
+    fake.search_permits.add_permits(64);
+    h.until(|h| !h.workflows.is_open()).await;
+    let Some(Effect::OpenEpisodeResults(outcome)) = h.effects.last() else {
+        panic!("expected auto-open, got {:?}", h.effects);
+    };
+    assert_eq!(
+        outcome.releases().next().map(|r| r.title.as_str()),
+        Some("Alpha S01E04 1080p ENG")
+    );
+
+    // Reopen without grabbing: Alpha stays highlighted (SEARCHED) and Enter reopens immediately.
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    assert!(h.text().contains("SEARCHED Alpha"));
+    assert_eq!(dialog(&h).highlighted(), 1); // READY Bravo at 0, SEARCHED Alpha at 1
+
+    // Move to Bravo with `k`, make Prowlarr return 0 listings: Enter stays in Up Next.
+    fake.state().search_payloads.insert(1, Vec::new());
+    h.press(&[ch('k'), key(KeyCode::Enter)]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert!(h.workflows.is_open(), "0 listings should stay in Up Next");
+    assert!(h.text().contains("0 exact listings"), "{}", h.text());
+    assert!(
+        h.text().contains("0 listings · Enter opens empty results"),
+        "{}",
+        h.text()
+    );
+    // Second Enter still opens the empty results if the user wants to inspect them.
+    h.press(&[key(KeyCode::Enter)]);
+    assert!(!h.workflows.is_open());
+    assert!(matches!(
+        h.effects.last(),
+        Some(Effect::OpenEpisodeResults(out)) if out.is_empty()
+    ));
+
+    // If ScheduleDetails is open on top when a single search lands, don't hijack it.
+    let mut second = Harness::new(&fake, true, 100, 30);
+    fake.state().search_payloads.insert(
+        1,
+        vec![json!({"indexerId": 1, "protocol": "torrent", "title": "Alpha S01E04 1080p ENG", "guid": "a", "seeders": 20})],
+    );
+    second
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    second.press(&[ch('r')]);
+    second.until(|h| !checking(h)).await;
+    fake.hold_searches();
+    second.press(&[key(KeyCode::Enter), ch('i')]);
+    assert!(matches!(
+        second.workflows.modals().top(),
+        Some(Modal::ScheduleDetails(_))
+    ));
+    fake.search_permits.add_permits(64);
+    second.until(|h| !dialog(h).busy()).await;
+    assert!(matches!(
+        second.workflows.modals().top(),
+        Some(Modal::ScheduleDetails(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vim_keys_navigate_up_next_and_details_and_reopen_advances_past_grabbed() {
+    let fake = Fake::start().await;
+    let root = tempfile::tempdir().expect("library root");
+    {
+        let mut s = fake.state();
+        for (id, name) in [(1, "Alpha"), (2, "Bravo"), (3, "Charlie")] {
+            let dir = root.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{name} S01E01.mkv")), "").unwrap();
+            s.tvmaze_catalog.push(json!({
+                "id": id,
+                "name": name,
+                "status": "Running",
+                "_embedded": {
+                    "episodes": [
+                        {"season": 1, "number": 1, "airdate": "2026-10-01"},
+                        {"season": 1, "number": 2, "airdate": "2026-10-05"},
+                        {"season": 1, "number": 3, "airdate": "2026-12-15"},
+                        {"season": 1, "number": 4, "airdate": "2026-12-22"},
+                        {"season": 1, "number": 5, "airdate": "2026-12-29"},
+                        {"season": 1, "number": 6, "airdate": "2027-01-05"},
+                        {"season": 1, "number": 7, "airdate": "2027-01-12"},
+                        {"season": 1, "number": 8, "airdate": "2027-01-19"},
+                        {"season": 1, "number": 9, "airdate": "2027-01-26"},
+                    ]
+                }
+            }));
+        }
+        s.search_payloads.insert(
+            1,
+            vec![
+                json!({"indexerId": 1, "protocol": "torrent", "title": "Bravo S01E02 1080p ENG", "guid": "b", "seeders": 20}),
+                json!({"indexerId": 1, "protocol": "torrent", "title": "Charlie S01E02 1080p ENG", "guid": "c", "seeders": 20}),
+            ],
+        );
+    }
+    let library = rescan(&root);
+    let mut h = Harness::new(&fake, true, 80, 12);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+
+    // `j`, `k`, `G`, `g` navigate Up Next rows.
+    assert_eq!(dialog(&h).highlighted(), 0); // Alpha
+    h.press(&[ch('j')]);
+    assert_eq!(dialog(&h).highlighted(), 1); // Bravo
+    h.press(&[ch('G')]);
+    assert_eq!(dialog(&h).highlighted(), 2); // Charlie
+    h.press(&[ch('g')]);
+    assert_eq!(dialog(&h).highlighted(), 0); // Alpha
+    h.press(&[ch('j')]);
+    assert_eq!(dialog(&h).highlighted(), 1); // Bravo
+
+    // `i` opens ScheduleDetails where `j`/`k`/`G`/`g` scroll the body.
+    h.press(&[ch('i')]);
+    let before_scroll = h.text();
+    h.press(&[ch('G')]);
+    let after_scroll = h.text();
+    assert_ne!(
+        before_scroll, after_scroll,
+        "G should scroll ScheduleDetails"
+    );
+    h.press(&[ch('g')]);
+    assert_eq!(h.text(), before_scroll, "g should scroll back to top");
+    h.press(&[key(KeyCode::Esc)]);
+
+    // Open Bravo (row 1), mark it grabbed, reopen: cursor advances to Charlie (new row 1),
+    // not Alpha (0) and not grabbed Bravo (2).
+    h.press(&[key(KeyCode::Enter)]);
+    h.until(|h| !h.workflows.is_open()).await;
+    h.workflows.mark_up_next_grabbed(&["bravo".to_owned()]);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    assert_eq!(dialog(&h).highlighted(), 1); // Alpha at 0, Charlie at 1, ✓ Bravo at 2
+    h.press(&[key(KeyCode::Enter)]);
+    h.until(|h| !h.workflows.is_open()).await;
+    let Some(Effect::OpenEpisodeResults(outcome)) = h.effects.last() else {
+        panic!("expected Charlie auto-open, got {:?}", h.effects);
+    };
+    assert_eq!(
+        outcome.releases().next().map(|r| r.title.as_str()),
+        Some("Charlie S01E02 1080p ENG")
     );
 }

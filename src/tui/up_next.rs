@@ -134,7 +134,11 @@ impl ShowRow {
     }
 
     fn is_searched(&self) -> bool {
-        self.outcome.is_some() || self.is_grabbed()
+        self.outcome.is_some() && !self.is_grabbed()
+    }
+
+    fn is_ungrabbed_actionable(&self) -> bool {
+        self.is_ready() || self.is_searched()
     }
 
     fn other_order(&self) -> OtherOrder {
@@ -197,9 +201,14 @@ impl ShowRow {
         self.note = note;
     }
 
-    pub fn describe(&self) -> Line<'static> {
+    pub fn describe(&self, searching: Option<&str>) -> Line<'static> {
         let mut text = Line::default();
-        if self.is_ready() {
+        if let Some(progress) = searching {
+            text.push_span(Span::styled("SEARCHING ", ACCENT.patch(BOLD)));
+            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
+            text.push_span(Span::styled(" · ", MUTED));
+            text.push_span(Span::styled(terminal_text(progress), ACCENT));
+        } else if self.is_ready() {
             text.push_span(Span::styled("READY ", SUCCESS.patch(BOLD)));
             text.push_span(Span::styled(terminal_text(&self.name), BOLD));
             text.push_span(Span::styled(" · ", MUTED));
@@ -410,20 +419,24 @@ impl UpNextLibrary {
     fn display_items(&self) -> Vec<DisplayItem> {
         let mut ready = Vec::new();
         let mut searched = Vec::new();
+        let mut grabbed = Vec::new();
         let mut other = Vec::new();
         for (i, row) in self.rows.iter().enumerate() {
             if row.is_ready() {
                 ready.push(i);
             } else if row.is_searched() {
                 searched.push(i);
+            } else if row.is_grabbed() {
+                grabbed.push(i);
             } else {
                 other.push(i);
             }
         }
-        let has_actionable = !ready.is_empty() || !searched.is_empty();
+        let has_actionable = !ready.is_empty() || !searched.is_empty() || !grabbed.is_empty();
         let mut items: Vec<DisplayItem> = ready
             .into_iter()
             .chain(searched)
+            .chain(grabbed)
             .map(DisplayItem::Show)
             .collect();
         if !other.is_empty() {
@@ -541,8 +554,13 @@ pub struct UpNext {
     queue: VecDeque<usize>,
     current: Option<usize>,
     /// True when the current search was started by `Enter` on one show (so
-    /// cursor follows that show to `SEARCHED`), false for `a` batch searches.
+    /// it auto-opens on results instead of staying in the modal), false for `a`
+    /// batch searches.
     single_search: bool,
+    /// True when the dialog is closing because it handed a result to the main
+    /// screen, so `closed()` preserves the selected show's pre-open cursor and
+    /// tokens rather than overwriting them with the live list highlight.
+    opened: bool,
     search: SearchController,
     list: OptionList,
 }
@@ -704,15 +722,33 @@ impl UpNextHost {
             None,
         );
         let items = library.display_items();
-        let highlighted = library
-            .selected_tokens
-            .as_deref()
-            .and_then(|tokens| {
-                items.iter().position(|item| {
-                    matches!(item, DisplayItem::Show(i) if library.rows[*i].tokens == tokens)
-                })
-            })
-            .unwrap_or_else(|| library.cursor.min(items.len().saturating_sub(1)));
+        let selected_pos = library.selected_tokens.as_deref().and_then(|tokens| {
+            items.iter().position(
+                |item| matches!(item, DisplayItem::Show(i) if library.rows[*i].tokens == tokens),
+            )
+        });
+        let is_ungrabbed_actionable = |item: &DisplayItem| matches!(item, DisplayItem::Show(i) if library.rows[*i].is_ungrabbed_actionable());
+        let highlighted = match selected_pos {
+            Some(pos) if matches!(items[pos], DisplayItem::Show(i) if library.rows[i].is_grabbed()) =>
+            {
+                // Auto-advance past a just-grabbed show onto the next ungrabbed
+                // actionable show (wrapping to the top if none remain after it).
+                items
+                    .iter()
+                    .enumerate()
+                    .skip(library.cursor)
+                    .find(|(_, item)| is_ungrabbed_actionable(item))
+                    .or_else(|| {
+                        items
+                            .iter()
+                            .enumerate()
+                            .find(|(_, item)| is_ungrabbed_actionable(item))
+                    })
+                    .map_or(pos, |(idx, _)| idx)
+            }
+            Some(pos) => pos,
+            None => library.cursor.min(items.len().saturating_sub(1)),
+        };
         Ok(UpNext {
             screen,
             library,
@@ -721,6 +757,7 @@ impl UpNextHost {
             queue: VecDeque::new(),
             current: None,
             single_search: false,
+            opened: false,
             search,
             list: OptionList::new((!items.is_empty()).then_some(highlighted)),
         })
@@ -733,7 +770,9 @@ impl UpNextHost {
         }
         up_next.queue.clear();
         up_next.search.shutdown();
-        up_next.remember_cursor();
+        if !up_next.opened {
+            up_next.remember_cursor();
+        }
         self.cache = Some(up_next.library);
     }
 
@@ -742,8 +781,14 @@ impl UpNextHost {
     }
 
     /// Apply a worker message to the open dialog, if it is still the one
-    /// the message belongs to.
-    pub(crate) fn apply(&mut self, up_next: Option<&mut UpNext>, msg: UpNextMsg) {
+    /// the message belongs to. Returns a completed result to auto-open on the
+    /// main screen when a single-show `Enter` search finishes with listings.
+    pub(crate) fn apply(
+        &mut self,
+        up_next: Option<&mut UpNext>,
+        msg: UpNextMsg,
+        can_open: bool,
+    ) -> Option<Box<SearchOutcome>> {
         match msg {
             UpNextMsg::Panicked { check, panic } => {
                 // A cancelled or replaced check's panic is as stale as its
@@ -756,7 +801,7 @@ impl UpNextHost {
             }
             UpNextMsg::Search { screen, message } => {
                 if let Some(up_next) = up_next.filter(|u| u.screen == screen) {
-                    up_next.search_message(message);
+                    return up_next.search_message(message, can_open);
                 }
             }
             UpNextMsg::Checked {
@@ -798,6 +843,7 @@ impl UpNextHost {
                 }
             }
         }
+        None
     }
 
     /// An unmodified key (see [`crate::tui::dialogs::plain`]): the
@@ -1153,6 +1199,7 @@ impl UpNext {
                 self.library.cursor = display_index;
                 self.library.selected_tokens = Some(row.tokens.clone());
                 if let Some(outcome) = &row.outcome {
+                    self.opened = true;
                     return UpNextReply::Open(Box::new(outcome.clone()));
                 }
                 if row.target().is_some() {
@@ -1209,6 +1256,16 @@ impl UpNext {
         self.status = "Search complete · Enter opens a show's results".into();
     }
 
+    fn active_search_progress(&self) -> Option<String> {
+        let state = self.search.searching()?;
+        Some(match state.targets() {
+            Some(targets) if targets > 0 => {
+                format!("searching {}/{targets} indexers…", state.answered())
+            }
+            _ => "searching…".to_owned(),
+        })
+    }
+
     fn progressed(&mut self) {
         let Some(state) = self.search.searching() else {
             return;
@@ -1217,23 +1274,36 @@ impl UpNext {
             Some(targets) if targets > 0 => format!("{}/{targets} indexers", state.answered()),
             _ => "finding indexers".to_owned(),
         };
-        self.status = format!(
-            "{} · {progress} · {} queued · Esc cancels",
-            terminal_text(&state.request.query),
-            self.queue.len()
-        );
+        self.status = if self.queue.is_empty() {
+            format!(
+                "{} · {progress} · Esc cancels",
+                terminal_text(&state.request.query),
+            )
+        } else {
+            format!(
+                "{} · {progress} · {} queued · Esc cancels",
+                terminal_text(&state.request.query),
+                self.queue.len()
+            )
+        };
     }
 
-    fn search_message(&mut self, message: SearchMessage) {
+    fn search_message(
+        &mut self,
+        message: SearchMessage,
+        can_open: bool,
+    ) -> Option<Box<SearchOutcome>> {
         match self.search.handle(message) {
             Some(SearchUpdate::Progressed) => self.progressed(),
             Some(SearchUpdate::Landed { .. }) => {
-                let Some(index) = self.current else { return };
+                let index = self.current?;
                 let previous = self.highlighted_item();
-                let follow_searched = self.single_search;
+                let single_search = self.single_search;
                 let row = &mut self.library.rows[index];
                 let summary = format_ready_summary(row.ready_episodes()).unwrap_or_default();
                 let is_season = matches!(row.search_plan(), Some(UpNextSearchPlan::Season { .. }));
+                let mut auto_open = None;
+                let mut empty_query = None;
                 if let Some(outcome) = self.search.outcome() {
                     let outcome =
                         outcome.with_schedule(row.schedule.clone(), outcome.airdates_failed);
@@ -1245,17 +1315,38 @@ impl UpNext {
                     if !outcome.failures.is_empty() {
                         row.note += &format!(" · {} indexer(s) failed", outcome.failures.len());
                     }
+                    if single_search && outcome.is_empty() {
+                        empty_query = Some(outcome.request.query.clone());
+                    } else if single_search && can_open {
+                        auto_open = Some(Box::new(outcome.clone()));
+                    }
                     row.outcome = Some(outcome);
                 }
-                if follow_searched {
+                if single_search {
+                    self.current = None;
+                    self.single_search = false;
+                    self.library.selected_tokens = Some(self.library.rows[index].tokens.clone());
+                    if auto_open.is_some() {
+                        self.opened = true;
+                        return auto_open;
+                    }
                     self.sync_highlight(Some(DisplayItem::Show(index)));
+                    self.status = if let Some(query) = empty_query {
+                        format!(
+                            "{} · 0 listings · Enter opens empty results",
+                            terminal_text(&query)
+                        )
+                    } else {
+                        "Search complete · Enter opens a show's results".into()
+                    };
                 } else {
                     self.sync_highlight(previous);
+                    self.start_next();
                 }
-                self.start_next();
             }
             Some(SearchUpdate::Failed { .. }) => {
-                let Some(index) = self.current else { return };
+                let index = self.current?;
+                let single_search = self.single_search;
                 let error = self
                     .search
                     .failed()
@@ -1264,10 +1355,19 @@ impl UpNext {
                 let row = &mut self.library.rows[index];
                 let label = format_ready_summary(row.ready_episodes()).unwrap_or_default();
                 row.note = format!("{label} · {error}");
-                self.start_next();
+                if single_search {
+                    let name = row.name.clone();
+                    self.current = None;
+                    self.single_search = false;
+                    self.sync_highlight(Some(DisplayItem::Show(index)));
+                    self.status = format!("{} · {}", terminal_text(&name), terminal_text(&error));
+                } else {
+                    self.start_next();
+                }
             }
             Some(SearchUpdate::AirdatesLanded) | None => {}
         }
+        None
     }
 
     fn back(&mut self) -> UpNextReply {
@@ -1295,7 +1395,7 @@ impl UpNext {
             hints.push(("R", "refresh"));
         }
         hints.push(("a", "search all ready"));
-        hints.push(("↵", "search/open"));
+        hints.push(("↵", "open"));
         hints.push(("i", "dates"));
         if let Some(expanded) = items.iter().find_map(|item| match item {
             DisplayItem::OtherToggle { expanded, .. } => Some(*expanded),
@@ -1316,7 +1416,12 @@ impl UpNext {
 
     fn describe_item(&self, item: DisplayItem) -> Line<'static> {
         match item {
-            DisplayItem::Show(i) => self.library.rows[i].describe(),
+            DisplayItem::Show(i) => {
+                let searching = (self.current == Some(i))
+                    .then(|| self.active_search_progress())
+                    .flatten();
+                self.library.rows[i].describe(searching.as_deref())
+            }
             DisplayItem::OtherToggle { count, expanded } => {
                 let arrow = if expanded { "▾" } else { "▸" };
                 let action = if expanded { "collapse" } else { "expand" };

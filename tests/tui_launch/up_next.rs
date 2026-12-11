@@ -133,10 +133,13 @@ async fn up_next_opens_only_exact_episode_results_from_cache() {
     expect_text(&mut app, &mut screen, "Schedule check complete").await;
     assert!(paint(&mut app, &mut screen).contains("ready S01E02"));
     assert!(queries.lock().unwrap().is_empty());
+    // First Enter searches Alpha S01E02 and auto-opens the results table.
     app.event(key(KeyCode::Enter)).unwrap();
-    expect_text(&mut app, &mut screen, "Search complete").await;
-    for _ in 0..2 {
-        app.event(key(KeyCode::Enter)).unwrap();
+    expect_text(&mut app, &mut screen, "1 of 2").await;
+    for attempt in 0..2 {
+        if attempt > 0 {
+            app.event(key(KeyCode::Enter)).unwrap();
+        }
         let main = paint(&mut app, &mut screen);
         assert!(
             main.lines().nth(1).unwrap().contains("Alpha S01E02"),

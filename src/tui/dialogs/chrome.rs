@@ -96,12 +96,12 @@ impl Scroll {
     pub(crate) fn key(&mut self, code: KeyCode, rows: usize, total: usize) -> bool {
         let max = total.saturating_sub(rows);
         self.offset = match code {
-            KeyCode::Up => self.offset.saturating_sub(1),
-            KeyCode::Down => self.offset + 1,
+            KeyCode::Up | KeyCode::Char('k') => self.offset.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.offset + 1,
             KeyCode::PageUp => self.offset.saturating_sub(rows.max(1)),
             KeyCode::PageDown => self.offset + rows.max(1),
-            KeyCode::Home => 0,
-            KeyCode::End => max,
+            KeyCode::Home | KeyCode::Char('g') => 0,
+            KeyCode::End | KeyCode::Char('G') => max,
             _ => return false,
         }
         .min(max);

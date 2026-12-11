@@ -389,8 +389,7 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
         back_in_up_next.contains("✓ Bravo") && back_in_up_next.contains("grabbed"),
         "{back_in_up_next}"
     );
-    // Grabbing the last remaining ready show (Alpha) updates header to `Up Next: 0 ready`.
-    driver.press(crossterm::event::KeyCode::Up);
+    // Reopening after grabbing Bravo auto-advances onto the last remaining ready show (Alpha).
     driver.press(Enter);
     driver.press_char('d');
     driver.press_char('y');
@@ -460,11 +459,9 @@ async fn cached_group_posts_only_its_explicitly_confirmed_folded_alternate() {
     driver.press_char('r');
     visible(&mut driver, "Schedule check complete").await;
     driver.press(Enter);
-    visible(&mut driver, "Search complete").await;
+    let cached = visible(&mut driver, "1 not exact episode").await;
     let searches = fake.raw_search_calls();
     assert_eq!(fake.search_queries(), ["Alpha S01E04"]);
-    driver.press(Enter);
-    let cached = driver.paint();
     assert!(
         cached.contains("▾2") && cached.contains("1 not exact episode"),
         "{cached}"
@@ -486,6 +483,8 @@ async fn cached_group_posts_only_its_explicitly_confirmed_folded_alternate() {
         .await;
     assert_eq!(fake.posts(), [post(1, "english")]);
     driver.press_ctrl('n');
+    // Reopening after grabbing Alpha advances cursor to READY Bravo; `j` moves to ✓ Alpha.
+    driver.press_char('j');
     driver.press(Enter);
     assert!(driver.paint().contains("▾2"));
     assert_eq!(fake.raw_search_calls(), searches);
@@ -512,10 +511,8 @@ async fn cached_exact_episode_admits_covering_range_but_not_pack_or_gaps() {
     driver.press_char('r');
     visible(&mut driver, "Schedule check complete").await;
     driver.press(Enter);
-    visible(&mut driver, "Search complete").await;
+    let cached = visible(&mut driver, "4 not exact episode").await;
     let searches = fake.raw_search_calls();
-    driver.press(Enter);
-    let cached = driver.paint();
     assert!(
         cached.contains("4 not exact episode") && cached.contains("2 of 6"),
         "{cached}"

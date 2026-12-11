@@ -481,7 +481,13 @@ impl Workflows {
         match msg {
             WorkflowMsg::Grab(msg) => self.grabs.apply(&mut self.modals, msg),
             WorkflowMsg::UpNext(msg) => {
-                self.up_next.apply(self.modals.up_next_mut(), msg);
+                let is_top = matches!(self.modals.top(), Some(Modal::UpNext(_)));
+                if let Some(outcome) = self.up_next.apply(self.modals.up_next_mut(), msg, is_top) {
+                    if matches!(self.modals.top(), Some(Modal::UpNext(_))) {
+                        self.close_top();
+                    }
+                    return vec![Effect::OpenEpisodeResults(outcome)];
+                }
                 Vec::new()
             }
         }
