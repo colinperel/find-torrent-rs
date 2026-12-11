@@ -1017,11 +1017,9 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
         &["SEARCH (↵ re-runs)", "REFINE (live)", "size ≤ │none"],
     );
     driver.press(Down);
-    assert_shows(
-        &driver.paint(),
-        &["All categories", "Movies (2000)", "TV (5000)"],
-    );
-    driver.press(Down);
+    let picker = driver.paint();
+    assert_shows(&picker, &["Movies (2000)", "TV (5000)"]);
+    assert!(!picker.contains("All categories"), "{picker}");
     driver.press(Enter);
     assert_shows(&driver.paint(), &["categories │movies"]);
     driver.press(Enter);
@@ -1038,4 +1036,14 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
     let toggled = driver.paint();
     assert_shows(&toggled, &["[x] hide owned", "1 owned hidden"]);
     assert!(!toggled.contains("Flagged.Film"), "{toggled}");
+
+    // At 80x8 (5 filter rows), Ctrl+F and Tab keep row-5 controls visible.
+    driver.press(Esc);
+    driver.resize(80, 8);
+    driver.press_ctrl('f');
+    driver.type_text("SECOND");
+    assert_shows(&driver.paint(), &["title │SECOND", "[x] hide owned"]);
+    driver.press(Tab);
+    driver.press_char(' ');
+    assert_shows(&driver.paint(), &["[ ] hide owned"]);
 }

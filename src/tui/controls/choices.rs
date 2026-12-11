@@ -2,7 +2,11 @@
 use super::{Action, Controls, bindings::RegionMove};
 use crate::{
     formatting::terminal_text,
-    models::{IndexerRef, NAMED_CATEGORIES, ProtocolFilter, RESOLUTIONS, SortOrder, category_ids},
+    models::{
+        IndexerRef, NAMED_CATEGORIES, ProtocolFilter, RESOLUTIONS, SortOrder, categories_label,
+        category_ids,
+    },
+    python::python_strip,
     titles::{KindFilter, casefold},
     tui::{
         layout::ControlId,
@@ -59,10 +63,15 @@ impl Choice {
             Self::Category(alias) if alias.is_empty() => "All categories".into(),
             Self::Category(alias) => NAMED_CATEGORIES
                 .iter()
-                .find(|&&(_, known_alias, _)| known_alias == alias)
+                .find(|category| category.alias == alias)
                 .map_or_else(
-                    || terminal_text(alias),
-                    |&(id, _, name)| format!("{name} ({id})"),
+                    || {
+                        category_ids(alias)
+                            .ok()
+                            .filter(|ids| !ids.is_empty())
+                            .map_or_else(|| terminal_text(alias), |ids| categories_label(&ids))
+                    },
+                    |category| format!("{} ({})", category.label, category.id),
                 ),
             Self::Indexer(name) if name.is_empty() => "all indexers".into(),
             Self::Indexer(name) => terminal_text(name),
@@ -209,25 +218,41 @@ impl Controls {
     }
 
     fn category_dropdown(&self) -> DropdownState {
-        let choices: Vec<_> = std::iter::once(String::new())
-            .chain(
-                NAMED_CATEGORIES
-                    .iter()
-                    .map(|&(_, alias, _)| alias.to_owned()),
-            )
-            .map(Choice::Category)
-            .collect();
-        let active = category_ids(self.categories.value())
+        let browse = self.categories_submit_browses();
+        let mut choices: Vec<Choice> = Vec::new();
+        if !browse {
+            choices.push(Choice::Category(String::new()));
+        }
+        choices.extend(
+            NAMED_CATEGORIES
+                .iter()
+                .map(|category| Choice::Category(category.alias.to_owned())),
+        );
+        let raw = python_strip(self.categories.value());
+        let active = if raw.is_empty() {
+            if browse {
+                choices[0].clone()
+            } else {
+                Choice::Category(String::new())
+            }
+        } else if let Some(known) = category_ids(raw)
             .ok()
             .filter(|ids| ids.len() == 1)
             .and_then(|ids| {
                 NAMED_CATEGORIES
                     .iter()
-                    .find(|&&(id, _, _)| ids[0] == id.into())
-                    .map(|&(_, alias, _)| alias.to_owned())
+                    .find(|category| ids[0] == category.id.into())
             })
-            .unwrap_or_default();
-        DropdownState::new(ControlId::Categories, choices, &Choice::Category(active))
+        {
+            Choice::Category(known.alias.to_owned())
+        } else {
+            let custom = Choice::Category(raw.to_owned());
+            if !choices.contains(&custom) {
+                choices.push(custom.clone());
+            }
+            custom
+        };
+        DropdownState::new(ControlId::Categories, choices, &active)
     }
 
     fn indexer_dropdown(&self) -> DropdownState {

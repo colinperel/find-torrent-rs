@@ -212,25 +212,73 @@ pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, S
     }
 }
 
-/// Known top-level Newznab categories in picker display order:
-/// `(id, input alias, human label)`.
-pub const NAMED_CATEGORIES: &[(u64, &str, &str)] = &[
-    (2000, "movies", "Movies"),
-    (5000, "tv", "TV"),
-    (3000, "music", "Music"),
-    (4000, "apps", "Apps"),
-    (1000, "games", "Games"),
-    (7000, "books", "Books"),
-    (8000, "other", "Other"),
-    (6000, "xxx", "XXX"),
+/// Canonical top-level Newznab category definition shared by parsing and display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamedCategory {
+    pub id: u64,
+    pub alias: &'static str,
+    pub label: &'static str,
+    pub aliases: &'static [&'static str],
+}
+
+/// Known top-level Newznab categories in picker display order.
+pub const NAMED_CATEGORIES: &[NamedCategory] = &[
+    NamedCategory {
+        id: 2000,
+        alias: "movies",
+        label: "Movies",
+        aliases: &["movie", "movies"],
+    },
+    NamedCategory {
+        id: 5000,
+        alias: "tv",
+        label: "TV",
+        aliases: &["tv"],
+    },
+    NamedCategory {
+        id: 3000,
+        alias: "music",
+        label: "Music",
+        aliases: &["audio", "music"],
+    },
+    NamedCategory {
+        id: 4000,
+        alias: "apps",
+        label: "Apps",
+        aliases: &["apps", "pc", "software"],
+    },
+    NamedCategory {
+        id: 1000,
+        alias: "games",
+        label: "Games",
+        aliases: &["console", "games"],
+    },
+    NamedCategory {
+        id: 7000,
+        alias: "books",
+        label: "Books",
+        aliases: &["book", "books"],
+    },
+    NamedCategory {
+        id: 8000,
+        alias: "other",
+        label: "Other",
+        aliases: &["other"],
+    },
+    NamedCategory {
+        id: 6000,
+        alias: "xxx",
+        label: "XXX",
+        aliases: &["xxx"],
+    },
 ];
 
 /// Human-readable label for a category ID: `"Movies (2000)"` for known
 /// top-level categories, or `"cat <id>"` for custom/subcategory IDs.
 pub fn category_label(id: &Magnitude) -> String {
-    for &(known, _, name) in NAMED_CATEGORIES {
-        if id == &Magnitude::from(known) {
-            return format!("{name} ({known})");
+    for category in NAMED_CATEGORIES {
+        if id == &Magnitude::from(category.id) {
+            return format!("{} ({})", category.label, category.id);
         }
     }
     format!("cat {id}")
@@ -251,27 +299,31 @@ pub fn category_ids(s: &str) -> Result<Vec<Magnitude>, String> {
 pub(crate) fn category_ids_with(s: &str, invalid: InvalidToken) -> Result<Vec<Magnitude>, String> {
     let mut result = Vec::new();
     for part in split_nonempty_csv(s, "category list")? {
-        let id = match casefold(part).as_str() {
-            "console" | "games" => 1000.into(),
-            "movie" | "movies" => 2000.into(),
-            "audio" | "music" => 3000.into(),
-            "apps" | "pc" | "software" => 4000.into(),
-            "tv" => 5000.into(),
-            "xxx" => 6000.into(),
-            "book" | "books" => 7000.into(),
-            "other" => 8000.into(),
-            _ => match nonnegative_int(part) {
+        let folded = casefold(part);
+        let id = if let Some(category) = NAMED_CATEGORIES
+            .iter()
+            .find(|category| category.aliases.contains(&folded.as_str()))
+        {
+            category.id.into()
+        } else {
+            match nonnegative_int(part) {
                 Ok(id) => id,
                 Err(error) if error == "cannot be negative" => {
                     return Err("category ids cannot be negative".into());
                 }
                 Err(_) => {
+                    let mut aliases: Vec<&str> = NAMED_CATEGORIES
+                        .iter()
+                        .flat_map(|category| category.aliases.iter().copied())
+                        .collect();
+                    aliases.sort_unstable();
                     return Err(format!(
-                        "{} is neither an integer category id nor one of: apps, audio, book, books, console, games, movie, movies, music, other, pc, software, tv, xxx",
-                        invalid.label(part)
+                        "{} is neither an integer category id nor one of: {}",
+                        invalid.label(part),
+                        aliases.join(", ")
                     ));
                 }
-            },
+            }
         };
         if !result.contains(&id) {
             result.push(id)

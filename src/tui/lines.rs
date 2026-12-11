@@ -288,8 +288,13 @@ pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
         Span::raw(format!(" of {}", grouped(summary.received))),
     ]);
     let width = width.saturating_sub(2);
-    let folded =
-        (summary.folded > 0).then(|| format!("{} encodes folded (z)", grouped(summary.folded)));
+    let folded = (summary.folded > 0).then(|| {
+        format!(
+            "{} encode{} folded (z)",
+            grouped(summary.folded),
+            if summary.folded == 1 { "" } else { "s" }
+        )
+    });
     for reason in folded.as_ref().into_iter().chain(summary.reasons) {
         let needed = 3 + cell_len(reason);
         if line_width(&line) + needed > width {

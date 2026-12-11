@@ -1107,10 +1107,11 @@ fn category_picker_dropdown_sets_alias_and_submits_browse() {
     assert_eq!(app.controls.focus(), Focus::Control(ControlId::Categories));
     assert_eq!(app.key(Down), Action::Noop);
     let menu = app.controls.dropdown().expect("category picker open");
-    assert_eq!(menu.options[0], "All categories");
-    assert_eq!(menu.options[1], "Movies (2000)");
-    assert_eq!(menu.options[2], "TV (5000)");
-    assert_eq!(app.key(Down), Action::Noop);
+    assert_eq!(menu.options[0], "Movies (2000)");
+    assert_eq!(menu.options[1], "TV (5000)");
+    assert!(!menu.options.iter().any(|opt| opt == "All categories"));
+    assert_eq!(menu.selected, 0);
+    // Accepting the default option in browse mode immediately fills a valid category.
     assert_eq!(app.key(Enter), Action::Noop);
     assert!(app.controls.dropdown().is_none());
     assert_eq!(app.input(ControlId::Categories).value, "movies");
@@ -1120,6 +1121,33 @@ fn category_picker_dropdown_sets_alias_and_submits_browse() {
     assert!(request.browse);
     assert_eq!(request.categories, Some(vec![2000.into()]));
     assert_eq!(request.label(), "Browsing · Movies (2000)");
+}
+
+#[test]
+fn category_picker_keeps_all_for_search_and_preserves_custom_drafts() {
+    let mut app = Main::new("fixture");
+    app.controls.focus_results(true);
+    assert_eq!(app.key(Char('f')), Action::Noop);
+    assert_eq!(app.key(Down), Action::Noop);
+    let menu = app.controls.dropdown().expect("search category picker");
+    assert_eq!(menu.options[0], "All categories");
+    assert_eq!(menu.options[1], "Movies (2000)");
+    assert_eq!(menu.selected, 0);
+    assert_eq!(app.key(Esc), Action::Noop);
+
+    // Custom single subcategory and multi-ID drafts stay highlighted and preserved on Enter.
+    for (draft, expected_label) in [
+        ("2040", "cat 2040"),
+        ("movies,tv", "Movies (2000), TV (5000)"),
+    ] {
+        app.modified(Char('u'), KeyModifiers::CONTROL);
+        app.paste(draft);
+        assert_eq!(app.key(Down), Action::Noop);
+        let menu = app.controls.dropdown().expect("custom draft picker");
+        assert_eq!(menu.options[menu.selected], expected_label);
+        assert_eq!(app.key(Enter), Action::Noop);
+        assert_eq!(app.input(ControlId::Categories).value, draft);
+    }
 }
 
 #[test]

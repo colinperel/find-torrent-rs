@@ -200,13 +200,24 @@ impl Controls {
         self.query.view("search — Enter runs it", false)
     }
 
+    pub(super) fn categories_submit_browses(&self) -> bool {
+        self.browse_draft || self.query.value().split_whitespace().next().is_none()
+    }
+
     pub fn control_fields(
         &self,
         filters: &TuiFilters,
         request: &SearchRequest,
     ) -> LayoutControls<'_> {
+        let category_placeholder = if self.categories_submit_browses() {
+            "pick category (↓)"
+        } else {
+            "all (↓ pick)"
+        };
         let fields = ControlId::ALL.map(|id| match id {
-            ControlId::Categories => Control::Input(self.categories.view("all (↓ pick)", false)),
+            ControlId::Categories => {
+                Control::Input(self.categories.view(category_placeholder, false))
+            }
             ControlId::MinSeeders => {
                 Control::Input(self.min_seeders.view("", self.seed_error.is_some()))
             }

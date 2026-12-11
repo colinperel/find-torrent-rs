@@ -658,3 +658,114 @@ fn details_hide_unknown_audio_languages_but_keep_subtitles_and_named_audio() {
         "{text_named}"
     );
 }
+
+#[test]
+fn summary_uses_singular_for_one_folded_encode() {
+    let one = lines::summary_line(
+        80,
+        Summary {
+            visible: 1,
+            received: 2,
+            folded: 1,
+            reasons: &[],
+            in_library: 0,
+            suspects: 0,
+            airdates_failed: false,
+        },
+    )
+    .to_string();
+    assert!(one.contains("1 encode folded (z)"), "{one}");
+    let two = lines::summary_line(
+        80,
+        Summary {
+            visible: 1,
+            received: 3,
+            folded: 2,
+            reasons: &[],
+            in_library: 0,
+            suspects: 0,
+            airdates_failed: false,
+        },
+    )
+    .to_string();
+    assert!(two.contains("2 encodes folded (z)"), "{two}");
+}
+
+#[test]
+fn short_filter_pane_scrolls_to_keep_focused_title_and_checkboxes_visible() {
+    let pane = [Line::raw("body")];
+    let hints = [Hint {
+        action: Action::Back,
+        key: "esc",
+        label: "close",
+    }];
+    let fields = Controls {
+        fields: [
+            Control::Input(Input {
+                value: "movies",
+                ..Input::default()
+            }),
+            Control::Select("all indexers".into()),
+            Control::Select("torrent".into()),
+            Control::Select("seeders".into()),
+            Control::Select("all".into()),
+            Control::Select("all".into()),
+            Control::Input(Input {
+                value: "5",
+                ..Input::default()
+            }),
+            Control::Input(Input {
+                placeholder: "none",
+                ..Input::default()
+            }),
+            Control::Input(Input {
+                value: "dune",
+                cursor: 4,
+                ..Input::default()
+            }),
+            Control::Checkbox {
+                checked: true,
+                label: "hide owned",
+            },
+            Control::Checkbox {
+                checked: true,
+                label: "English",
+            },
+            Control::Checkbox {
+                checked: false,
+                label: "hide suspect",
+            },
+        ],
+        network_hint: false,
+    };
+    let mut term = Terminal::new(TestBackend::new(80, 8)).unwrap();
+    for (focus, expected) in [
+        (Focus::Control(ControlId::TitleContains), "title │dune"),
+        (Focus::Control(ControlId::HideLibrary), "[x] hide owned"),
+        (Focus::Control(ControlId::EnglishOnly), "[x] English"),
+        (Focus::Control(ControlId::HideSuspect), "[ ] hide suspect"),
+        (Focus::Control(ControlId::Categories), "categories │movies"),
+    ] {
+        let mut v = view(Body::Pane(&pane), &hints);
+        v.focus = focus;
+        v.controls = Some(&fields);
+        term.draw(|frame| {
+            render(frame, &v);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let screen: Vec<_> = (0..8).map(|y| row(buf, y)).collect();
+        assert!(
+            screen.iter().any(|line| line.contains(expected)),
+            "focus {focus:?} must keep {expected:?} visible at 80x8:\n{screen:?}"
+        );
+        // Active focus bar must be painted in Magenta on screen.
+        let has_focus_bar = (2..7)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .any(|(x, y)| buf[(x, y)].fg == Color::Magenta && buf[(x, y)].symbol() == "│");
+        assert!(
+            has_focus_bar,
+            "focus {focus:?} missing visible focus bar at 80x8:\n{screen:?}"
+        );
+    }
+}

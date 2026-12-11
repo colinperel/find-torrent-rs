@@ -62,6 +62,15 @@ impl ControlId {
         )
     }
 
+    fn row(self) -> u16 {
+        match self {
+            Self::Categories | Self::Indexer => 1,
+            Self::Protocol | Self::Sort | Self::Kind => 3,
+            Self::Resolution | Self::MinSeeders | Self::MaxSize => 4,
+            Self::TitleContains | Self::HideLibrary | Self::EnglishOnly | Self::HideSuspect => 5,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Categories => "categories ",
@@ -207,7 +216,7 @@ impl View<'_> {
             }
         };
         let dropdown = self.dropdown.map_or_else(Rect::default, |select| {
-            dropdown_rect(area, controls, select)
+            dropdown_rect(area, controls, select, self.focus)
         });
         ScreenLayout {
             header,
@@ -257,9 +266,29 @@ fn inset(area: Rect, left: u16, right: u16) -> Rect {
         ..area
     }
 }
-fn split_row(area: Rect, row: u16, col: usize, weights: &[u32]) -> Rect {
+fn controls_scroll(area_height: u16, focus: Focus) -> u16 {
+    let total = DEFAULT_FILTER_BAR_ROWS as u16;
+    if area_height == 0 || area_height >= total {
+        return 0;
+    }
+    let Focus::Control(id) = focus else {
+        return 0;
+    };
+    let row = id.row();
+    let max_offset = total.saturating_sub(area_height);
+    if row >= area_height {
+        (row + 1 - area_height).min(max_offset)
+    } else {
+        0
+    }
+}
+
+fn split_row(area: Rect, row: u16, scroll: u16, col: usize, weights: &[u32]) -> Rect {
     let area = inset(area, 1, 1);
-    if row >= area.height || weights.is_empty() || col >= weights.len() {
+    let Some(visual_row) = row.checked_sub(scroll) else {
+        return Rect::default();
+    };
+    if visual_row >= area.height || weights.is_empty() || col >= weights.len() {
         return Rect::default();
     }
     let count = weights.len();
@@ -276,26 +305,27 @@ fn split_row(area: Rect, row: u16, col: usize, weights: &[u32]) -> Rect {
     };
     Rect::new(
         area.x + x0 + (col as u16).min(gutters),
-        area.y + row,
+        area.y + visual_row,
         x1.saturating_sub(x0),
         1,
     )
 }
 
-fn control_rect(area: Rect, id: ControlId) -> Rect {
+fn control_rect(area: Rect, id: ControlId, scroll: u16) -> Rect {
+    let row = id.row();
     match id {
-        ControlId::Categories => split_row(area, 1, 0, &[1, 1]),
-        ControlId::Indexer => split_row(area, 1, 1, &[1, 1]),
-        ControlId::Protocol => split_row(area, 3, 0, &[1, 1, 1]),
-        ControlId::Sort => split_row(area, 3, 1, &[1, 1, 1]),
-        ControlId::Kind => split_row(area, 3, 2, &[1, 1, 1]),
-        ControlId::Resolution => split_row(area, 4, 0, &[1, 1, 1]),
-        ControlId::MinSeeders => split_row(area, 4, 1, &[1, 1, 1]),
-        ControlId::MaxSize => split_row(area, 4, 2, &[1, 1, 1]),
-        ControlId::TitleContains => split_row(area, 5, 0, &[34, 22, 18, 26]),
-        ControlId::HideLibrary => split_row(area, 5, 1, &[34, 22, 18, 26]),
-        ControlId::EnglishOnly => split_row(area, 5, 2, &[34, 22, 18, 26]),
-        ControlId::HideSuspect => split_row(area, 5, 3, &[34, 22, 18, 26]),
+        ControlId::Categories => split_row(area, row, scroll, 0, &[1, 1]),
+        ControlId::Indexer => split_row(area, row, scroll, 1, &[1, 1]),
+        ControlId::Protocol => split_row(area, row, scroll, 0, &[1, 1, 1]),
+        ControlId::Sort => split_row(area, row, scroll, 1, &[1, 1, 1]),
+        ControlId::Kind => split_row(area, row, scroll, 2, &[1, 1, 1]),
+        ControlId::Resolution => split_row(area, row, scroll, 0, &[1, 1, 1]),
+        ControlId::MinSeeders => split_row(area, row, scroll, 1, &[1, 1, 1]),
+        ControlId::MaxSize => split_row(area, row, scroll, 2, &[1, 1, 1]),
+        ControlId::TitleContains => split_row(area, row, scroll, 0, &[34, 22, 18, 26]),
+        ControlId::HideLibrary => split_row(area, row, scroll, 1, &[34, 22, 18, 26]),
+        ControlId::EnglishOnly => split_row(area, row, scroll, 2, &[34, 22, 18, 26]),
+        ControlId::HideSuspect => split_row(area, row, scroll, 3, &[34, 22, 18, 26]),
     }
 }
 
@@ -373,10 +403,14 @@ fn controls(
     dropdown: bool,
     no_color: bool,
 ) -> Option<Position> {
+    let scroll = controls_scroll(area.height, focus);
     let header_area = |row: u16| {
         let inner = inset(area, 1, 1);
-        if row < inner.height {
-            Rect::new(inner.x, inner.y + row, inner.width, 1)
+        let Some(visual_row) = row.checked_sub(scroll) else {
+            return Rect::default();
+        };
+        if visual_row < inner.height {
+            Rect::new(inner.x, inner.y + visual_row, inner.width, 1)
         } else {
             Rect::default()
         }
@@ -397,7 +431,7 @@ fn controls(
 
     let mut cursor = None;
     for id in ControlId::ALL {
-        let cell = control_rect(area, id);
+        let cell = control_rect(area, id, scroll);
         if cell.is_empty() {
             continue;
         }
@@ -545,9 +579,10 @@ fn region(
     scrollbar(buf, content, offset, lines.len(), no_color);
 }
 
-fn dropdown_rect(area: Rect, grid: Rect, select: Dropdown<'_>) -> Rect {
+fn dropdown_rect(area: Rect, grid: Rect, select: Dropdown<'_>, focus: Focus) -> Rect {
     const MAX_HEIGHT: usize = 12;
-    let anchor = control_rect(grid, select.control);
+    let scroll = controls_scroll(grid.height, focus);
+    let anchor = control_rect(grid, select.control, scroll);
     if anchor.is_empty() || select.options.is_empty() {
         return Rect::default();
     }
