@@ -110,12 +110,18 @@ pub fn owned_banner(width: usize, title: Option<&str>, hidden: usize) -> Line<'s
             ]);
         }
     }
+    let candidates = [
+        format!("{count} {noun} already in your library (hidden) · "),
+        format!("{count} {noun} hidden · "),
+        format!("{count} hidden · "),
+    ];
+    let body = candidates
+        .iter()
+        .find(|text| cell_len(LIB_GLYPH) + 1 + cell_len(text) + cell_len("l show") <= width)
+        .unwrap_or(&candidates[2]);
     let line = Line::from(vec![
         Span::styled(format!("{LIB_GLYPH} "), WARNING.patch(BOLD)),
-        Span::styled(
-            format!("{count} {noun} already in your library (hidden) · "),
-            WARNING,
-        ),
+        Span::styled(body.clone(), WARNING),
         Span::styled("l", WARNING.patch(BOLD)),
         Span::styled(" show", WARNING),
     ]);

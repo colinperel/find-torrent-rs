@@ -525,4 +525,16 @@ fn owned_banners_preserve_hidden_count_and_action_at_narrow_widths() {
         lines::owned_show_banner_overhead(9),
         crate::formatting::cell_len("◆  — 9 releases hidden · l show")
     );
+
+    // Narrow fallback (48 cells, 50-col terminal) keeps count and `l show`.
+    let narrow_film = lines::owned_banner(48, Some(long_film), 12).to_string();
+    assert!(
+        crate::formatting::cell_len(&narrow_film) <= 48,
+        "{narrow_film}"
+    );
+    assert_eq!(narrow_film, "◆ 12 releases hidden · l show");
+
+    let narrow_tv = lines::owned_show_banner(35, long_tv, 12).to_string();
+    assert!(crate::formatting::cell_len(&narrow_tv) <= 35, "{narrow_tv}");
+    assert_eq!(narrow_tv, "◆ 12 releases hidden · l show");
 }
