@@ -351,7 +351,7 @@ impl App {
         if count > 0 && !self.filters.live().hide_in_library {
             self.set_status(
                 Line::styled(
-                    format!("{count} already in library — l hides them"),
+                    format!("{count} owned — l hides them"),
                     super::presentation::WARNING,
                 ),
                 StatusKind::BrowseCue,
@@ -543,7 +543,7 @@ impl App {
                         super::grabbing::grab_result_line(&batch),
                         StatusKind::GrabResult,
                     );
-                    self.notify("selection cleared", false, 2);
+                    self.notify("picks cleared", false, 2);
                     self.sync_spinner();
                 }
                 Effect::Exit => self.exiting = true,

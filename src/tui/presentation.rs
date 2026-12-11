@@ -435,18 +435,20 @@ pub(super) fn size_total(releases: &[&Release]) -> (String, bool) {
     (size(&known, false), unknown)
 }
 
+pub fn seed_style(seeders: Option<&Magnitude>) -> Style {
+    match seeders.map(seed_tier) {
+        Some(SeedTier::Strong) => SUCCESS.patch(BOLD),
+        Some(SeedTier::Healthy) => SUCCESS,
+        Some(SeedTier::Weak) => WARNING,
+        None => MUTED,
+    }
+}
+
 pub fn release_meta(release: &Release) -> Line<'static> {
     let mut line = Line::raw(format!("{} · ", human_size(release.size_bytes.as_ref())));
     let seeders = release.seeders.as_ref().map_or_else(
         || Span::styled("?", MUTED),
-        |seeders| {
-            let style = match seed_tier(seeders) {
-                SeedTier::Strong => SUCCESS.patch(BOLD),
-                SeedTier::Healthy => SUCCESS,
-                SeedTier::Weak => WARNING,
-            };
-            Span::styled(grouped(seeders), style)
-        },
+        |seeders| Span::styled(grouped(seeders), seed_style(Some(seeders))),
     );
     line.push_span(seeders);
     line.push_span(" seeders · ");
@@ -483,10 +485,7 @@ pub fn dialog_summary(releases: &[&Release], in_library: usize, suspect: usize) 
     }
     if in_library > 0 {
         line.push_span(Span::styled(" · ", MUTED));
-        line.push_span(Span::styled(
-            format!("{in_library} already in library"),
-            WARNING,
-        ));
+        line.push_span(Span::styled(format!("{in_library} owned"), WARNING));
     }
     if let Some(seeders) = seeders_span(releases) {
         line.push_span(Span::styled(format!(" · seeders {seeders}"), MUTED));

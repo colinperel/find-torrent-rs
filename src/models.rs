@@ -212,6 +212,38 @@ pub fn split_nonempty_csv<'a>(s: &'a str, label: &str) -> Result<Vec<&'a str>, S
     }
 }
 
+/// Known top-level Newznab categories in picker display order:
+/// `(id, input alias, human label)`.
+pub const NAMED_CATEGORIES: &[(u64, &str, &str)] = &[
+    (2000, "movies", "Movies"),
+    (5000, "tv", "TV"),
+    (3000, "music", "Music"),
+    (4000, "apps", "Apps"),
+    (1000, "games", "Games"),
+    (7000, "books", "Books"),
+    (8000, "other", "Other"),
+    (6000, "xxx", "XXX"),
+];
+
+/// Human-readable label for a category ID: `"Movies (2000)"` for known
+/// top-level categories, or `"cat <id>"` for custom/subcategory IDs.
+pub fn category_label(id: &Magnitude) -> String {
+    for &(known, _, name) in NAMED_CATEGORIES {
+        if id == &Magnitude::from(known) {
+            return format!("{name} ({known})");
+        }
+    }
+    format!("cat {id}")
+}
+
+/// Comma-separated human-readable labels for a slice of category IDs.
+pub fn categories_label(ids: &[Magnitude]) -> String {
+    ids.iter()
+        .map(category_label)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn category_ids(s: &str) -> Result<Vec<Magnitude>, String> {
     category_ids_with(s, InvalidToken::Quote)
 }

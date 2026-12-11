@@ -147,7 +147,7 @@ async fn search_past_probe() {
     app.event(key(KeyCode::Char(' '))).unwrap();
     let painted = paint(&mut app, &mut screen);
     assert!(
-        painted.contains("1 selected"),
+        painted.contains("1 picked"),
         "a completed search must leave focus on actual rows"
     );
     assert!(!painted.contains("unreachable"));
@@ -260,7 +260,7 @@ async fn restore_without_refetch() {
     assert!(restored.lines().nth(1).unwrap().contains("movie"));
     assert!(restored.contains("Applied Fixture"));
     app.event(key(KeyCode::Char(' '))).unwrap();
-    assert!(paint(&mut app, &mut screen).contains("1 selected"));
+    assert!(paint(&mut app, &mut screen).contains("1 picked"));
     assert_eq!(searches.load(Ordering::SeqCst), 2);
     gate.notify_one();
 }

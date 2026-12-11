@@ -12,8 +12,8 @@ async fn search_renders_library_mark_and_local_filter_changes_do_not_refetch() {
         .library_root(root.path())
         .size(150, 40)
         .build();
-    let loaded = landed(&mut driver, "1 in library").await;
-    assert!(loaded.contains("3 of 5 · 1 non-torrent (p) · 1 under 5 seeders · 1 in library"));
+    let loaded = landed(&mut driver, "1 owned").await;
+    assert!(loaded.contains("3 of 5 · 1 non-torrent (p) · 1 under 5 seeders · 1 owned"));
     assert!(row(&loaded, "Flagged.Film").contains('◆'));
     assert!(!row(&loaded, "SECOND").contains('◆') && !row(&loaded, "NOGUID").contains('◆'));
     driver.press_char('p');
@@ -38,7 +38,7 @@ async fn overlapping_rescans_keep_old_snapshot_until_latest_and_freeze_confirmat
         .hide_in_library(true)
         .size(160, 40)
         .build();
-    let initial = landed(&mut driver, "1 hidden in library").await;
+    let initial = landed(&mut driver, "1 owned hidden").await;
     assert!(!initial.contains("Flagged.Film"));
     assert!(initial.contains("TV library check skipped"));
     driver.press_char('L');
@@ -56,14 +56,14 @@ async fn overlapping_rescans_keep_old_snapshot_until_latest_and_freeze_confirmat
     assert!(!driver.paint().contains("Flagged.Film"));
     driver.type_text("lgd");
     let frozen = driver.paint();
-    assert!(frozen.contains("already in library") && frozen.contains("Flagged Film (2012)"));
+    assert!(frozen.contains("owned") && frozen.contains("Flagged Film (2012)"));
     driver
         .until("fresh scan applied while confirmation is open", |s| {
             !s.contains("library scanning") && !s.contains("keeping previous matches")
         })
         .await;
     let after = driver.paint();
-    assert!(after.contains("already in library") && after.contains("Flagged Film (2012)"));
+    assert!(after.contains("owned") && after.contains("Flagged Film (2012)"));
     driver.press(Esc);
     let stable = driver.settle(Duration::from_millis(150)).await;
     assert!(!row(&stable, "Flagged.Film").contains('◆'));
@@ -132,13 +132,13 @@ async fn dominant_library_hidden_shows_prominent_owned_banner_until_revealed() {
         .hide_in_library(true)
         .size(140, 30)
         .build();
-    let loaded = landed(&mut driver, "is in your library").await;
+    let loaded = landed(&mut driver, "is already owned").await;
     assert!(
-        loaded.contains("◆ Flagged Film (2012) is in your library — 3 releases hidden · l show"),
+        loaded.contains("◆ Flagged Film (2012) is already owned — 3 releases hidden · l show"),
         "{loaded}"
     );
     driver.press_char('l');
     let revealed = driver.paint();
-    assert!(!revealed.contains("is in your library"), "{revealed}");
+    assert!(!revealed.contains("is already owned"), "{revealed}");
     assert!(revealed.contains("4 of 4"), "{revealed}");
 }

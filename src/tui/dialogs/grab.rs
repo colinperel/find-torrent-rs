@@ -193,10 +193,7 @@ impl ConfirmGrab {
                 hanging_indent(&hang, &release_meta(&row.release), width),
             );
             if let Some(library) = library {
-                let text = format!(
-                    "{LIB_GLYPH} already in library — {}",
-                    terminal_text(library)
-                );
+                let text = format!("{LIB_GLYPH} owned — {}", terminal_text(library));
                 push(
                     &mut body,
                     hanging_indent(&hang, &Line::styled(text, WARNING), width),

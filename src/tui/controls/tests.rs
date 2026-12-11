@@ -79,7 +79,7 @@ impl Main {
             .fields[id as usize]
         {
             Control::Input(input) => input,
-            Control::Select(_) => panic!("expected editable input"),
+            Control::Select(_) | Control::Checkbox { .. } => panic!("expected editable input"),
         }
     }
 
@@ -193,7 +193,7 @@ fn indexer_drafts_use_discovery_names_and_only_apply_on_submit() {
     assert_eq!(app.key(Down), Action::Noop);
     assert_eq!(
         app.controls.dropdown().unwrap().options,
-        ["⚠ all indexers", "⚠ [bold red] Name", "⚠ YTS", "⚠ yt"]
+        ["all indexers", "[bold red] Name", "YTS", "yt"]
     );
     app.paste("q\n\x1b");
     assert_eq!(app.controls.dropdown().unwrap().selected, 3);
@@ -261,7 +261,7 @@ fn numeric_drafts_keep_last_applied_values_and_clear_only_their_own_errors() {
     let mut app = Main::new("fixture");
     app.controls.focus_results(true);
     app.key(Char('f'));
-    for _ in 0..5 {
+    for _ in 0..6 {
         app.key(Tab);
     }
     assert_eq!(app.controls.focus(), Focus::Control(ControlId::MinSeeders));
@@ -326,7 +326,7 @@ fn diagnostics_explain_invalid_drafts_without_echoing_them() {
     assert_eq!(request.categories, Some(vec![2000.into(), 5000.into()]));
 
     app.key(Char('f'));
-    for _ in 0..6 {
+    for _ in 0..7 {
         app.key(Tab);
     }
     assert_eq!(app.controls.focus(), Focus::Control(ControlId::MaxSize));
@@ -428,12 +428,12 @@ fn resolution_dropdown_preserves_launch_set_and_v_cycles_single_values() {
     app.filters = ModeFilters::new(launch, false);
     app.controls.focus_results(true);
     app.key(Char('f'));
-    for _ in 0..10 {
+    for _ in 0..5 {
         app.key(Tab);
     }
     app.key(Enter);
     let menu = app.controls.dropdown().unwrap();
-    assert_eq!(menu.options[menu.selected], "res: 2160p,1080p");
+    assert_eq!(menu.options[menu.selected], "2160p,1080p");
     assert_eq!(app.key(Enter), Action::Noop);
     app.key(Esc);
     assert_eq!(app.key(Char('v')), Action::FiltersChanged);
@@ -1097,4 +1097,57 @@ fn results_bindings_take_the_exact_logical_key() {
             assert_eq!(press(code, mods), Action::Noop, "{bytes:?} {textual}");
         }
     }
+}
+
+#[test]
+fn category_picker_dropdown_sets_alias_and_submits_browse() {
+    let mut app = Main::new("fixture");
+    app.controls.focus_results(true);
+    assert_eq!(app.key(Char('b')), Action::Noop);
+    assert_eq!(app.controls.focus(), Focus::Control(ControlId::Categories));
+    assert_eq!(app.key(Down), Action::Noop);
+    let menu = app.controls.dropdown().expect("category picker open");
+    assert_eq!(menu.options[0], "All categories");
+    assert_eq!(menu.options[1], "Movies (2000)");
+    assert_eq!(menu.options[2], "TV (5000)");
+    assert_eq!(app.key(Down), Action::Noop);
+    assert_eq!(app.key(Enter), Action::Noop);
+    assert!(app.controls.dropdown().is_none());
+    assert_eq!(app.input(ControlId::Categories).value, "movies");
+    let Action::Search(request) = app.key(Enter) else {
+        panic!("Enter on categories should submit browse");
+    };
+    assert!(request.browse);
+    assert_eq!(request.categories, Some(vec![2000.into()]));
+    assert_eq!(request.label(), "Browsing · Movies (2000)");
+}
+
+#[test]
+fn boolean_filters_render_as_checkboxes_toggled_by_space_without_dropdown() {
+    let mut app = Main::new("fixture");
+    app.controls.focus_results(true);
+    app.key(Char('f'));
+    // Tab 9 times from Categories -> HideLibrary (index 9).
+    for _ in 0..9 {
+        app.key(Tab);
+    }
+    assert_eq!(app.controls.focus(), Focus::Control(ControlId::HideLibrary));
+    let before = app.filters.live().hide_in_library;
+    assert_eq!(app.key(Char(' ')), Action::FiltersChanged);
+    assert!(app.controls.dropdown().is_none());
+    assert_eq!(app.filters.live().hide_in_library, !before);
+
+    app.key(Tab);
+    assert_eq!(app.controls.focus(), Focus::Control(ControlId::EnglishOnly));
+    let before_eng = app.filters.live().english_only;
+    assert_eq!(app.key(Enter), Action::FiltersChanged);
+    assert!(app.controls.dropdown().is_none());
+    assert_eq!(app.filters.live().english_only, !before_eng);
+
+    app.key(Tab);
+    assert_eq!(app.controls.focus(), Focus::Control(ControlId::HideSuspect));
+    let before_sus = app.filters.live().hide_suspect;
+    assert_eq!(app.key(Char(' ')), Action::FiltersChanged);
+    assert!(app.controls.dropdown().is_none());
+    assert_eq!(app.filters.live().hide_suspect, !before_sus);
 }

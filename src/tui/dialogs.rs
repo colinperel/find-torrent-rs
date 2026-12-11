@@ -105,7 +105,7 @@ pub enum Effect {
     /// A batch row moved: repaint the status line (it carries the count).
     GrabProgressed,
     /// The batch ended: clear `batch.picks()`, set the status line to
-    /// `grab_result_line(batch)` and toast "selection cleared".
+    /// `grab_result_line(batch)` and toast "picks cleared".
     GrabFinished(Arc<GrabBatch>),
     /// Leave with `Workflows::exit_code()` and print the reports.
     Exit,

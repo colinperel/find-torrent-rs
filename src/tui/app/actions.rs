@@ -384,7 +384,7 @@ impl App {
                 self.rows.clear_marks();
                 self.table = None;
                 self.scroll.reset();
-                self.notify("selection cleared", false, 2);
+                self.notify("picks cleared", false, 2);
             }
             Action::BumpShow(delta) => {
                 if let Some(ceiling) = self.rows.bump_show(delta) {

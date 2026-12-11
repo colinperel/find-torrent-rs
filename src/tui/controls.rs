@@ -206,14 +206,26 @@ impl Controls {
         request: &SearchRequest,
     ) -> LayoutControls<'_> {
         let fields = ControlId::ALL.map(|id| match id {
-            ControlId::Categories => Control::Input(self.categories.view("⚠ categories", false)),
+            ControlId::Categories => Control::Input(self.categories.view("all (↓ pick)", false)),
             ControlId::MinSeeders => {
                 Control::Input(self.min_seeders.view("", self.seed_error.is_some()))
             }
             ControlId::MaxSize => {
-                Control::Input(self.max_size.view("10G", self.size_error.is_some()))
+                Control::Input(self.max_size.view("none", self.size_error.is_some()))
             }
             ControlId::TitleContains => Control::Input(self.title.view("contains", false)),
+            ControlId::HideLibrary => Control::Checkbox {
+                checked: filters.hide_in_library,
+                label: "hide owned",
+            },
+            ControlId::EnglishOnly => Control::Checkbox {
+                checked: filters.english_only,
+                label: "English",
+            },
+            ControlId::HideSuspect => Control::Checkbox {
+                checked: filters.hide_suspect,
+                label: "hide suspect",
+            },
             _ => Control::Select(self.select_label(id, filters).into()),
         });
         LayoutControls {
@@ -675,6 +687,13 @@ impl Controls {
                 Action::Noop
             }
             PickDropdown => self.pick_dropdown(filters, context.request),
+            ToggleCheckbox => {
+                if let Focus::Control(id) = self.focus {
+                    self.toggle_checkbox(id, filters, context.request)
+                } else {
+                    Action::Noop
+                }
+            }
             Highlight(movement) => {
                 if let Some(dropdown) = &mut self.dropdown {
                     dropdown.highlight(movement, self.viewport.dropdown_rows);

@@ -90,7 +90,7 @@ async fn progressive_picks_post_the_exact_listing_for_each_hash_relationship() {
                 .lines()
                 .position(|line| line.contains(&picked))
                 .unwrap() as u16;
-            assert!(driver.cell(0, y).modifier.contains(Modifier::REVERSED));
+            assert_eq!(driver.cell(0, y).bg, ratatui::style::Color::DarkGray);
             if relationship == "same" {
                 assert!(!screen.contains(&other));
             } else {
@@ -176,7 +176,7 @@ async fn folded_and_expanded_alternate_picks_remain_distinct_from_the_group_head
     // Folding the dominant group hides LOW and moves its pick onto the badge.
     driver.press_char('z');
     let folded = driver.paint();
-    assert!(row(&folded, "HIGH").contains("▸2 [1 alt picked]"));
+    assert!(row(&folded, "HIGH").contains("▸2 [1 encode picked]"));
     assert!(!row(&folded, "HIGH").contains('▪') && !folded.contains("LOW"));
     driver.press_char('d');
     let confirm = driver.paint();

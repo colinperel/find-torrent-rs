@@ -2,7 +2,7 @@
 use super::{Action, Controls, bindings::RegionMove};
 use crate::{
     formatting::terminal_text,
-    models::{IndexerRef, ProtocolFilter, RESOLUTIONS, SortOrder},
+    models::{IndexerRef, NAMED_CATEGORIES, ProtocolFilter, RESOLUTIONS, SortOrder, category_ids},
     titles::{KindFilter, casefold},
     tui::{
         layout::ControlId,
@@ -29,6 +29,7 @@ pub(super) enum Local {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Choice {
+    Category(String),
     Indexer(String),
     Protocol(ProtocolFilter),
     Sort(SortOrder),
@@ -43,31 +44,33 @@ const KINDS: [KindFilter; 3] = [KindFilter::All, KindFilter::Packs, KindFilter::
 
 fn resolution_label(set: &BTreeSet<String>) -> String {
     if set.is_empty() {
-        return "res: all".into();
+        return "all".into();
     }
     let ordered: Vec<_> = RESOLUTIONS
         .into_iter()
         .filter(|value| set.contains(*value))
         .collect();
-    format!("res: {}", ordered.join(","))
-}
-
-fn on_off(value: bool) -> &'static str {
-    if value { "on" } else { "off" }
+    ordered.join(",")
 }
 
 impl Choice {
     fn label(&self) -> String {
         match self {
-            Self::Indexer(name) if name.is_empty() => "⚠ all indexers".into(),
-            Self::Indexer(name) => format!("⚠ {}", terminal_text(name)),
-            Self::Protocol(value) => format!("protocol: {value}"),
-            Self::Sort(value) => format!("sort: {value}"),
-            Self::HideLibrary(value) => format!("hide in-lib: {}", on_off(*value)),
-            Self::English(value) => format!("english-only: {}", on_off(*value)),
-            Self::Kind(value) => format!("kind: {value}"),
+            Self::Category(alias) if alias.is_empty() => "All categories".into(),
+            Self::Category(alias) => NAMED_CATEGORIES
+                .iter()
+                .find(|&&(_, known_alias, _)| known_alias == alias)
+                .map_or_else(
+                    || terminal_text(alias),
+                    |&(id, _, name)| format!("{name} ({id})"),
+                ),
+            Self::Indexer(name) if name.is_empty() => "all indexers".into(),
+            Self::Indexer(name) => terminal_text(name),
+            Self::Protocol(value) => value.to_string(),
+            Self::Sort(value) => value.to_string(),
+            Self::Kind(value) => value.to_string(),
             Self::Resolution(value) => resolution_label(value),
-            Self::HideSuspect(value) => format!("hide suspect: {}", on_off(*value)),
+            Self::HideLibrary(_) | Self::English(_) | Self::HideSuspect(_) => String::new(),
         }
     }
 }
@@ -205,6 +208,28 @@ impl Controls {
         value.to_owned()
     }
 
+    fn category_dropdown(&self) -> DropdownState {
+        let choices: Vec<_> = std::iter::once(String::new())
+            .chain(
+                NAMED_CATEGORIES
+                    .iter()
+                    .map(|&(_, alias, _)| alias.to_owned()),
+            )
+            .map(Choice::Category)
+            .collect();
+        let active = category_ids(self.categories.value())
+            .ok()
+            .filter(|ids| ids.len() == 1)
+            .and_then(|ids| {
+                NAMED_CATEGORIES
+                    .iter()
+                    .find(|&&(id, _, _)| ids[0] == id.into())
+                    .map(|&(_, alias, _)| alias.to_owned())
+            })
+            .unwrap_or_default();
+        DropdownState::new(ControlId::Categories, choices, &Choice::Category(active))
+    }
+
     fn indexer_dropdown(&self) -> DropdownState {
         let choices = std::iter::once(String::new())
             .chain(self.indexer_names.iter().cloned())
@@ -222,11 +247,8 @@ impl Controls {
             ControlId::Indexer => Choice::Indexer(self.indexer.clone()),
             ControlId::Protocol => Choice::Protocol(filters.protocol_filter),
             ControlId::Sort => Choice::Sort(filters.sort_order),
-            ControlId::HideLibrary => Choice::HideLibrary(filters.hide_in_library),
-            ControlId::EnglishOnly => Choice::English(filters.english_only),
             ControlId::Kind => Choice::Kind(filters.kind),
             ControlId::Resolution => Choice::Resolution(filters.resolution.clone()),
-            ControlId::HideSuspect => Choice::HideSuspect(filters.hide_suspect),
             _ => return None,
         })
     }
@@ -237,6 +259,10 @@ impl Controls {
     }
 
     pub(super) fn open_dropdown(&mut self, id: ControlId, filters: &TuiFilters) {
+        if id == ControlId::Categories {
+            self.dropdown = Some(self.category_dropdown());
+            return;
+        }
         if id == ControlId::Indexer {
             self.dropdown = Some(self.indexer_dropdown());
             return;
@@ -251,8 +277,6 @@ impl Controls {
                 .map(Choice::Protocol)
                 .collect(),
             ControlId::Sort => SortOrder::ALL.iter().copied().map(Choice::Sort).collect(),
-            ControlId::HideLibrary => [false, true].into_iter().map(Choice::HideLibrary).collect(),
-            ControlId::EnglishOnly => [false, true].into_iter().map(Choice::English).collect(),
             ControlId::Kind => KINDS.into_iter().map(Choice::Kind).collect(),
             ControlId::Resolution => {
                 let mut options: Vec<_> = std::iter::once(BTreeSet::new())
@@ -264,10 +288,24 @@ impl Controls {
                 }
                 options
             }
-            ControlId::HideSuspect => [false, true].into_iter().map(Choice::HideSuspect).collect(),
             _ => return,
         };
         self.dropdown = Some(DropdownState::new(id, options, &active));
+    }
+
+    pub(super) fn toggle_checkbox(
+        &mut self,
+        id: ControlId,
+        filters: &mut ModeFilters,
+        request: &SearchRequest,
+    ) -> Action {
+        let local = match id {
+            ControlId::HideLibrary => Local::HideLibrary,
+            ControlId::EnglishOnly => Local::English,
+            ControlId::HideSuspect => Local::HideSuspect,
+            _ => return Action::Noop,
+        };
+        self.apply_local(local, filters, request)
     }
 
     pub(super) fn pick_dropdown(
@@ -342,6 +380,10 @@ impl Controls {
         request: &SearchRequest,
     ) -> Action {
         match choice {
+            Choice::Category(alias) => {
+                self.categories.set(&alias);
+                return Action::Noop;
+            }
             Choice::Indexer(value) => {
                 self.indexer = value;
                 return Action::Noop;

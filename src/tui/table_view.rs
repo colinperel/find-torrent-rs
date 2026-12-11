@@ -4,7 +4,7 @@ use super::presentation::{
     ACCENT, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH,
     REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING, color_style, draw_line,
     ellipsize_line, line_width, protocol_text, quality_cell, release_quality, resolution,
-    shared_title_prefix, sort_header, title_cell,
+    seed_style, shared_title_prefix, sort_header, title_cell,
 };
 use crate::{
     formatting::{cell_len, compact_size, ellipsize, grouped, human_age, terminal_text},
@@ -124,7 +124,7 @@ fn row_title(row: &TableRow<'_>, prefix: &str, columns: Columns) -> Line<'static
             let mut badge = format!("{}{size} ", if expanded { '▾' } else { '▸' });
             if folded_picks > 0 {
                 badge.push_str(&format!(
-                    "[{folded_picks} alt{} picked] ",
+                    "[{folded_picks} encode{} picked] ",
                     if folded_picks == 1 { "" } else { "s" }
                 ));
             }
@@ -169,32 +169,6 @@ fn mark(row: &TableRow<'_>) -> Span<'static> {
         ("", Style::default())
     };
     Span::styled(glyph, style)
-}
-
-fn seed_styles(rows: &[TableRow<'_>]) -> Vec<Style> {
-    let mut ranked: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.release.protocol == ReleaseProtocol::Torrent)
-        .filter_map(|(index, row)| row.release.seeders.as_ref().map(|seeders| (seeders, index)))
-        .collect();
-    ranked.sort_unstable();
-    let count = ranked.len();
-    let top = count.div_ceil(10).max(1);
-    let bottom = count.div_ceil(4).max(1);
-    let mut styles = vec![Style::default(); rows.len()];
-    for (rank, (_, index)) in ranked.into_iter().enumerate() {
-        styles[index] = if rank >= count.saturating_sub(top) {
-            SUCCESS.patch(BOLD)
-        } else if rank >= count / 2 {
-            SUCCESS
-        } else if rank < bottom {
-            MUTED
-        } else {
-            Style::default()
-        };
-    }
-    styles
 }
 
 /// Cell content plus its width and alignment. Gaps are part of the budget.
@@ -315,7 +289,6 @@ impl TableColumns {
         data: &TableRow<'_>,
         title: Line<'static>,
         pending: bool,
-        seed: Style,
         now: DateTime<Utc>,
     ) -> Line<'static> {
         let layout = self.columns.layout;
@@ -371,9 +344,14 @@ impl TableColumns {
         }
         let count = match (release.protocol, release.seeders.as_ref()) {
             (ReleaseProtocol::Usenet, _) => Line::styled("–", MUTED),
-            (ReleaseProtocol::Torrent, Some(count)) => {
-                Line::styled(grouped(count), if grabbable { seed } else { MUTED })
-            }
+            (ReleaseProtocol::Torrent, Some(count)) => Line::styled(
+                grouped(count),
+                if grabbable {
+                    seed_style(Some(count))
+                } else {
+                    MUTED
+                },
+            ),
             _ => Line::styled("?", MUTED),
         };
         Cell::right(count, TuiWidth::SEED_CELLS).add_to(&mut line);
@@ -490,10 +468,7 @@ impl TableView<'_> {
             self.rows
                 .iter()
                 .zip(titles)
-                .zip(seed_styles(self.rows))
-                .map(|((row, title), seed)| {
-                    table.row(row, title, self.library_pending, seed, self.now)
-                })
+                .map(|(row, title)| table.row(row, title, self.library_pending, self.now))
                 .collect()
         };
         PreparedTable {
@@ -528,16 +503,28 @@ impl PreparedTable {
         for (i, row) in self.rows.iter().skip(offset).take(visible).enumerate() {
             let rect = row_area(body.y + i as u16);
             if !self.skeleton && cursor == Some(offset + i) {
-                let mut cursor = BOLD;
-                if focused {
-                    cursor = cursor.patch(REVERSED).fg(Color::Magenta);
-                }
-                let cursor = color_style(cursor, no_color);
-                buf.set_style(rect, cursor);
                 let mut line = row.clone();
-                line.style = cursor;
-                for span in &mut line.spans {
-                    span.style = Style::default();
+                if focused && no_color {
+                    let cursor = color_style(BOLD.patch(REVERSED), true);
+                    buf.set_style(rect, cursor);
+                    line.style = cursor;
+                    for span in &mut line.spans {
+                        span.style = Style::default();
+                    }
+                } else if focused {
+                    let cursor = BOLD.bg(Color::DarkGray).fg(Color::White);
+                    buf.set_style(rect, cursor);
+                    line.style = cursor;
+                    for span in &mut line.spans {
+                        if span.style.fg == Some(Color::DarkGray) {
+                            span.style.fg = Some(Color::Gray);
+                        }
+                        span.style = span.style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
+                    }
+                } else {
+                    let cursor = color_style(BOLD, no_color);
+                    buf.set_style(rect, cursor);
+                    line.style = cursor;
                 }
                 draw_line(buf, rect, &line, no_color);
             } else {

@@ -306,7 +306,7 @@ fn footer_shortens_before_it_drops_optional_actions() {
         (ToggleFilterBar, "f", "filters"),
         (Browse, "b", "browse"),
         (CycleProtocol, "p", "protocol"),
-        (ToggleHideLibrary, "l", "hide lib"),
+        (ToggleHideLibrary, "l", "hide owned"),
         (FocusQuery, "/", "query"),
         (Help, "?", "help"),
         (Quit, "q", "quit"),
@@ -318,14 +318,14 @@ fn footer_shortens_before_it_drops_optional_actions() {
         "{wide}"
     );
     assert!(
-        wide.contains("p protocol") && wide.contains("l hide lib"),
+        wide.contains("p protocol") && wide.contains("l hide owned"),
         "{wide}"
     );
-    let short = plain(fit(&hints, 105));
-    for hint in ["p proto ", "l lib", "b browse"] {
+    let short = plain(fit(&hints, 108));
+    for hint in ["p proto ", "l owned", "b browse"] {
         assert!(short.contains(hint), "{short}");
     }
-    assert!(cell_len(&short) <= 103);
+    assert!(cell_len(&short) <= 106);
     let narrow = plain(fit(&hints, 80));
     assert!(cell_len(&narrow) <= 78, "{narrow}");
     assert!(
@@ -406,10 +406,10 @@ fn detail_budget_keeps_the_minimum_table_and_releases_unused_rows() {
         ..LayoutInputs::default()
     };
     for (height, requested, details, status, body) in [
-        (24, 6, 6, 7, 1),
-        (40, 9, 9, 12, 9),
-        (19, 9, 6, 2, 1),
-        (18, 9, 0, 7, 1),
+        (24, 6, 6, 6, 1),
+        (40, 9, 9, 12, 8),
+        (20, 9, 6, 2, 1),
+        (19, 9, 0, 7, 1),
     ] {
         let plan = compute_layout(LayoutInputs {
             height,
@@ -422,7 +422,7 @@ fn detail_budget_keeps_the_minimum_table_and_releases_unused_rows() {
             "height {height}"
         );
     }
-    for (height, selection) in [(12, 1), (13, 2)] {
+    for (height, selection) in [(13, 1), (14, 2)] {
         let plan = compute_layout(LayoutInputs {
             height,
             details_requested: false,

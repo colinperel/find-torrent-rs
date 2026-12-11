@@ -19,7 +19,7 @@ use crate::{
     library::LibraryScan,
     models::{
         DEFAULT_MIN_SEEDERS, IndexerRef, ProtocolFilter, RESOLUTIONS, Release, SortOrder,
-        invalid_rows_note,
+        categories_label, invalid_rows_note,
     },
     results::Suspicion,
     titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
@@ -34,6 +34,7 @@ const APP_NAME: &str = "find-torrent";
 pub fn header_line(
     width: usize,
     splash: bool,
+    browse_heading: Option<&str>,
     probe_error: Option<&str>,
     indexer_count: Option<usize>,
     library: Option<&LibraryScan>,
@@ -42,7 +43,17 @@ pub fn header_line(
     up_next_ready: Option<usize>,
 ) -> Line<'static> {
     let mut header = Line::from(Span::styled(APP_NAME, BOLD));
-    let room = width.saturating_sub(APP_NAME.len() + 3);
+    if !splash && let Some(heading) = browse_heading {
+        let heading_room = width.saturating_sub(APP_NAME.len() + 6);
+        if heading_room > 0 {
+            header.push_span(Span::styled(" · ", MUTED));
+            header.push_span(Span::styled(
+                ellipsize(&terminal_text(heading), heading_room),
+                ACCENT.patch(BOLD),
+            ));
+        }
+    }
+    let room = width.saturating_sub(line_width(&header) + 3);
     if room == 0 {
         return header;
     }
@@ -117,7 +128,7 @@ pub fn owned_banner(width: usize, title: Option<&str>, hidden: usize) -> Line<'s
     let count = grouped(hidden);
     if let Some(title) = title {
         let prefix_cells = cell_len(LIB_GLYPH) + 1;
-        let middle = format!(" is in your library — {count} {noun} hidden · ");
+        let middle = format!(" is already owned — {count} {noun} hidden · ");
         let action_cells = cell_len("l show");
         let title_room = width.saturating_sub(prefix_cells + cell_len(&middle) + action_cells);
         if title_room >= 8 {
@@ -132,7 +143,7 @@ pub fn owned_banner(width: usize, title: Option<&str>, hidden: usize) -> Line<'s
         }
     }
     let candidates = [
-        format!("{count} {noun} already in your library (hidden) · "),
+        format!("{count} owned {noun} hidden · "),
         format!("{count} {noun} hidden · "),
         format!("{count} hidden · "),
     ];
@@ -215,14 +226,7 @@ pub fn filters_line(
         chips.push(format!("size ≤ {}", human_size(Some(size))));
     }
     if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {
-        chips.push(format!(
-            "cat {}",
-            categories
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
-        ));
+        chips.push(categories_label(categories));
     }
     if let Some(indexer) = &request.indexer {
         let shown = matched.filter(|indexers| !indexers.is_empty()).map_or_else(
@@ -243,7 +247,7 @@ pub fn filters_line(
         ));
     }
     for (enabled, label) in [
-        (!filters.hide_in_library, "showing in-library"),
+        (!filters.hide_in_library, "showing owned"),
         (!filters.hide_suspect, "showing suspect"),
         (!filters.english_only, "showing foreign"),
     ] {
@@ -284,7 +288,8 @@ pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
         Span::raw(format!(" of {}", grouped(summary.received))),
     ]);
     let width = width.saturating_sub(2);
-    let folded = (summary.folded > 0).then(|| format!("{} folded (z)", grouped(summary.folded)));
+    let folded =
+        (summary.folded > 0).then(|| format!("{} encodes folded (z)", grouped(summary.folded)));
     for reason in folded.as_ref().into_iter().chain(summary.reasons) {
         let needed = 3 + cell_len(reason);
         if line_width(&line) + needed > width {
@@ -299,7 +304,7 @@ pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
     for (shown, detail, style) in [
         (
             summary.in_library > 0,
-            format!(" · {} in library", grouped(summary.in_library)),
+            format!(" · {} owned", grouped(summary.in_library)),
             WARNING,
         ),
         (
@@ -452,7 +457,7 @@ pub fn picks_suffix(count: usize, more: bool) -> Line<'static> {
         Span::styled(" · ", MUTED),
         Span::styled(format!("{SELECTED_GLYPH} "), ACCENT),
         Span::styled(
-            format!("{count} {}selected", if more { "more " } else { "" }),
+            format!("{count} {}picked", if more { "more " } else { "" }),
             BOLD,
         ),
     ])
@@ -463,16 +468,10 @@ pub fn selection_text(releases: &[&Release], in_library: usize) -> Line<'static>
     let floor = if unknown { "≥ " } else { "" };
     let mut line = Line::from(vec![
         Span::styled(format!("{SELECTED_GLYPH} "), ACCENT),
-        Span::styled(
-            format!("{} selected · {floor}{total}", releases.len()),
-            BOLD,
-        ),
+        Span::styled(format!("{} picked · {floor}{total}", releases.len()), BOLD),
     ]);
     if in_library > 0 {
-        line.push_span(Span::styled(
-            format!(" · {in_library} already in library"),
-            WARNING,
-        ));
+        line.push_span(Span::styled(format!(" · {in_library} owned"), WARNING));
     }
     line
 }
@@ -519,27 +518,29 @@ pub fn details_text(
         lines.extend(wrap_text(&quality, room));
     }
     let evidence = language_evidence(&release.title);
-    if !evidence.audio.is_empty() || !evidence.subtitles.is_empty() || evidence.unnamed_audio {
-        let audio = if evidence.audio.is_empty() {
-            "unknown".to_owned()
+    let mut lang_parts = Vec::new();
+    if !evidence.audio.is_empty() {
+        let audio = evidence.audio.into_iter().collect::<Vec<_>>().join(", ");
+        let suffix = if evidence.unnamed_audio {
+            " (other tracks unnamed)"
         } else {
-            evidence.audio.into_iter().collect::<Vec<_>>().join(", ")
+            ""
         };
-        let mut label = format!("audio languages: {audio}");
-        if audio != "unknown" && evidence.unnamed_audio {
-            label.push_str(" (other tracks unnamed)");
-        }
-        if !evidence.subtitles.is_empty() {
-            label.push_str(" · subtitles: ");
-            label.push_str(
-                &evidence
-                    .subtitles
-                    .into_iter()
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
-        }
-        lines.extend(wrap_text(&Line::styled(label, MUTED), room));
+        lang_parts.push(format!("audio languages: {audio}{suffix}"));
+    }
+    if !evidence.subtitles.is_empty() {
+        let subtitles = evidence
+            .subtitles
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ");
+        lang_parts.push(format!("subtitles: {subtitles}"));
+    }
+    if !lang_parts.is_empty() {
+        lines.extend(wrap_text(
+            &Line::styled(lang_parts.join(" · "), MUTED),
+            room,
+        ));
     }
     let mut meta = release_meta(release);
     if line_width(&meta) > room {
@@ -581,7 +582,7 @@ pub fn details_text(
     }
     if let Some(matched) = library_match {
         let mut library = Line::from(Span::styled(
-            format!("{LIB_GLYPH} in library — {}", terminal_text(matched)),
+            format!("{LIB_GLYPH} owned — {}", terminal_text(matched)),
             WARNING,
         ));
         if comfortable && release.can_grab() {
@@ -714,11 +715,11 @@ pub fn zero_results_text(
         {
             if needle.is_empty() {
                 format!(
-                    "{} match; all are already in the library and hidden",
+                    "{} match; all are already owned and hidden",
                     grouped(model.library_hidden)
                 )
             } else {
-                "title matched but every row is already in the library and hidden".to_owned()
+                "title matched but every row is already owned and hidden".to_owned()
             }
         } else if let Some(season) = season.filter(|_| model.season_hidden > 0) {
             format!(
@@ -745,7 +746,7 @@ pub fn zero_results_text(
     }
     lines.push(Line::raw("f   raise max size · lower min seeders"));
     if filters.hide_in_library {
-        lines.push(Line::raw("l   hide in-lib: off"));
+        lines.push(Line::raw("l   show owned"));
     }
     if filters.hide_suspect && model.suspect_hidden > 0 {
         lines.push(Line::raw("x   show suspect releases"));

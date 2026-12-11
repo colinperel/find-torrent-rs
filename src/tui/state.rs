@@ -257,9 +257,22 @@ impl SearchRequest {
         }
     }
 
+    pub fn browse_heading(&self) -> Option<String> {
+        if !self.browse {
+            return None;
+        }
+        match self.categories.as_deref() {
+            Some(ids) if !ids.is_empty() => Some(format!(
+                "Browsing · {}",
+                crate::models::categories_label(ids)
+            )),
+            _ => Some("Browsing · All categories".into()),
+        }
+    }
+
     pub fn label(&self) -> String {
-        if self.browse {
-            return "browse".into();
+        if let Some(heading) = self.browse_heading() {
+            return heading;
         }
         format!("“{}”", ellipsize(&terminal_text(&self.query), 60))
     }
@@ -789,7 +802,11 @@ mod tests {
     #[test]
     fn request_label_names_browse_or_quotes_the_safe_query() {
         let browse = SearchRequest::new("", true, None, Some(vec![2000u64.into()]));
-        assert_eq!(browse.label(), "browse");
+        assert_eq!(browse.label(), "Browsing · Movies (2000)");
+        let all_browse = SearchRequest::new("", true, None, None);
+        assert_eq!(all_browse.label(), "Browsing · All categories");
+        let custom_browse = SearchRequest::new("", true, None, Some(vec![2040u64.into()]));
+        assert_eq!(custom_browse.label(), "Browsing · cat 2040");
         let search = SearchRequest::new("dune\x07 part", false, None, None);
         assert_eq!(search.label(), "“dune part”");
         let long = SearchRequest::new("x".repeat(80), false, None, None);

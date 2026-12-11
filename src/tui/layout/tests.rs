@@ -215,15 +215,13 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     .unwrap();
     let plan = measured.unwrap();
     let buf = term.backend().buffer();
-    assert!(row(buf, plan.summary.y).contains("1 of 3 · 2 folded (z) · 1 in library"));
+    assert!(row(buf, plan.summary.y).contains("1 of 3 · 2 encodes folded (z) · 1 owned"));
     assert!(row(buf, plan.body.y).contains("Res▼"));
     let result_y = plan.body.y + 1;
-    assert!(row(buf, result_y).contains("▪◆ ▸3 [2 alts picked]"));
+    assert!(row(buf, result_y).contains("▪◆ ▸3 [2 encodes picked]"));
     assert!(row(buf, result_y).contains("2160p"));
     assert!(buf[(5, result_y)].modifier.contains(Modifier::REVERSED));
-    assert!(
-        row(buf, plan.selection.y + 1).contains("▪ 1 selected · 5.00 GiB · 1 already in library")
-    );
+    assert!(row(buf, plan.selection.y + 1).contains("▪ 1 picked · 5.00 GiB · 1 owned"));
     assert!(
         (plan.details.y..plan.details.bottom())
             .any(|y| row(buf, y).contains("infohash  SYNTHETIC-HASH"))
@@ -367,9 +365,10 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
                 ..Input::default()
             }),
             Control::Select("all indexers".into()),
-            Control::Select("protocol: torrent with an extended label".into()),
-            Control::Select("sort: quality".into()),
-            Control::Select("hide in-lib: on".into()),
+            Control::Select("torrent with an extended label".into()),
+            Control::Select("quality".into()),
+            Control::Select("all".into()),
+            Control::Select("all".into()),
             Control::Input(Input {
                 value: "5a界",
                 cursor: "5a界".len(),
@@ -378,17 +377,25 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
                 ..Input::default()
             }),
             Control::Input(Input {
-                placeholder: "10G",
+                placeholder: "none",
                 ..Input::default()
             }),
             Control::Input(Input {
                 placeholder: "contains",
                 ..Input::default()
             }),
-            Control::Select("english-only: on".into()),
-            Control::Select("kind: all".into()),
-            Control::Select("res: all".into()),
-            Control::Select("hide suspect: on".into()),
+            Control::Checkbox {
+                checked: true,
+                label: "hide owned",
+            },
+            Control::Checkbox {
+                checked: true,
+                label: "English",
+            },
+            Control::Checkbox {
+                checked: true,
+                label: "hide suspect",
+            },
         ],
         network_hint: true,
     };
@@ -396,41 +403,35 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
     view.focus = Focus::Control(ControlId::MinSeeders);
     view.no_color = true;
     view.controls = Some(&fields);
-    let mut term = Terminal::new(TestBackend::new(80, 15)).unwrap();
+    let mut term = Terminal::new(TestBackend::new(80, 16)).unwrap();
     term.draw(|frame| {
         render(frame, &view);
     })
     .unwrap();
     let buf = term.backend().buffer();
-    for y in 2..6 {
-        assert_eq!(buf[(1, y)].symbol(), if y == 4 { "s" } else { "│" });
-    }
-    assert!(row(buf, 2).contains("⚠ Enter applies"));
-    let grid = row(buf, 3);
-    assert_eq!(
-        grid.chars()
-            .enumerate()
-            .filter_map(|(i, c)| (c == '│').then_some(i))
-            .collect::<Vec<_>>(),
-        [1, 25, 27, 51, 53, 78]
-    );
+    assert!(row(buf, 2).contains("SEARCH (↵ re-runs) · ↵ applies changes"));
+    assert!(row(buf, 3).contains("categories │movies"));
+    assert!(row(buf, 3).contains("indexer │all indexers"));
+    assert!(row(buf, 4).contains("REFINE (live)"));
+    let grid = row(buf, 5);
+    assert!(grid.contains("protocol │torrent wit… ▼│"), "{grid}");
+    assert!(grid.contains("sort │quality"), "{grid}");
+    assert!(row(buf, 6).contains("seed ≥ │5a界"));
+    assert!(row(buf, 6).contains("size ≤ │none"));
+    assert!(row(buf, 7).contains("title │contains"));
+    assert!(row(buf, 7).contains("[x] hide owned"));
+    assert!(row(buf, 7).contains("[x] English"));
+    assert!(row(buf, 7).contains("[x] hide suspect"));
+    let seed_row = row(buf, 6);
+    let seed_x = crate::formatting::cell_len(&seed_row[..seed_row.find("5a").unwrap()]) as u16;
     assert!(
-        grid.contains("protocol: torrent wi… ▼│ │sort: quality"),
-        "{grid}"
-    );
-    assert!(row(buf, 4).contains("seed ≥ │5a界"));
-    assert!(
-        buf[(9, 4)]
+        buf[(seed_x, 6)]
             .modifier
             .contains(Modifier::UNDERLINED | Modifier::REVERSED)
     );
-    assert!(buf[(10, 4)].modifier.contains(Modifier::UNDERLINED));
-    assert!(!buf[(10, 4)].modifier.contains(Modifier::REVERSED));
-    let options = [
-        "protocol: torrent".into(),
-        "protocol: any".into(),
-        "protocol: usenet".into(),
-    ];
+    assert!(buf[(seed_x + 1, 6)].modifier.contains(Modifier::UNDERLINED));
+    assert!(!buf[(seed_x + 1, 6)].modifier.contains(Modifier::REVERSED));
+    let options = ["torrent".into(), "any".into(), "usenet".into()];
     view.focus = Focus::Control(ControlId::Protocol);
     view.dropdown = Some(Dropdown {
         control: ControlId::Protocol,
@@ -443,9 +444,9 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
     })
     .unwrap();
     let buf = term.backend().buffer();
-    assert!(row(buf, 6).contains("protocol: any"));
-    assert!(buf[(3, 6)].modifier.contains(Modifier::REVERSED));
-    assert_eq!(row(buf, 14).trim(), "esc close");
+    assert!(row(buf, 8).contains("any"), "{}", row(buf, 8));
+    assert!(buf[(3, 8)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(row(buf, 15).trim(), "esc close");
 
     let indexers: Vec<_> = (1..=25).map(|i| format!("Fixture indexer {i}")).collect();
     view.focus = Focus::Control(ControlId::Indexer);
@@ -532,9 +533,128 @@ fn owned_banners_preserve_hidden_count_and_action_at_narrow_widths() {
         crate::formatting::cell_len(&narrow_film) <= 48,
         "{narrow_film}"
     );
-    assert_eq!(narrow_film, "◆ 12 releases hidden · l show");
+    assert_eq!(narrow_film, "◆ 12 owned releases hidden · l show");
 
     let narrow_tv = lines::owned_show_banner(35, long_tv, 12).to_string();
     assert!(crate::formatting::cell_len(&narrow_tv) <= 35, "{narrow_tv}");
-    assert_eq!(narrow_tv, "◆ 12 releases hidden · l show");
+    assert_eq!(narrow_tv, "◆ 12 owned releases hidden · l show");
+}
+
+#[test]
+fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
+    let mut strong = fixture_release();
+    strong.title = "Film 2024 1080p WEB-DL".into();
+    strong.seeders = Some(150u64.into());
+    strong.size_bytes = Some((2u64 << 30).into());
+    let mut cam = fixture_release();
+    cam.title = "Film 2024 HDCAM".into();
+    cam.seeders = Some(5u64.into());
+    cam.size_bytes = Some((1u64 << 30).into());
+    let table_rows = [
+        TableRow {
+            release: &strong,
+            position: 1,
+            picked: false,
+            grabbed: false,
+            suspect: false,
+            in_library: true,
+            group: GroupBadge::None,
+        },
+        TableRow {
+            release: &cam,
+            position: 2,
+            picked: false,
+            grabbed: false,
+            suspect: true,
+            in_library: false,
+            group: GroupBadge::None,
+        },
+    ];
+    let prepared = TableView {
+        rows: &table_rows,
+        now: Utc::now(),
+        show_protocol: false,
+        show_library: true,
+        library_pending: false,
+        settled: true,
+        skeleton: false,
+        sort_order: SortOrder::Seeders,
+    }
+    .prepare(80);
+    let hints = [];
+    let mut view = view(
+        Body::Table {
+            table: &prepared,
+            cursor: Some(0),
+            offset: 0,
+        },
+        &hints,
+    );
+    view.focus = Focus::Results;
+    view.no_color = false;
+    let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    let mut plan = None;
+    term.draw(|frame| {
+        plan = Some(render(frame, &view));
+    })
+    .unwrap();
+    let plan = plan.unwrap();
+    let buf = term.backend().buffer();
+    let y0 = plan.body.y + 1;
+    let line0 = row(buf, y0);
+    // Focused cursor row uses DarkGray background while preserving ◆ Yellow and strong seeders Green.
+    let col_of = |line: &str, needle: &str| {
+        crate::formatting::cell_len(&line[..line.find(needle).unwrap()]) as u16
+    };
+    let lib_x = col_of(&line0, "◆");
+    assert_eq!(buf[(lib_x, y0)].bg, Color::DarkGray);
+    assert_eq!(buf[(lib_x, y0)].fg, Color::Yellow);
+    let seed_x = col_of(&line0, "150");
+    assert_eq!(buf[(seed_x, y0)].bg, Color::DarkGray);
+    assert_eq!(buf[(seed_x, y0)].fg, Color::Green);
+
+    // Move cursor to row 1 (CAM + weak seeders 5): CAM stays Red, weak seeders stay Yellow (same as details!).
+    view.body = Body::Table {
+        table: &prepared,
+        cursor: Some(1),
+        offset: 0,
+    };
+    term.draw(|frame| {
+        render(frame, &view);
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let y1 = plan.body.y + 2;
+    let line1 = row(buf, y1);
+    let cam_x = col_of(&line1, "CAM");
+    assert_eq!(buf[(cam_x, y1)].bg, Color::DarkGray);
+    assert_eq!(buf[(cam_x, y1)].fg, Color::Red);
+    let weak_x = crate::formatting::cell_len(&line1[..line1.rfind(" 5 ").unwrap()]) as u16 + 1;
+    assert_eq!(buf[(weak_x, y1)].bg, Color::DarkGray);
+    assert_eq!(buf[(weak_x, y1)].fg, Color::Yellow);
+}
+
+#[test]
+fn details_hide_unknown_audio_languages_but_keep_subtitles_and_named_audio() {
+    let mut unnamed_only = fixture_release();
+    unnamed_only.title = "Film 2024 1080p DUAL WEB-DL".into();
+    let lines_unnamed = lines::details_text(&unnamed_only, None, None, 80, Utc::now());
+    let text_unnamed: String = lines_unnamed.iter().map(ToString::to_string).collect();
+    assert!(!text_unnamed.contains("audio languages"), "{text_unnamed}");
+
+    let mut subs_only = fixture_release();
+    subs_only.title = "Film 2024 1080p ENG SUBS WEB-DL".into();
+    let lines_subs = lines::details_text(&subs_only, None, None, 80, Utc::now());
+    let text_subs: String = lines_subs.iter().map(ToString::to_string).collect();
+    assert!(!text_subs.contains("audio languages"), "{text_subs}");
+    assert!(text_subs.contains("subtitles: English"), "{text_subs}");
+
+    let mut named_audio = fixture_release();
+    named_audio.title = "Film 2024 1080p ENGLISH WEB-DL".into();
+    let lines_named = lines::details_text(&named_audio, None, None, 80, Utc::now());
+    let text_named: String = lines_named.iter().map(ToString::to_string).collect();
+    assert!(
+        text_named.contains("audio languages: English"),
+        "{text_named}"
+    );
 }

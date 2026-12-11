@@ -31,7 +31,7 @@ const WORKFLOW: [Group; 3] = [
             ("↑ ↓", "Recall matching queries in input"),
             ("Ctrl+R", "Search query history"),
             ("Ctrl+N", "Up Next for running shows"),
-            ("↓", "Choose indexer in indexer field"),
+            ("↓", "Pick category or indexer in field"),
             ("r", "Retry or repeat request"),
         ],
     ),
@@ -42,7 +42,7 @@ const WORKFLOW: [Group; 3] = [
             ("g G", "First / last row"),
             ("Ctrl+D Ctrl+U", "Half page down / up"),
             ("+ = · - _", "Show more / fewer rows"),
-            ("z", "Toggle alternate encodes"),
+            ("z", "Toggle encodes"),
             ("Enter", "Full title and details"),
             ("c", "Copy download link"),
             ("o", "Open page (SSH: copy)"),
@@ -50,7 +50,7 @@ const WORKFLOW: [Group; 3] = [
         ],
     ),
     (
-        "Select & grab",
+        "Pick & grab",
         &[
             ("Space", "Pick row and move down"),
             ("a A", "Pick grabbable rows / clear picks"),
@@ -92,7 +92,7 @@ const REFERENCE: [Group; 3] = [
         "Row marks",
         &[
             (SELECTED_GLYPH, "Picked"),
-            (LIB_GLYPH, "In library"),
+            (LIB_GLYPH, "Owned"),
             (GRABBED_GLYPH, "Grabbed"),
             (SUSPECT_GLYPH, "Suspect"),
             (NOT_GRABBABLE_GLYPH, "Not grabbable"),

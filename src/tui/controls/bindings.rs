@@ -110,6 +110,7 @@ pub(super) enum Command {
     Submit,
     OpenDropdown,
     PickDropdown,
+    ToggleCheckbox,
     Highlight(RegionMove),
     FilterBar,
     FocusTitle,
@@ -168,7 +169,11 @@ const QUERY: &[Binding] = &[
     binding!(Up, Recall(true); History, "↑", "earlier queries"),
     binding!(Down, Recall(false)),
 ];
-const CATEGORIES: &[Binding] = &[binding!(Enter, Submit; Submit, "enter", "search")];
+const CATEGORIES: &[Binding] = &[
+    binding!(Enter, Submit; Submit, "enter", "search"),
+    binding!(Down, OpenDropdown; ShowOverlay, "↓", "categories"),
+    binding!(Up, OpenDropdown),
+];
 const INDEXER: &[Binding] = &[
     binding!(Enter, Submit; Submit, "enter", "search"),
     binding!(Down, OpenDropdown; ShowOverlay, "↓", "indexers"),
@@ -180,6 +185,10 @@ const LOCAL_SELECT: &[Binding] = &[
     binding!(Down, OpenDropdown),
     binding!(Up, OpenDropdown),
     binding!(Char(' '), OpenDropdown),
+];
+const LOCAL_CHECKBOX: &[Binding] = &[
+    binding!(Char(' '), ToggleCheckbox; Select, "space", "toggle"),
+    binding!(Enter, ToggleCheckbox),
 ];
 const DROPDOWN: &[Binding] = &[
     binding!(Enter, PickDropdown; Select, "enter", "pick"),
@@ -199,7 +208,7 @@ const BODY: &[Binding] = &[
     binding!(Char('L'), Run(Effect::Rescan)),
     binding!(Char('p'), Local(super::choices::Local::Protocol); CycleProtocol, "p", "protocol"),
     binding!(Char('s'), Local(super::choices::Local::Sort); CycleSort, "s", "sort"),
-    binding!(Char('l'), Local(super::choices::Local::HideLibrary); ToggleHideLibrary, "l", "hide lib"),
+    binding!(Char('l'), Local(super::choices::Local::HideLibrary); ToggleHideLibrary, "l", "hide owned"),
     binding!(Char('x'), Local(super::choices::Local::HideSuspect); ToggleSuspect, "x", "suspect"),
     binding!(Char('e'), Local(super::choices::Local::English); ToggleEnglishOnly, "e", "English"),
     binding!(Char('m'), Local(super::choices::Local::Kind); CycleKind, "m", "kind"),
@@ -306,6 +315,7 @@ impl Controls {
                     ControlId::MinSeeders | ControlId::MaxSize | ControlId::TitleContains,
                 ) => [&[], &[], &[]],
                 Focus::Control(ControlId::Indexer) => [INDEXER, NON_EDITING, &[]],
+                Focus::Control(id) if id.is_checkbox() => [LOCAL_CHECKBOX, NON_EDITING, &[]],
                 Focus::Control(_) => [LOCAL_SELECT, NON_EDITING, &[]],
                 Focus::Results => [RESULTS, BODY, NON_EDITING],
                 Focus::Pane => [BODY, NON_EDITING, &[]],
@@ -443,8 +453,14 @@ impl Controls {
                 };
                 if !show {
                     hint = None;
+                    None
+                } else if matches!(local, super::choices::Local::HideLibrary)
+                    && filters.live().hide_in_library
+                {
+                    Some("show owned")
+                } else {
+                    None
                 }
-                None
             }
             _ => None,
         };

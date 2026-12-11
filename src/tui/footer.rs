@@ -61,7 +61,7 @@ impl Action {
         match self {
             CopyLink => Some("copy"),
             CycleProtocol => Some("proto"),
-            ToggleHideLibrary => Some("lib"),
+            ToggleHideLibrary => Some("owned"),
             CycleResolution => Some("res"),
             _ => None,
         }

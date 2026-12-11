@@ -12,7 +12,6 @@ mod television;
 mod tui_harness;
 
 use crossterm::event::KeyCode::{Enter, Esc};
-use ratatui::style::Modifier;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tui_harness::{
@@ -204,7 +203,7 @@ async fn replacement_clears_marks_and_cancel_restores_cached_request() {
     driver.press(Esc);
     let restored = driver.paint();
     assert!(query(&restored).contains("movie"));
-    assert!(restored.contains("cat 2000"));
+    assert!(restored.contains("Movies (2000)"));
     assert!(restored.contains("3 of 5"));
     driver.press_char(' ');
     assert!(row(&driver.paint(), "Flagged.Film").contains('▪'));
@@ -310,7 +309,7 @@ async fn progressive_rows_remain_pickable_and_keep_cursor_and_columns_during_rer
         .lines()
         .position(|line| line.contains("First Movie"))
         .unwrap() as u16;
-    assert!(driver.cell(0, y).modifier.contains(Modifier::REVERSED));
+    assert_eq!(driver.cell(0, y).bg, ratatui::style::Color::DarkGray);
     last.release();
     let final_screen = landed(&mut driver, "2 of 2").await;
     let final_header = row(&final_screen, "Indexer");

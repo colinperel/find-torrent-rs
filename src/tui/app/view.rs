@@ -328,12 +328,14 @@ impl App {
             self.rows.clock_today(),
             self.session.request().indexer.as_deref(),
         );
+        let browse_heading = req.browse_heading();
         Chrome {
             pane,
             details,
             header: lines::header_line(
                 self.width(),
                 self.session.on_splash(),
+                browse_heading.as_deref(),
                 self.jobs.probe_error.as_deref(),
                 self.jobs.indexers,
                 self.rows.library.as_deref(),

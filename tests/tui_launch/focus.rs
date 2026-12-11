@@ -138,7 +138,7 @@ async fn typing_across_a_landing(
         if fail {
             failed(p)
         } else {
-            p.contains("Fixture Film") || p.contains("not title match")
+            p.contains("Fixture Film") || p.contains("not title match") || p.contains("row 1/1")
         }
     };
     until(
@@ -214,7 +214,7 @@ async fn a_search_answering_while_the_user_types_a_filter_leaves_it_text() {
     let title = [ctrl('f')];
     typing_across_a_landing("title", false, &title, |p| p.contains("study")).await;
     let mut seeders = vec![key(KeyCode::Char('f'))];
-    seeders.extend(std::iter::repeat_with(|| key(KeyCode::Tab)).take(5));
+    seeders.extend(std::iter::repeat_with(|| key(KeyCode::Tab)).take(6));
     typing_across_a_landing("min seeders", false, &seeders, |p| {
         p.contains("seed ≥ │study")
     })

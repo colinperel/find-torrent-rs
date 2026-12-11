@@ -731,10 +731,11 @@ async fn failed_refresh_clears_stale_search_outcome() {
 #[test]
 fn header_renders_zero_ready_only_when_checked() {
     let unchecked =
-        crate::tui::lines::header_line(80, false, None, Some(2), None, false, None, None);
-    let zero = crate::tui::lines::header_line(80, false, None, Some(2), None, false, None, Some(0));
+        crate::tui::lines::header_line(80, false, None, None, Some(2), None, false, None, None);
+    let zero =
+        crate::tui::lines::header_line(80, false, None, None, Some(2), None, false, None, Some(0));
     let ready =
-        crate::tui::lines::header_line(80, false, None, Some(2), None, false, None, Some(2));
+        crate::tui::lines::header_line(80, false, None, None, Some(2), None, false, None, Some(2));
     assert!(!unchecked.to_string().contains("Up Next:"));
     assert!(zero.to_string().contains("Up Next: 0 ready"), "{zero}");
     assert!(ready.to_string().contains("Up Next: 2 ready"), "{ready}");

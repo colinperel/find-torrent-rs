@@ -8,8 +8,7 @@ fn cursor_marker(screen: &Terminal<TestBackend>) -> Option<String> {
         let line = (0..b.area.width)
             .filter_map(|x| {
                 let cell = &b[(x, y)];
-                cell.modifier
-                    .contains(Modifier::REVERSED)
+                (cell.bg == Color::DarkGray || cell.modifier.contains(Modifier::REVERSED))
                     .then_some(cell.symbol())
             })
             .collect::<String>();

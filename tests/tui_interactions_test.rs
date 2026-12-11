@@ -11,13 +11,16 @@ use tui_harness::{
 };
 
 fn result_at_cursor(tui: &mut TuiDriver) -> String {
-    use ratatui::style::Modifier;
+    use ratatui::style::{Color, Modifier};
     let buffer = tui.buffer();
     let area = buffer.area;
     (0..area.height)
         .find(|&y| {
             (0..area.width)
-                .filter(|&x| buffer[(x, y)].modifier.contains(Modifier::REVERSED))
+                .filter(|&x| {
+                    buffer[(x, y)].bg == Color::DarkGray
+                        || buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+                })
                 .count()
                 > usize::from(area.width) / 2
         })
@@ -140,17 +143,17 @@ async fn navigation_and_pick_all_stay_local_and_skip_rows_without_targets() {
     tui.press_char('g');
     tui.press_char(' ');
     assert!(result_at_cursor(&mut tui).contains("SECOND"));
-    assert!(tui.paint().contains("1 selected"));
+    assert!(tui.paint().contains("1 picked"));
     tui.press(KeyCode::Esc);
-    assert!(tui.paint().contains("1 selected"));
+    assert!(tui.paint().contains("1 picked"));
     tui.press_char('a');
     let selected = tui.paint();
     assert!(selected.contains("not grabbable skipped"), "{selected}");
-    assert!(selected.contains("2 selected"), "{selected}");
+    assert!(selected.contains("2 picked"), "{selected}");
     tui.press_char('A');
     let cleared = tui.paint();
-    assert!(!cleared.contains("2 selected"));
-    assert!(cleared.contains("selection cleared"));
+    assert!(!cleared.contains("2 picked"));
+    assert!(cleared.contains("picks cleared"));
     assert_eq!(server.raw_search_calls(), calls);
     assert!(server.posts().is_empty());
 }
@@ -216,10 +219,10 @@ async fn back_closes_dropdown_bar_and_details_one_step_at_a_time() {
     assert!(tui.footer().contains("close dropdown"));
     tui.press_ctrl('g');
     assert!(tui.footer().contains("close filters"));
-    assert!(tui.paint().contains("protocol: torrent"));
+    assert!(tui.paint().contains("protocol │torrent"));
     tui.press(KeyCode::Esc);
     assert!(tui.footer().contains("close details"));
-    assert!(!tui.paint().contains("protocol: torrent"));
+    assert!(!tui.paint().contains("protocol │torrent"));
     tui.press(KeyCode::Esc);
     assert!(!tui.paint().contains("infohash  RRRR"));
     let before = server.searches();
@@ -282,7 +285,7 @@ async fn grab_progress_can_hide_and_reopen_while_a_search_completes_independentl
     // newer grab result must be the visible status without another POST.
     let completed = tui
         .until("grab done during replacement", |screen| {
-            screen.contains("selection cleared")
+            screen.contains("picks cleared")
         })
         .await;
     assert!(
@@ -397,7 +400,7 @@ async fn folded_encode_picks_keep_their_numbers_and_send_only_the_confirmed_targ
     assert!(result_at_cursor(&mut tui).contains("DIRECT"));
     tui.press_char('g');
     tui.press_char('z');
-    assert!(tui.paint().contains("1 alt picked"));
+    assert!(tui.paint().contains("1 encode picked"));
     tui.press_char(' ');
     tui.press_char('d');
     let confirm = tui.paint();
@@ -445,13 +448,13 @@ async fn hiding_and_refiltering_keeps_picks_and_clear_restores_browse_cue() {
         .build();
     tui.wait_loaded().await;
     tui.until("browse library cue", |screen| {
-        screen.contains("1 already in library — l hides them")
+        screen.contains("1 owned — l hides them")
     })
     .await;
     let requests = server.raw_search_calls();
     assert!(result_at_cursor(&mut tui).contains("GOOD"));
     tui.press_char(' ');
-    assert!(tui.paint().contains("1 selected"));
+    assert!(tui.paint().contains("1 picked"));
     assert!(!tui.paint().contains("l hides them"));
     tui.press_char('l');
     assert!(!tui.paint().contains("GOOD"));
@@ -472,8 +475,8 @@ async fn hiding_and_refiltering_keeps_picks_and_clear_restores_browse_cue() {
             .any(|row| row.contains('▪') && row.contains("GOOD"))
     );
     tui.press_char('A');
-    assert!(tui.paint().contains("1 already in library — l hides them"));
-    assert!(!tui.paint().contains("1 selected"));
+    assert!(tui.paint().contains("1 owned — l hides them"));
+    assert!(!tui.paint().contains("1 picked"));
     assert_eq!(server.raw_search_calls(), requests);
     assert!(server.posts().is_empty());
 }
@@ -507,13 +510,10 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
         assert!(screen.contains(label), "{key}: {screen}");
     }
     let before_l = tui.paint();
-    assert!(before_l.contains("showing in-library"), "{before_l}");
+    assert!(before_l.contains("showing owned"), "{before_l}");
     tui.press_char('l');
     let before_reset = tui.paint();
-    assert!(
-        !before_reset.contains("showing in-library"),
-        "{before_reset}"
-    );
+    assert!(!before_reset.contains("showing owned"), "{before_reset}");
     for (_, label) in local_keys {
         assert!(
             before_reset.contains(label),
@@ -523,8 +523,8 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
     tui.press_char('0');
     let after_reset = tui.paint();
     assert!(
-        after_reset.contains("showing in-library"),
-        "0 should restore showing in-library:\n{after_reset}"
+        after_reset.contains("showing owned"),
+        "0 should restore showing owned:\n{after_reset}"
     );
     for (_, label) in local_keys {
         assert!(
@@ -704,7 +704,7 @@ async fn completed_grab_survives_failed_replacement_restore_and_cancel() {
     assert!(tui.footer().contains("cancel"));
     grab.release();
     tui.until("foreground completed the grab", |screen| {
-        screen.contains("selection cleared")
+        screen.contains("picks cleared")
     })
     .await;
     search.release();
@@ -756,7 +756,7 @@ async fn failed_grab_status_and_report_are_safe_at_narrow_widths() {
     assert!(!complete.contains("private-upstream-body"));
     assert_eq!(server.posts().len(), 2);
     tui.until("foreground completed the grab", |screen| {
-        screen.contains("selection cleared")
+        screen.contains("picks cleared")
     })
     .await;
     tui.press(KeyCode::Enter);
@@ -767,7 +767,7 @@ async fn failed_grab_status_and_report_are_safe_at_narrow_widths() {
             .any(|line| line.contains("1 grabbed") && line.contains("1 failed")),
         "{screen}"
     );
-    assert!(!screen.contains("2 selected"));
+    assert!(!screen.contains("2 picked"));
     tui.press_char('D');
     let report = tui.paint();
     assert!(

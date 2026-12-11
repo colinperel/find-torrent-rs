@@ -109,17 +109,17 @@ async fn failed_category_replacement_restores_applied_categories_and_result_focu
     driver.press(Enter);
     let failed = landed(&mut driver, "HTTP 500").await;
     assert!(
-        failed.contains("cat 5000")
-            && !failed.contains("cat 2000")
+        failed.contains("TV (5000)")
+            && !failed.contains("Movies (2000)")
             && !failed.contains("Flagged.Film")
     );
     assert!(!failed.contains("pending"));
     driver.press(Esc);
     let restored = driver.paint();
     assert!(
-        restored.contains("cat 2000")
+        restored.contains("Movies (2000)")
             && restored.contains("3 of 5")
-            && !restored.contains("cat 5000")
+            && !restored.contains("TV (5000)")
     );
     driver.press_char(' ');
     assert!(row(&driver.paint(), "Flagged.Film").contains('▪'));

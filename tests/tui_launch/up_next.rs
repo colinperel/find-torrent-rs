@@ -27,24 +27,24 @@ fn open_protocol_with_drafts(app: &mut App, screen: &mut Terminal<TestBackend>) 
     for code in [KeyCode::Tab, KeyCode::Tab, KeyCode::Enter, KeyCode::Down] {
         app.event(key(code)).unwrap();
     }
-    assert!(paint(app, screen).contains("protocol: usenet"));
+    assert!(paint(app, screen).contains("usenet"));
 }
 
 fn assert_protocol_resumed(app: &mut App, screen: &mut Terminal<TestBackend>) {
     let main = paint(app, screen);
-    assert!(main.contains("protocol: usenet"), "overlay remains open");
+    assert!(main.contains("usenet"), "overlay remains open");
     assert!(main.lines().nth(1).unwrap().contains("draft query"));
     assert!(main.contains("movies,5000"), "filter bar and draft remain");
     // Enter applies the highlight from before the modal. Enter again reopens
     // this same Select, where Up and Enter restore the original protocol.
     app.event(key(KeyCode::Enter)).unwrap();
     let selected = paint(app, screen);
-    assert!(selected.contains("protocol: usenet"));
-    assert!(!selected.contains("protocol: any"));
+    assert!(selected.contains("protocol │usenet"));
+    assert!(!selected.contains("protocol │any"));
     for code in [KeyCode::Enter, KeyCode::Up, KeyCode::Enter] {
         app.event(key(code)).unwrap();
     }
-    assert!(paint(app, screen).contains("protocol: torrent"));
+    assert!(paint(app, screen).contains("protocol │torrent"));
 }
 
 #[tokio::test]
@@ -219,7 +219,7 @@ async fn quit_guard_and_denied_up_next_preserve_the_main_dropdown() {
     app.event(ctrl('n')).unwrap();
     let denied = paint(&mut app, &mut screen);
     assert!(denied.contains("TVmaze is disabled"));
-    assert!(denied.contains("protocol: usenet"), "no modal took focus");
+    assert!(denied.contains("usenet"), "no modal took focus");
     app.event(ctrl('q')).unwrap();
     assert!(paint(&mut app, &mut screen).contains("keep working"));
     app.event(key(KeyCode::Esc)).unwrap();

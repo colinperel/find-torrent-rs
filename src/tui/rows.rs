@@ -437,7 +437,7 @@ impl RowModel {
             Reason::English => "foreign (e)".into(),
             Reason::Kind => format!("{kind_label}{suffix} hidden (m)"),
             Reason::Resolution => "at other resolutions hidden (v)".into(),
-            Reason::Library => "hidden in library (l)".into(),
+            Reason::Library => "owned hidden (l)".into(),
         };
         self.hidden_reasons = filtered
             .hidden

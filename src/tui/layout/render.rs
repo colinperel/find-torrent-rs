@@ -7,8 +7,8 @@ use crate::formatting::{cell_len, cell_spans, printable, terminal_text};
 use crate::tui::{
     footer::{Hint, fit},
     presentation::{
-        ACCENT, BOLD, ERROR, MUTED, REVERSED, WARNING, color_style, draw_line, ellipsize_line,
-        line_width, scrollbar, wrap_text,
+        ACCENT, BOLD, ERROR, MUTED, REVERSED, color_style, draw_line, ellipsize_line, line_width,
+        scrollbar, wrap_text,
     },
     table_view::PreparedTable,
 };
@@ -29,42 +29,51 @@ pub enum ControlId {
     Indexer,
     Protocol,
     Sort,
-    HideLibrary,
+    Kind,
+    Resolution,
     MinSeeders,
     MaxSize,
     TitleContains,
+    HideLibrary,
     EnglishOnly,
-    Kind,
-    Resolution,
     HideSuspect,
 }
 impl ControlId {
-    /// Visual and Tab order, excluding the noninteractive network hint.
+    /// Visual and Tab order across the SEARCH and REFINE sections.
     pub const ALL: [Self; 12] = [
         Self::Categories,
         Self::Indexer,
         Self::Protocol,
         Self::Sort,
-        Self::HideLibrary,
+        Self::Kind,
+        Self::Resolution,
         Self::MinSeeders,
         Self::MaxSize,
         Self::TitleContains,
+        Self::HideLibrary,
         Self::EnglishOnly,
-        Self::Kind,
-        Self::Resolution,
         Self::HideSuspect,
     ];
 
-    fn slot(self) -> usize {
-        self as usize + usize::from(self as usize >= 2)
+    pub fn is_checkbox(self) -> bool {
+        matches!(
+            self,
+            Self::HideLibrary | Self::EnglishOnly | Self::HideSuspect
+        )
     }
 
     fn label(self) -> &'static str {
         match self {
+            Self::Categories => "categories ",
+            Self::Indexer => "indexer ",
+            Self::Protocol => "protocol ",
+            Self::Sort => "sort ",
+            Self::Kind => "kind ",
+            Self::Resolution => "res ",
             Self::MinSeeders => "seed ≥ ",
             Self::MaxSize => "size ≤ ",
             Self::TitleContains => "title ",
-            _ => "",
+            Self::HideLibrary | Self::EnglishOnly | Self::HideSuspect => "",
         }
     }
 }
@@ -93,6 +102,7 @@ pub struct Input<'a> {
 pub enum Control<'a> {
     Input(Input<'a>),
     Select(Cow<'a, str>),
+    Checkbox { checked: bool, label: &'static str },
 }
 #[derive(Debug, Clone)]
 pub struct Controls<'a> {
@@ -247,18 +257,46 @@ fn inset(area: Rect, left: u16, right: u16) -> Rect {
         ..area
     }
 }
-fn control_rect(area: Rect, slot: usize) -> Rect {
+fn split_row(area: Rect, row: u16, col: usize, weights: &[u32]) -> Rect {
     let area = inset(area, 1, 1);
-    let row = (slot / 3) as u16;
-    let col = (slot % 3) as u16;
-    let gutters = area.width.min(2);
-    let x = |column| (u32::from(area.width - gutters) * u32::from(column) / 3) as u16;
+    if row >= area.height || weights.is_empty() || col >= weights.len() {
+        return Rect::default();
+    }
+    let count = weights.len();
+    let gutters = area.width.min((count - 1) as u16);
+    let avail = u32::from(area.width - gutters);
+    let total: u32 = weights.iter().sum();
+    let start_weight: u32 = weights[..col].iter().sum();
+    let end_weight: u32 = start_weight + weights[col];
+    let x0 = (avail * start_weight / total) as u16;
+    let x1 = if col + 1 == count {
+        avail as u16
+    } else {
+        (avail * end_weight / total) as u16
+    };
     Rect::new(
-        area.x + x(col) + col.min(gutters),
-        area.y + row.min(area.height),
-        x(col + 1) - x(col),
-        u16::from(row < area.height),
+        area.x + x0 + (col as u16).min(gutters),
+        area.y + row,
+        x1.saturating_sub(x0),
+        1,
     )
+}
+
+fn control_rect(area: Rect, id: ControlId) -> Rect {
+    match id {
+        ControlId::Categories => split_row(area, 1, 0, &[1, 1]),
+        ControlId::Indexer => split_row(area, 1, 1, &[1, 1]),
+        ControlId::Protocol => split_row(area, 3, 0, &[1, 1, 1]),
+        ControlId::Sort => split_row(area, 3, 1, &[1, 1, 1]),
+        ControlId::Kind => split_row(area, 3, 2, &[1, 1, 1]),
+        ControlId::Resolution => split_row(area, 4, 0, &[1, 1, 1]),
+        ControlId::MinSeeders => split_row(area, 4, 1, &[1, 1, 1]),
+        ControlId::MaxSize => split_row(area, 4, 2, &[1, 1, 1]),
+        ControlId::TitleContains => split_row(area, 5, 0, &[34, 22, 18, 26]),
+        ControlId::HideLibrary => split_row(area, 5, 1, &[34, 22, 18, 26]),
+        ControlId::EnglishOnly => split_row(area, 5, 2, &[34, 22, 18, 26]),
+        ControlId::HideSuspect => split_row(area, 5, 3, &[34, 22, 18, 26]),
+    }
 }
 
 fn one(buf: &mut Buffer, area: Rect, text: impl Into<Line<'static>>, no_color: bool) {
@@ -335,29 +373,73 @@ fn controls(
     dropdown: bool,
     no_color: bool,
 ) -> Option<Position> {
+    let header_area = |row: u16| {
+        let inner = inset(area, 1, 1);
+        if row < inner.height {
+            Rect::new(inner.x, inner.y + row, inner.width, 1)
+        } else {
+            Rect::default()
+        }
+    };
+    let mut search_header = Line::from(vec![
+        Span::styled("SEARCH", BOLD),
+        Span::styled(" (↵ re-runs)", MUTED),
+    ]);
     if controls.network_hint {
-        one(
-            buf,
-            inset(control_rect(area, 2), 1, 0),
-            Line::styled("⚠ Enter applies", WARNING),
-            no_color,
-        );
+        search_header.push_span(Span::styled(" · ↵ applies changes", ACCENT));
     }
+    one(buf, header_area(0), search_header, no_color);
+    let refine_header = Line::from(vec![
+        Span::styled("REFINE", BOLD),
+        Span::styled(" (live)", MUTED),
+    ]);
+    one(buf, header_area(2), refine_header, no_color);
+
     let mut cursor = None;
     for id in ControlId::ALL {
-        let cell = control_rect(area, id.slot());
+        let cell = control_rect(area, id);
         if cell.is_empty() {
             continue;
         }
         let focused = focus == Focus::Control(id) && !dropdown;
+        let field = &controls.fields[id as usize];
+        if let Control::Checkbox { checked, label } = *field {
+            let bar = if focused { ACCENT } else { MUTED };
+            let mark = if checked { "[x] " } else { "[ ] " };
+            let mark_style = if focused && no_color {
+                BOLD.patch(REVERSED)
+            } else if checked {
+                ACCENT.patch(BOLD)
+            } else {
+                MUTED
+            };
+            let text_style = if focused && no_color {
+                BOLD.patch(REVERSED)
+            } else if focused {
+                BOLD
+            } else {
+                Style::default()
+            };
+            one(buf, cell, Line::styled("│", bar), no_color);
+            let inner = inset(cell, 1, 0);
+            if !inner.is_empty() {
+                let line = Line::from(vec![
+                    Span::styled(mark, mark_style),
+                    Span::styled(label, text_style),
+                ]);
+                let text = ellipsize_line(&line, usize::from(inner.width));
+                draw_line(buf, inner, &text, no_color);
+            }
+            continue;
+        }
+
         let label = id.label();
-        one(buf, cell, label, no_color);
+        one(buf, cell, Line::styled(label, MUTED), no_color);
         let box_area = inset(cell, cell_len(label) as u16, 0);
         if box_area.width < 2 {
             continue;
         }
         let inner = inset(box_area, 1, 1);
-        let field = &controls.fields[id as usize];
         let invalid = matches!(field, Control::Input(input) if input.invalid);
         let left = if invalid {
             ERROR
@@ -411,7 +493,7 @@ fn controls(
                     no_color,
                 );
             }
-            Control::Select(_) => {}
+            Control::Select(_) | Control::Checkbox { .. } => {}
         }
     }
     cursor
@@ -465,11 +547,11 @@ fn region(
 
 fn dropdown_rect(area: Rect, grid: Rect, select: Dropdown<'_>) -> Rect {
     const MAX_HEIGHT: usize = 12;
-    let anchor = control_rect(grid, select.control.slot());
+    let anchor = control_rect(grid, select.control);
     if anchor.is_empty() || select.options.is_empty() {
         return Rect::default();
     }
-    let want = if select.control == ControlId::Indexer {
+    let want = if matches!(select.control, ControlId::Indexer | ControlId::Categories) {
         select
             .options
             .iter()

@@ -194,9 +194,9 @@ impl Fixture {
                 break;
             };
             let id = format!("{position}/BIG{film:04}");
-            if b[(18, u16::try_from(y).unwrap())]
-                .modifier
-                .contains(Modifier::REVERSED)
+            let cell = &b[(18, u16::try_from(y).unwrap())];
+            if cell.bg == ratatui::style::Color::DarkGray
+                || cell.modifier.contains(Modifier::REVERSED)
             {
                 cursor.push(id.clone());
             }
@@ -775,7 +775,7 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     assert!(open(&mut f), "the sort dropdown");
     let menu = f.state();
     assert!(
-        menu.starts_with("first=1/BIG0319 last=31/BIG0289 visible_cursor=- detail=BIG0319"),
+        menu.starts_with("first=1/BIG0319 last=30/BIG0290 visible_cursor=- detail=BIG0319"),
         "{menu}"
     );
     // An option drawn over a table row.
@@ -785,8 +785,8 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
         .iter()
         .enumerate()
         .find_map(|(row, l)| {
-            let at = l.find("sort: indexer")?;
-            Some((row, l[..at].chars().count()))
+            let at = l.find("indexer")?;
+            (row > usize::from(y)).then(|| (row, l[..at].chars().count()))
         })
         .expect("an option");
     let (row, column) = (u16::try_from(row).unwrap(), u16::try_from(column).unwrap());
@@ -802,7 +802,7 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     assert!(open(&mut f), "the wheel leaves the dropdown open");
     let wheeled = f.state();
     assert!(
-        wheeled.starts_with("first=3/BIG0317 last=33/BIG0287 visible_cursor=- detail=BIG0319"),
+        wheeled.starts_with("first=3/BIG0317 last=32/BIG0288 visible_cursor=- detail=BIG0319"),
         "{wheeled}"
     );
     f.pointer(Down(Left), 20, 24);
@@ -818,7 +818,7 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     f.click(20, 26);
     let clicked = f.state();
     assert!(
-        clicked.starts_with("first=3/BIG0317 last=33/BIG0287 visible_cursor=20/BIG0300"),
+        clicked.starts_with("first=3/BIG0317 last=32/BIG0288 visible_cursor=19/BIG0301"),
         "{clicked}"
     );
     f.untouched();
@@ -898,7 +898,7 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
     assert_eq!(f.first_position(), "26");
     wheel(&mut f, ScrollUp, 5, "16");
     f.press(KeyCode::Char(' '));
-    assert!(f.paint().iter().any(|l| l.contains("1 selected")));
+    assert!(f.paint().iter().any(|l| l.contains("1 picked")));
     assert_eq!(f.first_position(), "28");
     wheel(&mut f, ScrollUp, 5, "18");
     f.press(KeyCode::Char(' '));

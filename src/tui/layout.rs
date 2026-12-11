@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 
 pub const DETAILS_ROWS: usize = 6;
 pub const TABLE_MIN_ROWS: usize = 2;
-pub const DEFAULT_FILTER_BAR_ROWS: usize = 5;
+pub const DEFAULT_FILTER_BAR_ROWS: usize = 6;
 pub const STATUS_MIN_ROWS: usize = 2;
 
 /// Requested height of a status pane, including its separator row.

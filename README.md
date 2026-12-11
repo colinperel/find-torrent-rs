@@ -31,6 +31,17 @@ Run `find-torrent --help` for all switches.
 
 ## Fullscreen interface
 
+```sh
+find-torrent --tui                         # open splash & query prompt
+find-torrent --tui "dune"                  # search immediately
+find-torrent --tui --browse -c movies      # browse a named category
+```
+
+Quick keys:
+- **Search & browse**: `/` focus query, `b` browse by category, `↓` pick category or indexer in the filter panel, `Ctrl+R` query history, `Ctrl+N` Up Next (cached TVmaze air dates; `Shift+R` refreshes).
+- **Filter & sort**: `f` toggle filter panel (`SEARCH` re-runs on `Enter`; `REFINE` updates live; `Space` toggles checkboxes), `p` protocol, `s` sort, `l` hide/show owned releases, `e` English-only, `v` resolution, `0` reset.
+- **Pick & grab**: `j`/`k` navigate, `z` expand/collapse encodes, `Enter` release details, `Space` pick, `a`/`A` pick all / clear picks, `d` grab, `D` grab log, `?` help, `q` quit.
+
 `find-torrent --tui` opens the fullscreen interface. Esc or Ctrl+G backs
 out one level: it closes a dialog, leaves a field, or cancels a search. On
 Unix the interface requests explicit Esc reporting (kitty keyboard flag 1)

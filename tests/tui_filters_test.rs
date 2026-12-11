@@ -207,7 +207,10 @@ async fn browse_requires_categories_and_cancelled_switch_restores_browse_filters
     driver.press(Esc);
     gate.release();
     let restored = driver.wait_loaded().await;
-    assert_shows(&restored, &["protocol any", "cat 2000"]);
+    assert_shows(
+        &restored,
+        &["protocol any", "Browsing · Movies (2000)", "Movies (2000)"],
+    );
     assert!(!restored.contains("held replacement"), "{restored}");
     assert_eq!(fake.raw_search_calls().len(), before_switch + 2);
 }
@@ -256,7 +259,7 @@ async fn numeric_drafts_retain_last_applied_values_and_error_precedence() {
     driver.wait_loaded().await;
     let before = fake.raw_search_calls();
     driver.press_char('f');
-    for _ in 0..5 {
+    for _ in 0..6 {
         driver.press(Tab);
     }
     driver.paste("bad");
@@ -279,7 +282,7 @@ async fn numeric_drafts_retain_last_applied_values_and_error_precedence() {
     let closed = driver.paint();
     assert!(!closed.contains("max size:"), "{closed}");
     driver.press_char('f');
-    for _ in 0..6 {
+    for _ in 0..7 {
         driver.press(Tab);
     }
     assert_shows(&driver.paint(), &["2G"]);
@@ -528,14 +531,11 @@ async fn resolution_launch_set_and_cycle_recover_cached_rows() {
         assert_shows(&screen, &["2160p,1080p · v resolution", "2 of 4"]);
         let before = fake.raw_search_calls();
         driver.press_char('f');
-        for _ in 0..10 {
+        for _ in 0..5 {
             driver.press(Tab);
         }
         driver.press(Enter);
-        assert_shows(
-            &driver.paint(),
-            &["res: 2160p,1080p", "res: all", "res: SD"],
-        );
+        assert_shows(&driver.paint(), &["2160p,1080p", "all", "SD"]);
         driver.press(Esc);
         driver.press(Esc);
         for resolution in ["2160p", "1080p", "720p"] {
@@ -567,19 +567,19 @@ async fn library_hide_changes_browse_ownership_cue_without_fetching() {
         .library_root(temp.path())
         .build();
     let shown = driver
-        .until("browse library cue", |s| s.contains("already in library"))
+        .until("browse library cue", |s| s.contains("owned — l hides them"))
         .await;
     assert_shows(&shown, &["Flagged.Film", "◆"]);
     let before = fake.raw_search_calls();
     driver.press_char('l');
     let hidden = driver.paint();
-    assert_shows(&hidden, &["1 hidden in library"]);
+    assert_shows(&hidden, &["1 owned hidden"]);
     assert!(
-        !hidden.contains("Flagged.Film") && !hidden.contains("already in library"),
+        !hidden.contains("Flagged.Film") && !hidden.contains("owned — l hides them"),
         "{hidden}"
     );
     driver.press_char('l');
-    assert_shows(&driver.paint(), &["Flagged.Film", "already in library"]);
+    assert_shows(&driver.paint(), &["Flagged.Film", "owned — l hides them"]);
     assert_eq!(fake.raw_search_calls(), before);
 }
 
@@ -778,12 +778,7 @@ async fn config_defaults_and_cli_overrides_reach_the_launch_filters_and_rows() {
         let screen = driver.wait_loaded().await;
         assert_shows(
             &screen,
-            &[
-                "all seasons",
-                "S12E01",
-                "showing suspect",
-                "showing in-library",
-            ],
+            &["all seasons", "S12E01", "showing suspect", "showing owned"],
         );
         if overrides {
             assert_shows(
@@ -853,8 +848,8 @@ async fn library_empty_reason_counts_only_rows_that_survived_season_filter() {
     assert_shows(
         &hidden,
         &[
-            "2 match; all are already in the library and hidden",
-            "l   hide in-lib: off",
+            "2 match; all are already owned and hidden",
+            "l   show owned",
         ],
     );
     assert!(!hidden.contains("none are season"), "{hidden}");
@@ -871,19 +866,16 @@ async fn chips_yield_to_a_result_row_and_return_when_the_screen_grows() {
         .size(80, 24)
         .build();
     let screen = driver.wait_loaded().await;
-    assert_shows(
-        &screen,
-        &["showing in-library", "S01E01", "S01E02", "S01E03"],
-    );
+    assert_shows(&screen, &["showing owned", "S01E01", "S01E02", "S01E03"]);
     let before = fake.raw_search_calls();
     driver.resize(80, 6);
     let narrow = driver.paint();
     assert_shows(&narrow, &["Title", "S01E01", "q quit"]);
-    assert!(!narrow.contains("showing in-library"), "{narrow}");
+    assert!(!narrow.contains("showing owned"), "{narrow}");
     driver.resize(80, 24);
     assert_shows(
         &driver.paint(),
-        &["showing in-library", "S01E01", "S01E02", "S01E03"],
+        &["showing owned", "S01E01", "S01E02", "S01E03"],
     );
     assert_eq!(fake.raw_search_calls(), before);
 }
@@ -900,7 +892,7 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
     driver.press_char('s');
     driver.press_char('e');
     driver.press_char('f');
-    for _ in 0..5 {
+    for _ in 0..6 {
         driver.press(Tab);
     }
     edit(&mut driver, "35");
@@ -923,7 +915,7 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
 
     browse(&mut driver, "movies");
     let browsed = driver.wait_loaded().await;
-    assert_shows(&browsed, &["seed ≥ 20", "size ≤ 4.00 GiB", "cat 2000"]);
+    assert_shows(&browsed, &["seed ≥ 20", "size ≤ 4.00 GiB", "Movies (2000)"]);
     assert!(
         !browsed.contains("showing foreign") && !browsed.contains("title “FILM”"),
         "{browsed}"
@@ -939,8 +931,8 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
         &[
             "seed ≥ 20",
             "size ≤ 4.00 GiB",
-            "cat 2000",
-            "showing in-library",
+            "Movies (2000)",
+            "showing owned",
             "filters reset",
         ],
     );
@@ -1004,4 +996,46 @@ async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
         assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
+}
+
+#[tokio::test]
+async fn category_picker_and_checkboxes_work_end_to_end() {
+    let fake = FakeProwlarr::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    fixtures::make_library(temp.path());
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .library_root(temp.path())
+        .size(120, 32)
+        .build();
+    driver.wait_loaded().await;
+
+    // Browse via the compact category picker dropdown.
+    driver.press_char('b');
+    assert_shows(
+        &driver.paint(),
+        &["SEARCH (↵ re-runs)", "REFINE (live)", "size ≤ │none"],
+    );
+    driver.press(Down);
+    assert_shows(
+        &driver.paint(),
+        &["All categories", "Movies (2000)", "TV (5000)"],
+    );
+    driver.press(Down);
+    driver.press(Enter);
+    assert_shows(&driver.paint(), &["categories │movies"]);
+    driver.press(Enter);
+    let browsed = driver.wait_loaded().await;
+    assert_shows(&browsed, &["Browsing · Movies (2000)", "Movies (2000)"]);
+
+    // Toggle hide-owned checkbox directly with Space (no dropdown).
+    driver.press_char('f');
+    for _ in 0..9 {
+        driver.press(Tab);
+    }
+    assert_shows(&driver.paint(), &["[ ] hide owned"]);
+    driver.press_char(' ');
+    let toggled = driver.paint();
+    assert_shows(&toggled, &["[x] hide owned", "1 owned hidden"]);
+    assert!(!toggled.contains("Flagged.Film"), "{toggled}");
 }

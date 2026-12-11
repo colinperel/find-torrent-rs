@@ -140,21 +140,21 @@ async fn colour_and_monochrome_keep_resolution_and_cursor_readable() {
         let x = cell_len(lines[y].split("2160p").next().unwrap());
         let res = tui.cell(x as u16, y as u16);
         assert_eq!(res.symbol(), "2");
-        assert!(res.modifier.contains(Modifier::BOLD | Modifier::REVERSED));
-        assert_eq!(
-            res.fg,
-            if no_color {
-                Color::Reset
-            } else {
-                Color::Magenta
-            }
-        );
-        assert_eq!(res.bg, Color::Reset);
+        if no_color {
+            assert!(res.modifier.contains(Modifier::BOLD | Modifier::REVERSED));
+            assert_eq!(res.fg, Color::Reset);
+            assert_eq!(res.bg, Color::Reset);
+        } else {
+            assert!(res.modifier.contains(Modifier::BOLD));
+            assert_eq!(res.fg, Color::Cyan);
+            assert_eq!(res.bg, Color::DarkGray);
+        }
         tui.press_char('j');
         let res = tui.cell(x as u16, y as u16);
         assert_eq!(res.symbol(), "2");
         assert!(res.modifier.contains(Modifier::BOLD));
         assert!(!res.modifier.contains(Modifier::REVERSED));
+        assert_eq!(res.bg, Color::Reset);
         assert_eq!(res.fg, if no_color { Color::Reset } else { Color::Cyan });
         if no_color {
             assert!(
@@ -471,31 +471,31 @@ async fn filter_grid_places_twelve_tab_stops_and_retains_drafts_on_resize() {
     let requests = server.raw_search_calls();
     tui.press_char('f');
     let labels = [
-        "movies",
-        "⚠ all indexers",
-        "protocol:",
-        "sort:",
-        "hide in-lib:",
-        "seed ≥",
-        "size ≤",
-        "title",
-        "english-only:",
-        "kind:",
-        "res:",
-        "hide suspect:",
+        ("categories", true),
+        ("indexer", true),
+        ("protocol", true),
+        ("sort", true),
+        ("kind", true),
+        ("res", true),
+        ("seed ≥", true),
+        ("size ≤", true),
+        ("title", true),
+        ("[ ] hide owned", false),
+        ("[x] English", false),
+        ("[x] hide suspect", false),
     ];
     tui.paste("movies");
-    for (i, label) in labels.iter().enumerate() {
+    for (label, outside_label) in labels {
         let lines = tui.lines();
         let buffer = tui.buffer();
-        let accents: Vec<_> = (2..8)
+        let accents: Vec<_> = (2..9)
             .flat_map(|y| (0..80).map(move |x| (x, y)))
             .filter(|&(x, y)| buffer[(x, y)].fg == Color::Magenta && buffer[(x, y)].symbol() == "│")
             .collect();
         assert_eq!(accents.len(), 1, "focus stop: {label}\n{lines:?}");
         let (x, y) = accents[0];
         let row = &lines[usize::from(y)];
-        if matches!(i, 5..=7) {
+        if outside_label {
             let left: String = row.chars().take(usize::from(x)).collect();
             assert!(left.trim_end().ends_with(label), "{label}: {row}");
         } else {
@@ -571,7 +571,7 @@ async fn query_edit_caret_and_result_cursor_survive_resize() {
         .position(|row| row.contains("Flagged.Film"))
         .unwrap() as u16;
     assert!(
-        tui.cell(4, listing).modifier.contains(Modifier::REVERSED),
+        tui.cell(4, listing).bg == Color::DarkGray,
         "before resizing: {}",
         tui.paint()
     );

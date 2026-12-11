@@ -138,14 +138,14 @@ async fn late_schedule_refines_visible_suspects_and_complete_library_packs() {
         .tvmaze(fake.tvmaze_url())
         .size(160, 30)
         .build();
-    let before = landed(&mut driver, "1 hidden in library").await;
+    let before = landed(&mut driver, "1 owned hidden").await;
     assert!(
         before.contains("CAKES") && before.contains("2 suspect") && before.contains("OWNEDPACK")
     );
     assert!(!before.contains("next S01E05"));
     recorded("held TVmaze", || fake.tvmaze_calls().len() == 1).await;
     hold.release();
-    let after = landed(&mut driver, "2 hidden in library").await;
+    let after = landed(&mut driver, "2 owned hidden").await;
     assert!(
         after.contains("3 suspect")
             && after.contains("next S01E05")
