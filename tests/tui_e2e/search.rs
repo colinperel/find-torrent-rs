@@ -187,7 +187,7 @@ async fn cancelling_partial_replacement_discards_marks_and_group_overrides_when_
             "1".into(),
             json!([
                 {"title":"Fixture Show S01E02 1080p WEB-DL HIGH","indexerId":1,"guid":"shared-1","protocol":"torrent","seeders":50},
-                {"title":"Fixture Show S01E02 720p WEB-DL LOW","indexerId":2,"guid":"shared-2","protocol":"torrent","seeders":40},
+                {"title":"Fixture Show S01E02 720p WEB-DL LOW","indexerId":1,"guid":"shared-2","protocol":"torrent","seeders":40},
                 {"title":"Alpha.Only.2024.720p.HDTV-x264","indexerId":1,"guid":"alpha-1","protocol":"torrent","seeders":30}
             ]),
         );
@@ -212,7 +212,7 @@ async fn cancelling_partial_replacement_discards_marks_and_group_overrides_when_
             "1".into(),
             json!([
                 {"title":"Fixture Show S01E02 1080p WEB-DL HIGH","indexerId":1,"guid":"shared-1","protocol":"torrent","seeders":50},
-                {"title":"Fixture Show S01E02 720p WEB-DL LOW","indexerId":2,"guid":"shared-2","protocol":"torrent","seeders":40},
+                {"title":"Fixture Show S01E02 720p WEB-DL LOW","indexerId":1,"guid":"shared-2","protocol":"torrent","seeders":40},
                 {"title":"Beta.Partial.2024.1080p.WEB-x264","indexerId":1,"guid":"beta-1","protocol":"torrent","seeders":20}
             ]),
         );
