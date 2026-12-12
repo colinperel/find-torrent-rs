@@ -172,8 +172,13 @@ separate `--target-dir`, set `FIND_TORRENT_BIN` to the built executable using
 the same absolute target-directory spelling passed to Cargo (for example,
 `/tmp` rather than `/private/tmp` on macOS).
 
-To compare release JSON and actual requests against a read-only checkout of
-the Python oracle with its development environment installed:
+Rust is the supported client. Its tests and CLI checks define the behavior;
+the old Python client is not needed to build, run, or verify it. Python 3
+above runs the test fixtures, not the old client.
+
+For an optional historical comparison of release JSON and requests, use a
+read-only checkout of the Python client at `45a2ec8` with its development
+environment installed:
 
 ```sh
 just parity /path/to/find-torrent
