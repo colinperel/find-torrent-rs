@@ -39,6 +39,7 @@ impl fmt::Display for AirdatesError {
 impl std::error::Error for AirdatesError {}
 
 const MAX_RETRY_AFTER_SECS: u64 = 30;
+const OPTIONAL_AIRDATES_DEADLINE: Duration = Duration::from_secs(5);
 
 fn parse_http_date(raw: &str) -> Option<DateTime<Utc>> {
     if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
@@ -113,6 +114,20 @@ pub async fn fetch_schedule(
     fetch_schedule_with_retry_after(base_url, show, unique)
         .await
         .map_err(|(err, _)| err)
+}
+
+/// Fetch an optional non-bulk schedule bounded by a five-second total deadline.
+pub async fn fetch_optional_schedule(
+    base_url: &str,
+    show: &str,
+) -> Result<Option<ShowSchedule>, AirdatesError> {
+    tokio::time::timeout(
+        OPTIONAL_AIRDATES_DEADLINE,
+        fetch_schedule_with_retry_after(base_url, show, false),
+    )
+    .await
+    .map_err(|_| AirdatesError::CannotReach("Timeout"))?
+    .map_err(|(err, _)| err)
 }
 
 /// Same as [`fetch_schedule`], also returning any bounded `Retry-After` hint

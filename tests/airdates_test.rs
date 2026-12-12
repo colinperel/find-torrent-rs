@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::NaiveDate;
-use find_torrent::airdates::{AirdatesError, Episode, fetch_schedule};
+use find_torrent::airdates::{AirdatesError, Episode, fetch_optional_schedule, fetch_schedule};
 use find_torrent::library::{EpisodeIndex, LibraryScan, episode_progress};
 use serde_json::{Value, json};
 use server::Server;
@@ -543,4 +543,35 @@ async fn number_sentinel_objects_are_not_episode_coordinates() {
     for title in ["Fixture Show S01E08", "Fixture Show S01E09"] {
         assert_eq!(schedule.unaired(title, today), None);
     }
+}
+
+#[tokio::test]
+async fn slow_trickle_optional_schedule_hits_five_second_total_deadline() {
+    use std::time::{Duration, Instant};
+
+    let s = Server::start(Router::new().fallback(|| async {
+        let stream = futures_util::stream::unfold(0usize, |step| async move {
+            if step == 0 {
+                Some((Ok::<_, std::convert::Infallible>(b"{\"name\":".to_vec()), 1))
+            } else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Some((Ok(b" ".to_vec()), step + 1))
+            }
+        });
+        axum::body::Body::from_stream(stream).into_response()
+    }))
+    .await;
+    let started = Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        fetch_optional_schedule(&s.url, "Fixture Show"),
+    )
+    .await
+    .expect("optional TVmaze lookup exceeded 5s total deadline");
+    assert_eq!(result.unwrap_err(), AirdatesError::CannotReach("Timeout"));
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "elapsed {:?} should stay near the 5s total deadline",
+        started.elapsed()
+    );
 }

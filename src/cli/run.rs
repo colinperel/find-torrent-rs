@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use crate::airdates::{ShowSchedule, fetch_schedule, local_today, lookup_show};
+use crate::airdates::{ShowSchedule, fetch_optional_schedule, local_today, lookup_show};
 use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
 use crate::config::{HostDefaults, load_settings};
 use crate::formatting::{
@@ -216,10 +216,41 @@ async fn search(
 }
 
 async fn optional_schedule(base: Option<&url::Url>, name: Option<&str>) -> Option<ShowSchedule> {
-    fetch_schedule(base?.as_str(), name?, false)
+    fetch_optional_schedule(base?.as_str(), name?)
         .await
         .ok()
         .flatten()
+}
+
+/// Run release search alongside an optional early TVmaze lookup, dropping any
+/// pending enrichment immediately if the search fails.
+async fn search_with_enrichment<T, F>(
+    early: Option<&str>,
+    has_tvmaze: bool,
+    search: impl Future<Output = Result<T>>,
+    mut fetch: impl FnMut(String) -> F,
+    late_show: impl FnOnce(&T) -> Option<String>,
+) -> Result<(T, Option<ShowSchedule>)>
+where
+    F: Future<Output = Option<ShowSchedule>>,
+{
+    let early_fut = async {
+        match early {
+            Some(name) if has_tvmaze => Ok(fetch(name.to_owned()).await),
+            _ => Ok(None),
+        }
+    };
+    let (found, schedule) = tokio::try_join!(search, early_fut)?;
+    // Only an exact episode-title match can turn a bare query into a TVmaze lookup.
+    let schedule = if early.is_none() && has_tvmaze {
+        match late_show(&found) {
+            Some(name) => fetch(name).await,
+            None => None,
+        }
+    } else {
+        schedule
+    };
+    Ok((found, schedule))
 }
 
 /// Join both even on error: a filesystem worker must not outlive the search
@@ -249,22 +280,15 @@ async fn run(
         ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
     let settings = Arc::new(settings);
     let scan_settings = Arc::clone(&settings);
-    let searching = async {
-        let early = lookup_show(&args.query, &[]);
-        let (found, schedule) = tokio::join!(
-            search(args, launch, &prowlarr, ui),
-            optional_schedule(settings.tvmaze_url.as_ref(), early.as_deref())
-        );
-        let found = found?;
-        // Only an exact episode-title match can turn a bare query into a TVmaze lookup.
-        let schedule = if early.is_none() && settings.tvmaze_url.is_some() {
-            let late = lookup_show(&args.query, &found.releases);
-            optional_schedule(settings.tvmaze_url.as_ref(), late.as_deref()).await
-        } else {
-            schedule
-        };
-        Ok((found, schedule))
-    };
+    let early = lookup_show(&args.query, &[]);
+    let tvmaze_url = settings.tvmaze_url.as_ref();
+    let searching = search_with_enrichment(
+        early.as_deref(),
+        tvmaze_url.is_some(),
+        search(args, launch, &prowlarr, ui),
+        |name| async move { optional_schedule(tvmaze_url, Some(&name)).await },
+        |found| lookup_show(&args.query, &found.releases),
+    );
     let ((found, schedule), library) = with_library(
         move || scan_libraries(&scan_settings),
         searching,
@@ -579,5 +603,22 @@ mod tests {
         release.send(()).unwrap();
         assert!(matches!(work.await,Err(Failure::Operational(msg)) if msg=="search failed"));
         assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn search_failure_does_not_wait_for_optional_enrichment() {
+        let result = tokio::time::timeout(
+            Duration::from_millis(200),
+            search_with_enrichment(
+                Some("Severance"),
+                true,
+                async { Err::<(), _>(Failure::Operational("prowlarr down".into())) },
+                |_| std::future::pending::<Option<ShowSchedule>>(),
+                |_| None,
+            ),
+        )
+        .await
+        .expect("search failure waited on optional TVmaze enrichment");
+        assert!(matches!(result, Err(Failure::Operational(msg)) if msg == "prowlarr down"));
     }
 }

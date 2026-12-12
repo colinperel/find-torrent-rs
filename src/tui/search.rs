@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::airdates::{ShowSchedule, fetch_schedule, lookup_show};
+use crate::airdates::{ShowSchedule, fetch_optional_schedule, lookup_show};
 use crate::client::{self, IndexerAnswer, ProwlarrClient, search_each, search_targets};
 use crate::models::{IndexerRef, Magnitude, ParsedRows, invalid_rows_note};
 use crate::tui::state::{
@@ -309,7 +309,7 @@ impl SearchController {
         self.airdates.push((generation, stop.clone()));
         let post = self.post.clone();
         self.launch(generation, async move {
-            let lookup = fetch_schedule(&url, &show, false);
+            let lookup = fetch_optional_schedule(&url, &show);
             let result = tokio::select! {
                 biased;
                 () = stop.cancelled() => return,

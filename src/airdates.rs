@@ -3,7 +3,9 @@
 mod cache;
 mod fetch;
 pub use cache::{SCHEDULE_CACHE_TTL, ScheduleCache};
-pub use fetch::{AirdatesError, fetch_schedule, fetch_schedule_with_retry_after};
+pub use fetch::{
+    AirdatesError, fetch_optional_schedule, fetch_schedule, fetch_schedule_with_retry_after,
+};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};

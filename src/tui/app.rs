@@ -467,13 +467,14 @@ impl App {
                 let effects = self.workflows.apply(m);
                 self.effects(effects);
             }
-            Message::Background(Update::Scan(generation, library, warnings))
-                if generation == self.jobs.scan_generation =>
-            {
-                self.jobs.rescanning = false;
-                self.rows.library = Some(library);
-                self.rows.library_warnings = warnings;
-                self.derive(self.session.searching().is_some());
+            Message::Background(Update::Scan(generation, library, warnings)) => {
+                if self.jobs.finish_scan(generation) {
+                    self.rows.library = Some(library);
+                    self.rows.library_warnings = warnings;
+                    self.derive(self.session.searching().is_some());
+                } else {
+                    return false;
+                }
             }
             Message::Background(Update::Probe(generation, result))
                 if generation == self.jobs.probe_generation =>
