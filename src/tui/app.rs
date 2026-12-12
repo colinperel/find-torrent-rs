@@ -26,7 +26,7 @@ use crate::{
 };
 use crossterm::event::Event;
 use futures_util::FutureExt;
-use jobs::{Jobs, Update};
+use jobs::{Jobs, ScanOutcome, Update};
 use ratatui::{layout::Rect, text::Line};
 use std::{
     future::pending,
@@ -468,12 +468,19 @@ impl App {
                 self.effects(effects);
             }
             Message::Background(Update::Scan(generation, library, warnings)) => {
-                if self.jobs.finish_scan(generation) {
-                    self.rows.library = Some(library);
-                    self.rows.library_warnings = warnings;
-                    self.derive(self.session.searching().is_some());
-                } else {
-                    return false;
+                match self.jobs.finish_scan(generation) {
+                    ScanOutcome::Deferred => return false,
+                    ScanOutcome::Apply => {
+                        self.rows.library = Some(library);
+                        self.rows.library_warnings = warnings;
+                        self.derive(self.session.searching().is_some());
+                    }
+                    ScanOutcome::ApplyWithError(error) => {
+                        self.rows.library = Some(library);
+                        self.rows.library_warnings = warnings;
+                        self.notify(error, true, 5);
+                        self.derive(self.session.searching().is_some());
+                    }
                 }
             }
             Message::Background(Update::Probe(generation, result))

@@ -102,6 +102,7 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
             return 1;
         }
     };
+    let runtime = BackgroundShutdown(Some(runtime));
     let outcome = runtime.block_on(async {
         if args.tui {
             use crate::tui::{app, links::LinkSession};
@@ -115,17 +116,13 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
                 kind_explicit: args.kind.is_some(),
                 no_color: ui.no_color(),
             };
-            let app = app::App::new(
-                launch,
-                settings,
-                LinkSession::from_env(),
-                runtime.handle().clone(),
-            )
-            .map_err(Failure::Usage)?;
+            let app = app::App::new(launch, settings, LinkSession::from_env(), runtime.handle())
+                .map_err(Failure::Usage)?;
             return Ok(app::run(app).await?);
         }
         run(&args, &launch, settings, &ui).await
     });
+    drop(runtime);
     match outcome {
         Ok(code) => code,
         Err(Failure::Usage(msg)) => {
@@ -150,6 +147,37 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
         Err(Failure::Io(_)) => {
             let _ = ui.error("terminal input or output failed");
             1
+        }
+    }
+}
+
+/// Shuts the Tokio runtime down without waiting on abandoned blocking work
+/// (such as reqwest's `spawn_blocking` GAI resolver after a dropped or timed-out
+/// optional lookup). Required work (library scans, grabs, history flush) is
+/// awaited inside `block_on` before drop.
+struct BackgroundShutdown(Option<tokio::runtime::Runtime>);
+
+impl BackgroundShutdown {
+    fn handle(&self) -> tokio::runtime::Handle {
+        self.0
+            .as_ref()
+            .expect("runtime present until drop")
+            .handle()
+            .clone()
+    }
+
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.0
+            .as_ref()
+            .expect("runtime present until drop")
+            .block_on(future)
+    }
+}
+
+impl Drop for BackgroundShutdown {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
         }
     }
 }
@@ -620,5 +648,47 @@ mod tests {
         .await
         .expect("search failure waited on optional TVmaze enrichment");
         assert!(matches!(result, Err(Failure::Operational(msg)) if msg == "prowlarr down"));
+    }
+
+    #[test]
+    fn runtime_teardown_does_not_wait_on_abandoned_blocking_work_after_required_work() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (block_entered_tx, block_entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let required_done = Arc::new(AtomicBool::new(false));
+        let required_flag = Arc::clone(&required_done);
+
+        let guard = BackgroundShutdown(Some(runtime));
+        let outcome = guard.block_on(async move {
+            // Stand-in for an abandoned blocking task (e.g. reqwest GAI DNS
+            // spawned via spawn_blocking) whose outer future was dropped.
+            drop(tokio::task::spawn_blocking(move || {
+                let _ = block_entered_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            }));
+            block_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("blocking stand-in never started");
+
+            // Required work (e.g. scan/grab) still completes before teardown.
+            tokio::task::yield_now().await;
+            required_flag.store(true, Ordering::SeqCst);
+            Ok::<_, Failure>(42u8)
+        });
+        assert_eq!(outcome.unwrap(), 42);
+        assert!(required_done.load(Ordering::SeqCst));
+
+        let teardown_started = std::time::Instant::now();
+        drop(guard);
+        assert!(
+            teardown_started.elapsed() < Duration::from_secs(2),
+            "runtime teardown waited on abandoned blocking task: {:?}",
+            teardown_started.elapsed()
+        );
+        let _ = release_tx.send(());
     }
 }
