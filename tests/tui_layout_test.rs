@@ -188,6 +188,7 @@ async fn the_narrow_title_cuts_the_middle_without_losing_the_ebook_suffix() {
 async fn tall_details_scroll_under_a_steady_footer_then_restore_the_cursor() {
     let server = FakeProwlarr::start().await;
     let mut rich = fixtures::rich_release();
+    rich["indexerId"] = serde_json::json!(1);
     rich["infoHash"] = serde_json::json!("界".repeat(120) + "HASH-END");
     let title = format!(
         "Rich.Film.2024.2160p.WEB-DL.{}-GRP",
@@ -399,6 +400,8 @@ async fn dune_title_vectors_keep_years_services_and_release_groups() {
             "Dune Part Two 2024 c1nem4-SUNSCREEN",
         ),
     ] {
+        let mut release = release.clone();
+        release["indexerId"] = serde_json::json!(1);
         server
             .lock()
             .search_payloads
@@ -619,6 +622,7 @@ async fn wide_quality_and_indexer_cells_use_the_extra_room_without_repeating_tit
     let server = FakeProwlarr::start().await;
     let mut release = fixtures::rich_release();
     release["title"] = serde_json::json!("Movie.2024.2160p.WEB-DL.DV.HDR10+.HEVC.DDP5.1-GROUP");
+    release["indexerId"] = serde_json::json!(1);
     release["indexer"] = serde_json::json!("A Rather Long Indexer Name");
     server
         .lock()
