@@ -3,7 +3,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use find_torrent::config::{HostDefaults, load_settings_with_env, tvmaze_base_url};
+use find_torrent::config::{
+    HostDefaults, init_config_file_with_env, load_settings_with_env, tvmaze_base_url,
+};
 use find_torrent::library::scan_libraries;
 use find_torrent::models::{ConfigDefaults, ProtocolFilter, Settings, SortOrder};
 use tempfile::{TempDir, tempdir};
@@ -1226,4 +1228,39 @@ fn native_fixture_files(root: &std::path::Path) -> (PathBuf, PathBuf) {
     } else {
         (root.join("xdg"), root.join("test.xml"))
     }
+}
+
+#[test]
+fn init_config_creates_private_starter_toml_without_overwriting() {
+    let dir = tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    let mut env = HashMap::from([
+        ("HOME".into(), dir.path().to_string_lossy().into_owned()),
+        ("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned()),
+    ]);
+    let created = init_config_file_with_env(&env).unwrap();
+    assert_eq!(created, xdg.join("find-torrent/config.toml"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let contents = fs::read_to_string(&created).unwrap();
+    assert!(contents.contains("history = true"));
+    assert!(contents.contains("airdates = true"));
+    assert!(contents.contains("# api_key ="));
+    assert!(contents.contains("prowlarr.example.invalid"));
+    assert!(!contents.contains(ENV_KEY));
+
+    // Starter TOML loads cleanly when credentials come from env.
+    env.insert("PROWLARR_API_KEY".into(), ENV_KEY.into());
+    let loaded = load_settings_with_env(false, &HostDefaults::default(), &env).unwrap();
+    assert_eq!(loaded.api_key, ENV_KEY);
+
+    // Second call refuses to overwrite and preserves existing file contents.
+    fs::write(&created, "history = false\n").unwrap();
+    let err = init_config_file_with_env(&env).unwrap_err().to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(fs::read_to_string(&created).unwrap(), "history = false\n");
 }

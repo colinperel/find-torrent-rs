@@ -556,3 +556,73 @@ fn help_and_version_child() {
     assert_eq!(version.to_string(), "find-torrent 2.22.2\n");
     assert_eq!(parse(["film"]).unwrap().query, "film");
 }
+
+#[test]
+fn onboarding_flags_preserve_search_terms_and_reject_conflicts() {
+    let doctor_query = parse(["doctor"]).unwrap();
+    assert!(!doctor_query.doctor && !doctor_query.init_config);
+    assert_eq!(doctor_query.query, "doctor");
+
+    let config_init_query = parse(["config", "init"]).unwrap();
+    assert!(!config_init_query.doctor && !config_init_query.init_config);
+    assert_eq!(config_init_query.query, "config init");
+
+    let init = parse(["--init-config", "--no-color"]).unwrap();
+    assert!(init.init_config && !init.doctor && init.no_color && init.query.is_empty());
+
+    let doctor = parse(["--doctor", "--remote", "--no-color"]).unwrap();
+    assert!(doctor.doctor && !doctor.init_config && doctor.remote && doctor.no_color);
+
+    for (args, diagnostic) in [
+        (
+            &["--init-config", "--doctor"][..],
+            "--init-config cannot be combined with --doctor",
+        ),
+        (
+            &["--init-config", "query"][..],
+            "--init-config takes no query terms",
+        ),
+        (
+            &["--init-config", "--remote"][..],
+            "--init-config cannot be combined",
+        ),
+        (
+            &["--init-config", "--tui"][..],
+            "--init-config cannot be combined",
+        ),
+        (
+            &["--init-config", "--json"][..],
+            "--init-config cannot be combined",
+        ),
+        (
+            &["--init-config", "--browse"][..],
+            "--init-config cannot be combined",
+        ),
+        (
+            &["--init-config", "--limit", "10"][..],
+            "--init-config cannot be combined",
+        ),
+        (&["--doctor", "query"][..], "--doctor takes no query terms"),
+        (&["--doctor", "--tui"][..], "--doctor cannot be combined"),
+        (&["--doctor", "--json"][..], "--doctor cannot be combined"),
+        (&["--doctor", "--browse"][..], "--doctor cannot be combined"),
+        (
+            &["--doctor", "--grab", "1"][..],
+            "--doctor cannot be combined",
+        ),
+        (
+            &["--doctor", "--indexer", "idx"][..],
+            "--doctor cannot be combined",
+        ),
+        (
+            &["--doctor", "--limit", "10"][..],
+            "--doctor cannot be combined",
+        ),
+    ] {
+        let error =
+            parse_args(["find-torrent"].into_iter().chain(args.iter().copied())).unwrap_err();
+        assert_eq!(error.exit_code(), 2, "{args:?}");
+        assert!(error.use_stderr(), "{args:?}");
+        assert!(error.to_string().contains(diagnostic), "{args:?}: {error}");
+    }
+}

@@ -220,3 +220,131 @@ async fn emoji_variation_selectors_keep_table_cells_aligned() {
         "  1   Mixed.❤️.Film.…🛰️🛰️🛰️🛰️🛰️🛰️…          8         500 B       ?   Tracker #️⃣"
     );
 }
+
+#[test]
+fn init_config_creates_private_starter_and_refuses_overwrite() {
+    let root = TempDir::new().unwrap();
+    let first = run(&root, &["--init-config"]);
+    assert!(first.status.success(), "{first:?}");
+    assert!(first.stderr.is_empty());
+    let stdout = String::from_utf8(first.stdout).unwrap();
+    let config = root.path().join("percent%config/find-torrent/config.toml");
+    assert!(stdout.contains(config.to_str().unwrap()), "{stdout}");
+    assert!(stdout.contains("PROWLARR_API_KEY"), "{stdout}");
+    assert!(stdout.contains("PROWLARR_CONFIG_XML"), "{stdout}");
+    assert!(stdout.contains("find-torrent --doctor"), "{stdout}");
+    assert!(config.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let second = run(&root, &["--init-config"]);
+    assert_eq!(second.status.code(), Some(2));
+    assert!(second.stdout.is_empty());
+    let stderr = String::from_utf8(second.stderr).unwrap();
+    assert!(stderr.contains("already exists"), "{stderr}");
+}
+
+#[tokio::test]
+async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvmaze_or_secrets() {
+    let paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorded = paths.clone();
+    let fake = server::Server::start(Router::new().fallback(move |req: axum::extract::Request| {
+        let recorded = recorded.clone();
+        async move {
+            let path = req.uri().path().to_owned();
+            recorded.lock().unwrap().push(path.clone());
+            if path == "/api/v1/indexer" {
+                (
+                    StatusCode::OK,
+                    Json(json!([
+                        {"id": 1, "name": "enabled-one", "enable": true},
+                        {"id": 2, "name": "disabled-one", "enable": false},
+                        {"id": 3, "name": "enabled-two", "enable": true}
+                    ])),
+                )
+            } else {
+                (StatusCode::NOT_FOUND, Json(json!({"error": "unexpected"})))
+            }
+        }
+    }))
+    .await;
+
+    let root = TempDir::new().unwrap();
+    let movies = root.path().join("secret-movies-root");
+    let missing_tv = root.path().join("secret-missing-tv-root");
+    std::fs::create_dir_all(&movies).unwrap();
+
+    let mut cmd = search_command(&root, &fake);
+    cmd.args(["--doctor"])
+        .env("FIND_TORRENT_MOVIES_DIR", &movies)
+        .env("FIND_TORRENT_TV_DIR", &missing_tv);
+    let output = tokio::task::spawn_blocking(move || cmd.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("config.toml: absent"), "{stdout}");
+    assert!(stdout.contains("api_key: configured"), "{stdout}");
+    assert!(stdout.contains("movies library: available"), "{stdout}");
+    assert!(
+        stdout.contains("tv library: unavailable (not a readable directory)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("terminal: interactive=no, prompt=no, color=disabled"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("prowlarr: ok (2 usable indexers)"),
+        "{stdout}"
+    );
+
+    // Must never leak API key or filesystem paths.
+    assert!(!stdout.contains("fixture-key"), "{stdout}");
+    assert!(!stdout.contains("secret-movies-root"), "{stdout}");
+    assert!(!stdout.contains("secret-missing-tv-root"), "{stdout}");
+
+    // Only /api/v1/indexer was called: no searches, grabs, or TVmaze lookups.
+    assert_eq!(*paths.lock().unwrap(), vec!["/api/v1/indexer"]);
+}
+
+#[tokio::test]
+async fn doctor_fails_safely_without_leaking_raw_upstream_errors_or_secrets() {
+    let fake = server::Server::start(Router::new().route(
+        "/api/v1/indexer",
+        get(|| async {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "raw-upstream-secret-body-token-12345",
+            )
+        }),
+    ))
+    .await;
+
+    let root = TempDir::new().unwrap();
+    let mut cmd = search_command(&root, &fake);
+    cmd.args(["--doctor"]);
+    let output = tokio::task::spawn_blocking(move || cmd.output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let combined = format!(
+        "{}{}",
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap()
+    );
+    assert!(combined.contains("prowlarr: failed"), "{combined}");
+    assert!(
+        !combined.contains("raw-upstream-secret-body-token-12345"),
+        "{combined}"
+    );
+    assert!(!combined.contains("fixture-key"), "{combined}");
+}

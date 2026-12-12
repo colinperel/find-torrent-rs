@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -187,9 +187,83 @@ fn reject_nul(path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+const STARTER_CONFIG_TOML: &str = "\
+# find-torrent configuration
+# Keep this file private (chmod 600) if you store api_key here.
+
+history = true
+airdates = true
+
+# Optional: store your Prowlarr API key here instead of PROWLARR_API_KEY or PROWLARR_CONFIG_XML.
+# api_key = \"your-prowlarr-api-key\"
+
+# Optional: HTTPS URL used when passing --remote.
+# remote_url = \"https://prowlarr.example.invalid\"
+
+[library]
+# movies_dir = \"~/Movies\"
+# tv_dir = \"~/TV Shows\"
+
+[defaults]
+# min_seeders = 5
+# max_size = \"10GiB\"
+# resolution = [\"1080p\", \"720p\"]
+# categories = [\"movies\", \"tv\"]
+# protocol = \"torrent\"
+# sort = \"quality\"
+# english_only = false
+# hide_suspect = true
+# hide_in_library = false
+# season_only = false
+";
+
 /// Resolve the TOML location for help text without opening it or reading credentials.
 pub fn default_config_path() -> Result<PathBuf> {
     PROCESS_ENV.config_path()
+}
+
+/// Create a private starter `config.toml` at the resolved config path without overwriting.
+pub fn init_config_file() -> Result<PathBuf> {
+    init_config_in(&PROCESS_ENV)
+}
+
+/// Create a private starter `config.toml` for an explicit environment map without overwriting.
+pub fn init_config_file_with_env(env: &HashMap<String, String>) -> Result<PathBuf> {
+    init_config_in(&Environment {
+        get: &|name| env.get(name).map(OsString::from),
+        system_home: || None,
+        named_home: |_| None,
+    })
+}
+
+fn init_config_in(env: &Environment<'_>) -> Result<PathBuf> {
+    let path = env.config_path()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| error("cannot determine config directory"))?;
+    std::fs::create_dir_all(parent).map_err(|_| error("cannot create config directory"))?;
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let mut file = match options.open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(error("config.toml already exists; refusing to overwrite"));
+        }
+        Err(_) => return Err(error("cannot create config.toml")),
+    };
+
+    if file.write_all(STARTER_CONFIG_TOML.as_bytes()).is_err() || file.flush().is_err() {
+        let _ = std::fs::remove_file(&path);
+        return Err(error("cannot write config.toml"));
+    }
+    Ok(path)
 }
 
 /// Load settings from the process's supported environment variables and local files.

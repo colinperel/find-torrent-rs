@@ -119,6 +119,14 @@ pub struct Arguments {
     /// Open the keyboard UI. Search terms are optional; needs an interactive terminal.
     #[arg(long)]
     pub tui: bool,
+
+    /// Create a private starter config.toml and print setup instructions.
+    #[arg(long)]
+    pub init_config: bool,
+
+    /// Check configuration, Prowlarr connectivity, library roots, and terminal status.
+    #[arg(long)]
+    pub doctor: bool,
 }
 
 impl Arguments {
@@ -400,6 +408,8 @@ where
             previous = Some(i);
         }
     }
+    let limit_explicit =
+        matches.value_source("limit") == Some(clap::parser::ValueSource::CommandLine);
     let mut args = Arguments::from_arg_matches_mut(&mut matches)?;
     args.query = matches
         .remove_many::<String>("query")
@@ -419,11 +429,44 @@ where
     args.include_suspect = args.include_suspect.filter(|&set| set);
 
     let wants_grab = args.wants_grab();
-    let usage_error = if args.browse && !args.query.is_empty() {
+    let has_search_or_filter_flags = args.browse
+        || args.tui
+        || wants_grab
+        || args.list_only
+        || args.assume_yes
+        || args.json_output
+        || args.indexer.is_some()
+        || args.categories.is_some()
+        || args.show.is_some()
+        || args.min_seeders.is_some()
+        || args.max_size_bytes.is_some()
+        || args.protocol_filter.is_some()
+        || args.sort_order.is_some()
+        || args.resolution.is_some()
+        || args.kind.is_some()
+        || args.english_only.is_some()
+        || args.include_suspect.is_some()
+        || limit_explicit;
+    let usage_error = if args.init_config && args.doctor {
+        "--init-config cannot be combined with --doctor"
+    } else if args.init_config && !args.query.is_empty() {
+        "--init-config takes no query terms"
+    } else if args.init_config && (args.remote || has_search_or_filter_flags) {
+        "--init-config cannot be combined with search, grab, --tui, --json, or --remote options"
+    } else if args.doctor && !args.query.is_empty() {
+        "--doctor takes no query terms"
+    } else if args.doctor && has_search_or_filter_flags {
+        "--doctor cannot be combined with search, grab, --tui, or --json options"
+    } else if args.browse && !args.query.is_empty() {
         "--browse lists recent releases and takes no query terms; drop the terms, or drop --browse to search for them"
     } else if args.browse && args.categories.is_none() {
         "--browse requires --categories, for example -c movies"
-    } else if !args.browse && !args.tui && args.query.is_empty() {
+    } else if !args.browse
+        && !args.tui
+        && !args.init_config
+        && !args.doctor
+        && args.query.is_empty()
+    {
         "query must not be empty"
     } else if args.indexer.as_deref() == Some("") {
         "--indexer must not be empty"

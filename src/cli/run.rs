@@ -1,14 +1,15 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::airdates::{ShowSchedule, fetch_optional_schedule, local_today, lookup_show};
 use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
-use crate::config::{HostDefaults, load_settings};
+use crate::config::{HostDefaults, default_config_path, init_config_file, load_settings};
 use crate::formatting::{
     confirmation_size_fits, human_size_fits, shared_target_note, terminal_lines, terminal_text,
 };
-use crate::library::{LibraryScan, scan_libraries};
+use crate::library::{EpisodeIndex, LibraryIndex, LibraryScan, scan_libraries};
 use crate::models::{
     GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
 };
@@ -76,6 +77,9 @@ where
 
 pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
     let ui = TerminalUi::new(args.no_color, args.json_output);
+    if args.init_config {
+        return run_init_config(&ui);
+    }
     let settings = match load_settings(args.remote, host) {
         Ok(settings) => settings,
         Err(error) => {
@@ -104,6 +108,9 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
     };
     let runtime = BackgroundShutdown(Some(runtime));
     let outcome = runtime.block_on(async {
+        if args.doctor {
+            return run_doctor(&args, settings, &ui).await;
+        }
         if args.tui {
             use crate::tui::{app, links::LinkSession};
             let launch = app::Launch {
@@ -180,6 +187,139 @@ impl Drop for BackgroundShutdown {
             runtime.shutdown_background();
         }
     }
+}
+
+const DOCTOR_DEADLINE: Duration = Duration::from_secs(5);
+
+fn run_init_config(ui: &TerminalUi) -> u8 {
+    match init_config_file() {
+        Ok(path) => {
+            let safe_path = terminal_text(&path.to_string_lossy());
+            let message = format!(
+                "Created starter config at {safe_path} (mode 0600).\n\n\
+                 Next steps (choose one credential source):\n\
+                 1. Environment variable: export PROWLARR_API_KEY=... (and optional PROWLARR_URL, FIND_TORRENT_MOVIES_DIR, FIND_TORRENT_TV_DIR)\n\
+                 2. Prowlarr XML: export PROWLARR_CONFIG_XML=/path/to/Prowlarr/config.xml\n\
+                 3. TOML config: edit {safe_path} to set api_key (keep chmod 600), optional remote_url (HTTPS with --remote), [library], and [defaults]\n\n\
+                 Run `find-torrent --doctor` to verify your setup."
+            );
+            if ui.message(&message).is_err() {
+                return 1;
+            }
+            0
+        }
+        Err(error) => {
+            let _ = ui.error(&error.to_string());
+            2
+        }
+    }
+}
+
+fn url_origin(url: &url::Url) -> String {
+    match url.port() {
+        Some(port) => format!("{}://{}:{port}", url.scheme(), url.host_str().unwrap_or("")),
+        None => format!("{}://{}", url.scheme(), url.host_str().unwrap_or("")),
+    }
+}
+
+fn library_availability(configured: bool, available: bool) -> &'static str {
+    if !configured {
+        "not configured"
+    } else if available {
+        "available"
+    } else {
+        "unavailable (not a readable directory)"
+    }
+}
+
+async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Result<u8> {
+    let prowlarr =
+        ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
+    let config_present = default_config_path().ok().is_some_and(|p| p.is_file());
+    let target_kind = if args.remote { "remote" } else { "loopback" };
+    let origin = url_origin(&settings.base_url);
+    let history_status = if settings.history {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    let airdates_status = if settings.tvmaze_url.is_some() {
+        "enabled"
+    } else {
+        "disabled"
+    };
+    let interactive = if ui.is_interactive() { "yes" } else { "no" };
+    let can_prompt = if ui.can_prompt() { "yes" } else { "no" };
+    let color = if ui.no_color() { "disabled" } else { "enabled" };
+
+    let has_movies = settings.movies_dir.is_some();
+    let has_tv = settings.tv_dir.is_some();
+    let scan_settings = Arc::new(settings);
+    let library_settings = Arc::clone(&scan_settings);
+
+    let (connectivity, library) = tokio::join!(
+        tokio::time::timeout(
+            DOCTOR_DEADLINE,
+            search_targets(&prowlarr, None, Some(DOCTOR_DEADLINE))
+        ),
+        tokio::task::spawn_blocking(move || (
+            library_settings
+                .movies_dir
+                .as_deref()
+                .map(LibraryIndex::scan),
+            library_settings.tv_dir.as_deref().map(EpisodeIndex::scan),
+        ))
+    );
+
+    let (movies_ok, tv_ok) =
+        library.map_err(|_| Failure::Operational("library availability check failed".into()))?;
+    let movies_status = library_availability(has_movies, movies_ok.flatten().is_some());
+    let tv_status = library_availability(has_tv, tv_ok.flatten().is_some());
+
+    let (prowlarr_status, failure) = match connectivity {
+        Ok(Ok(targets)) => {
+            let count = targets.rows.len();
+            let noun = if count == 1 { "indexer" } else { "indexers" };
+            let mut status = format!("ok ({count} usable {noun})");
+            if targets.skipped != 0 {
+                status.push_str(&format!(
+                    "; {}",
+                    invalid_rows_note("indexer", targets.skipped)
+                ));
+            }
+            (status, None)
+        }
+        Ok(Err(err)) => {
+            let msg = err.to_string();
+            (format!("failed ({msg})"), Some(msg))
+        }
+        Err(_) => {
+            let msg = format!(
+                "Prowlarr connectivity check timed out after {}s",
+                DOCTOR_DEADLINE.as_secs()
+            );
+            (format!("failed ({msg})"), Some(msg))
+        }
+    };
+
+    let report = format!(
+        "config.toml: {}\n\
+         target: {target_kind} ({origin})\n\
+         api_key: configured\n\
+         history: {history_status}\n\
+         airdates: {airdates_status}\n\
+         movies library: {movies_status}\n\
+         tv library: {tv_status}\n\
+         terminal: interactive={interactive}, prompt={can_prompt}, color={color}\n\
+         prowlarr: {prowlarr_status}",
+        if config_present { "present" } else { "absent" }
+    );
+    ui.message(&report)?;
+
+    if let Some(msg) = failure {
+        return Err(Failure::Operational(msg));
+    }
+    Ok(0)
 }
 
 struct Found {
