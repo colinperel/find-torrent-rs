@@ -56,7 +56,11 @@ fn vetted<'a>(value: &'a str, allow: Allowed, key: &str) -> Option<&'a str> {
             // WHATWG also accepts "https:example.com" as an absolute URL.
             // A web page here needs an actual authority in the input.
             let authority = value.split_once(':')?.1.strip_prefix("//")?;
-            if authority.is_empty() || authority.starts_with(['/', '?', '#', '\\']) {
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || authority.is_empty()
+                || authority.starts_with(['/', '?', '#', '\\'])
+            {
                 return None;
             }
         }
@@ -195,6 +199,8 @@ mod tests {
             "file:///some/path",
             "https:///",
             "https:missing-authority",
+            "https://user@site.invalid/page",
+            "https://user:synthetic@site.invalid/page",
             "https://site.invalid/a\x1b",
         ] {
             assert!(vetted(link, Allowed::Either, key).is_none());

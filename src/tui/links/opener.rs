@@ -86,6 +86,9 @@ fn spawnable(command: &Command) -> Option<Spawnable> {
             None => vars.remove(name),
         };
     }
+    // Desktop launchers need the session environment, not Prowlarr credentials.
+    vars.remove(std::ffi::OsStr::new("PROWLARR_API_KEY"));
+    vars.remove(std::ffi::OsStr::new("PROWLARR_CONFIG_XML"));
     let env = vars
         .into_iter()
         .map(|(name, value)| {
@@ -161,6 +164,8 @@ mod tests {
         let Some(path) = std::env::var_os(REPORT) else {
             return;
         };
+        assert!(std::env::var_os("PROWLARR_API_KEY").is_none());
+        assert!(std::env::var_os("PROWLARR_CONFIG_XML").is_none());
         let mask = SigSet::thread_get_mask().unwrap();
         let blocked = [Signal::SIGINT, Signal::SIGTSTP]
             .map(|signal| mask.contains(signal).to_string())
@@ -173,7 +178,9 @@ mod tests {
         command
             .args(["--exact", "tui::links::opener::tests::report_mask"])
             .args(["--ignored", "--quiet", "--test-threads=1"])
-            .env(REPORT, report);
+            .env(REPORT, report)
+            .env("PROWLARR_API_KEY", "synthetic")
+            .env("PROWLARR_CONFIG_XML", "/synthetic/config.xml");
         command
     }
 
