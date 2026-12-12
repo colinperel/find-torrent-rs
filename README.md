@@ -25,6 +25,11 @@ Warnings go to stderr, including with `--json`. JSON preserves the reference's
 field order, starting with `position` and `title`, and includes suspect rows
 with a reason even when the human listing hides them.
 
+Each indexer search discards rows that name a different indexer ID. Rows
+without an ID can still be listed but cannot be grabbed. If some indexers
+fail, the CLI warns and uses the remaining results, including for unattended
+grabs. Positional selections refer to that run's displayed rows.
+
 Exit 0 means a successful listing or batch, 1 means no results, an
 operational error, cancellation of a requested grab, or an incomplete batch,
 and 2 means invalid arguments or settings. A closed listing pipe is normal;
@@ -188,6 +193,11 @@ Prowlarr key. Set `airdates = false` in TOML to turn it off. A missing,
 ambiguous or unavailable schedule does not block an ordinary release search.
 
 ## Differences from the Python version
+
+By default a search ranks releases with only known non-English audio last.
+Unlike the Python version, it does not promote explicit English over unknown
+audio. Browse and explicit sorts do not apply this preference. The parity
+suite checks the expected ordering differences for the two affected fixtures.
 
 Usage errors exit 2, but clap's wording and choice of which invalid argument
 to report can differ from argparse. The TUI lists accepted category names and

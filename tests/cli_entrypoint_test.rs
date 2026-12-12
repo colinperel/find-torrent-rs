@@ -163,7 +163,7 @@ async fn unattended_grab_sends_wide_id_but_declines_an_approximate_size() {
     let posts = Arc::new(Mutex::new(Vec::new()));
     let recorded = posts.clone();
     let fake = server::Server::start(Router::new()
-        .route("/api/v1/indexer", get(|| async { r#"[{"id":1,"name":"Fixture","enable":true}]"# }))
+        .route("/api/v1/indexer", get(|| async { format!(r#"[{{"id":{ID},"name":"Fixture","enable":true}}]"#) }))
         .route("/api/v1/search", get(|RawQuery(query): RawQuery| async move {
             let size = if query.unwrap().contains("query=enormous") { "10000000000000000000000000000000000000000" } else { "1073741824" };
             format!(r#"[{{"title":"Fixture","protocol":"torrent","seeders":8,"guid":"synthetic","indexerId":{ID},"size":{size}}}]"#)

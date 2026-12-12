@@ -22,7 +22,7 @@ use url::Url;
 use crate::formatting::{ellipsize, printable};
 use crate::models::{
     IndexerRef, Magnitude, ParsedRows, Release, invalid_rows_note, parse_indexer_payload,
-    parse_search_payload,
+    parse_search_for_indexers,
 };
 use crate::titles::casefold;
 
@@ -179,7 +179,7 @@ impl ProwlarrClient {
             }
         }
         let payload = self.get_json(url, "searching", timeout).await?;
-        parse_search_payload(&payload)
+        parse_search_for_indexers(&payload, indexer_ids)
     }
 
     /// Every indexer Prowlarr knows, enabled or not.

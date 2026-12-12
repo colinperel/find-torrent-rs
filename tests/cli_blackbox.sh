@@ -398,12 +398,12 @@ TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --
 assert "intake keeps named siblings and full titles, with tolerant optional fields and separate caps" \
   python3 -c 'import json,sys; rows=json.load(open(sys.argv[1])); assert sys.argv[2] == "0"; assert [(r["title"], r["canGrab"], r["seeders"]) for r in rows] == [("Named without GUID", False, 300), ("Fictional " + "long " * 104 + "full-title-marker", True, None)]' "${WORK}/out" "${rc}"
 assert "intake reports both skipped counts, forwards the per-indexer limit and omits raw rows" \
-  bash -c "grep -q 'skipped 1 invalid indexer row' '${WORK}/err' && grep -q 'skipped 5 invalid release rows' '${WORK}/err' \
+  bash -c "grep -q 'skipped 1 invalid indexer row' '${WORK}/err' && grep -q 'skipped 6 invalid release rows' '${WORK}/err' \
     && grep -q 'indexerIds=1&limit=7&query=mixed-intake' '${REQLOG}' \
     && ! grep -q 'fixture-private\|fixture-named-target' '${WORK}/out' '${WORK}/err'"
 : > "${REQLOG}"
 TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --show 2 --grab-top --yes </dev/null; rc=$?
-assert "--grab-top --yes sends only the first grabbable displayed row, never an untitled target" \
+assert "--grab-top --yes sends only the first grabbable displayed row, never an untitled or wrong-indexer target" \
   python3 -c 'import json,sys; assert sys.argv[2] == "0"; assert [json.loads(line.split("\t", 2)[2]) for line in open(sys.argv[1]) if line.startswith("POST\t")] == [{"guid": "https://tracker.invalid/download?passkey=fixture-named-target", "indexerId": 1}]' "${REQLOG}" "${rc}"
 : > "${REQLOG}"
 TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --show 1 --grab-top --yes </dev/null; rc=$?

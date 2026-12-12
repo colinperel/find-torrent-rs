@@ -596,7 +596,24 @@ fn parse_rows<T>(
 /// Validate a parsed search payload. Decode untrusted bytes with
 /// [`crate::wire_json::from_slice`] before calling this function.
 pub fn parse_search_payload(v: &Value) -> Result<ParsedRows<Release>, String> {
-    parse_rows(v, "search", "release", Release::from_payload)
+    parse_search_for_indexers(v, &[])
+}
+
+/// Missing IDs are display-only. Never allow a different indexer's target
+/// into ranking, mirror selection or a grab for a restricted search.
+pub(crate) fn parse_search_for_indexers(
+    v: &Value,
+    ids: &[Magnitude],
+) -> Result<ParsedRows<Release>, String> {
+    parse_rows(v, "search", "release", |row| {
+        Release::from_payload(row).filter(|release| {
+            ids.is_empty()
+                || release
+                    .indexer_id
+                    .as_ref()
+                    .is_none_or(|id| ids.contains(id))
+        })
+    })
 }
 /// Validate a parsed indexer payload. Decode untrusted bytes with
 /// [`crate::wire_json::from_slice`] before calling this function.

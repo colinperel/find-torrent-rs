@@ -25,6 +25,13 @@ WIDE_LIMIT = ("--limit", str(2**128 + 1), "--categories", f"movies,{2**64},{2**1
 WIDE_CASE = ("wide-numbers", "--sort", "largest", *WIDE_LIMIT)
 WIDE_FILTERED = ("wide-numbers", "--sort", "seeders", "--min-seeders", str(2**128 + 2), "--max-size", f"{10**40}B")
 
+# Rust demotes foreign-only audio rather than promoting explicit English.
+# Pin the exact permutation of the oracle's positions, not just the row set.
+RUST_ORDER = {
+    ("languagefixture",): [1, 3, 4, 5, 2],
+    ("subtitlefixture", "--english-only"): [3, 4, 5, 6, 1, 7, 2],
+}
+
 CASES = [
     ("movie",),
     WIDE_CASE,
@@ -126,12 +133,19 @@ def compare(rust, oracle, root):
             return sorted(result)
         for args in CASES:
             log.write_text("")
-            expected, _ = projection(python, args, env, root)
+            env["PROWLARR_URL"] = base + "/wide" if args[0] == "wide-numbers" else base
+            expected, reference_rows = projection(python, args, env, root)
             expected_requests = requests()
             log.write_text("")
             actual, rows = projection([rust], args, env, root)
             if requests() != expected_requests:
                 raise AssertionError(f"request projections differ for {args}")
+            if args in RUST_ORDER:
+                order = RUST_ORDER[args]
+                assert sorted(order) == list(range(1, len(reference_rows) + 1))
+                reordered = [dict(reference_rows[i - 1], position=pos)
+                             for pos, i in enumerate(order, 1)]
+                expected = (json.dumps(reordered, ensure_ascii=False, indent=2) + "\n").encode()
             if actual != expected:
                 raise AssertionError(f"raw JSON stdout differs for {args}")
             seen[args] = rows
@@ -151,7 +165,8 @@ def compare(rust, oracle, root):
         assert all(row["seeders"] is None for row in seen[("movie", "--min-seeders", "999999")])
         assert seen[("movie", "--protocol", "usenet", "--max-size", "1B")] == []
         assert len(seen[("languagefixture", "--english-only")]) < len(seen[("languagefixture",)])
-        print(f"{len(CASES)} CLI JSON outputs matched byte for byte; library, suspect, dedupe and filter sentinels passed.")
+        print(f"{len(CASES)} CLI JSON outputs matched, including {len(RUST_ORDER)} explicit ranking differences; library, suspect, dedupe and filter sentinels passed.")
+        env["PROWLARR_URL"] = base + "/wide"
 
         def grab(command, args):
             log.write_text("")

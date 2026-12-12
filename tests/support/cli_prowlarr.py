@@ -360,6 +360,9 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, query = self.path.partition("?")
+        wide = path.startswith("/wide/")
+        if wide:
+            path = path.removeprefix("/wide")
         mixed_intake = path.startswith("/intake/")
         path = path.removeprefix("/intake") if mixed_intake else path
         # /api/v1/indexer — some clients resolve an --indexer name server-side
@@ -369,6 +372,8 @@ class H(BaseHTTPRequestHandler):
         if path == INDEXER_ENDPOINT:
             self._log("GETINDEXERS", path)
             rows = [*INDEXERS, {"name": "fixture-private-indexer"}] if mixed_intake else INDEXERS
+            if wide:
+                rows = [dict(INDEXERS[0], id=2**128 + 1)]
             body = json.dumps(rows).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -438,6 +443,7 @@ class H(BaseHTTPRequestHandler):
             sensitive_target = dict(RELEASES[0], guid="fixture-private-untitled-guid")
             missing_title = {key: value for key, value in sensitive_target.items() if key != "title"}
             return self._send(200, json.dumps([
+                dict(sensitive_target, title="Wrong indexer", indexerId=2),
                 missing_title, dict(sensitive_target, title=" \t "),
                 dict(sensitive_target, title="\x00\x1b"), dict(sensitive_target, title=12), None,
                 dict(RELEASES[0], title="Named without GUID", guid=None, infoHash="NO-GUID"),
@@ -447,7 +453,7 @@ class H(BaseHTTPRequestHandler):
                 dict(RELEASES[0], title="Beyond displayed cap", infoHash="BEYOND"),
             ]).encode())
         if wanted in {"wide-grab", "huge-total", "radix-seed-floor"}:
-            if ids != ["1"]:
+            if ids != [str(2**128 + 1)]:
                 return self._send(200, b"[]")
             # A large indexer ID alone must not prevent an unattended grab.
             rows = [dict(title="Wide ID", seeders=8, size=1 << 30, indexerId=2**128 + 1,
@@ -460,17 +466,15 @@ class H(BaseHTTPRequestHandler):
                         for i in (1, 2)]
             return self._send(200, json.dumps(rows).encode())
         if wanted == "wide-numbers":
-            if ids != ["1"]:
+            if ids != [str(2**128 + 1)]:
                 return self._send(200, b"[]")
-            # Bypass fixture indexer filtering: exercise the returned grab IDs
-            # as well as preserving magnitudes in projections and rankings.
             rows = [
                 dict(title="Smaller", seeders=2**128 + 2, size=10**40, indexerId=2**128 + 1),
-                dict(title="Larger", seeders=2**128 + 1, size=10**40 + 1, indexerId=2**128 + 2),
+                dict(title="Larger", seeders=2**128 + 1, size=10**40 + 1, indexerId=2**128 + 1),
                 dict(title="Floating", seeders=5.0, size=5.0, indexerId=5.0),
             ]
             for row in rows:
-                row.update(protocol="torrent", guid="synthetic")
+                row.update(protocol="torrent", guid=row["title"])
             return self._send(200, json.dumps(rows).encode())
         if wanted == "usable-duplicate":
             body = json.dumps([
@@ -548,7 +552,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        if self.path.partition("?")[0] not in {ENDPOINT, f"/intake{ENDPOINT}"}:
+        if self.path.partition("?")[0] not in {ENDPOINT, f"/intake{ENDPOINT}", f"/wide{ENDPOINT}"}:
             return self._404("POST")
         n = int(self.headers.get("Content-Length") or 0)
         payload = self.rfile.read(n).decode()

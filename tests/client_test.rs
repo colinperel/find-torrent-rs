@@ -215,6 +215,45 @@ async fn requests_carry_the_exact_shape_and_a_per_request_key() {
 }
 
 #[tokio::test]
+async fn restricted_search_rejects_cross_indexer_targets_but_keeps_missing_ids_for_display() {
+    let url = serve(Router::new().route(
+        "/api/v1/search",
+        get(|| async {
+            axum::Json(json!([row("Other", 2), row("Requested", 1), {"title": "No ID"}, null]))
+        }),
+    ))
+    .await;
+    let client = client(&url);
+    let merged = search_all(&client, &[indexer(1, "Alpha")], &request("q"))
+        .await
+        .unwrap();
+    assert_eq!(merged.skipped_releases(), 2);
+    assert_eq!(
+        merged
+            .releases()
+            .map(|r| (r.title.as_str(), r.can_grab()))
+            .collect::<Vec<_>>(),
+        [("Requested", true), ("No ID", false)]
+    );
+    let all = client
+        .search("q", &10.into(), &[], &[], None)
+        .await
+        .unwrap();
+    assert_eq!(all.rows.len(), 3);
+    assert_eq!(all.skipped, 1);
+
+    let url = serve(Router::new().route(
+        "/api/v1/search",
+        get(|| async { axum::Json(json!([row("Other", 2)])) }),
+    ))
+    .await;
+    let result = self::client(&url)
+        .search("q", &10.into(), &[1.into()], &[], None)
+        .await;
+    assert!(result.err().unwrap().contains("no valid release rows"));
+}
+
+#[tokio::test]
 async fn wide_indexer_ids_and_release_counts_survive_get_json_and_grab() {
     const WIDE: &str = "340282366920938463463374607431768211457";
     const NEXT: &str = "340282366920938463463374607431768211458";
@@ -257,23 +296,16 @@ async fn wide_indexer_ids_and_release_counts_survive_get_json_and_grab() {
     assert_eq!(discovery.skipped, 1);
     assert_eq!(discovery.rows[0].indexer_id.to_string(), WIDE);
     let next = nonnegative_int(NEXT).unwrap();
-    let answers = search_all(
-        &prowlarr,
-        &discovery.rows,
-        &SearchRequest {
-            query: "synthetic".into(),
-            limit: next.clone(),
-            categories: vec![next.clone(), 5000.into()],
-            timeout: None,
-        },
-    )
-    .await
-    .unwrap();
-    let rows = &answers.answers[0].releases;
+    let ids = [discovery.rows[0].indexer_id.clone(), next.clone()];
+    let found = prowlarr
+        .search("synthetic", &next, &ids, &[next.clone(), 5000.into()], None)
+        .await
+        .unwrap();
+    let rows = &found.rows;
     assert_eq!(
         *query_log.lock().unwrap(),
         [format!(
-            "query=synthetic&type=search&limit={NEXT}&indexerIds={WIDE}&categories={NEXT}&categories=5000"
+            "query=synthetic&type=search&limit={NEXT}&indexerIds={WIDE}&indexerIds={NEXT}&categories={NEXT}&categories=5000"
         )]
     );
     assert_eq!(rows.len(), 10);
