@@ -799,6 +799,63 @@ fn all_27_oracle_invalid_toml_cases_fail_closed_with_field_names() {
 }
 
 #[test]
+fn ranking_preferences_change_search_order_without_removing_rows() {
+    use find_torrent::models::Release;
+    use find_torrent::results::{LaunchFilters, Overlays, filter_results};
+    let f = Fixture::new();
+    f.write(
+        r#"[ranking]
+        prefer_english = false
+        penalize_yts = false
+        resolution_order = ["1080P", "720p"]
+        codec_order = ["h.264", "av1"]
+        movie_min_1080p = "1GiB"
+        movie_min_2160p = "10GiB"
+    "#,
+    );
+    let defaults = f.load(false).defaults;
+    let launch = LaunchFilters::resolve(&ConfigDefaults::default(), &defaults, false, false, None);
+    let rows: Vec<_> = [
+        ("A.2160p.HEVC", 9, 100),
+        ("B.2160p.HEVC", 10, 50),
+        ("C.1080p.HEVC", 3, 50),
+        ("D.1080p.H264", 3, 60),
+        ("E.1080p.H264.FRENCH-YIFY", 1, 70),
+        ("F.720p.HEVC", 1, 50),
+        ("G.1080p.AV1", 3, 40),
+    ]
+    .into_iter()
+    .map(|(title, gib, seeders)| {
+        Release::from_payload(&serde_json::json!({
+            "title": title, "guid": title, "indexer": "Fixture", "indexerId": 1,
+            "protocol": "torrent", "seeders": seeders, "size": gib * (1u64 << 30)
+        }))
+        .unwrap()
+    })
+    .collect();
+    let result = filter_results(&rows, &launch.filters, Overlays::default());
+    assert_eq!(result.kept, [4, 3, 6, 2, 5, 1, 0]);
+}
+
+#[test]
+fn invalid_ranking_settings_are_rejected() {
+    let f = Fixture::new();
+    for (key, value) in [
+        ("codec_order", "['HEVC', 'hevc']"),
+        ("codec_order", "['unknown']"),
+        ("resolution_order", "[]"),
+        ("resolution_order", "['1080p', 720]"),
+        ("prefer_english", "'false'"),
+        ("movie_min_2160p", "'invalid'"),
+        ("movie_min_1080p", "2"),
+        ("typo", "true"),
+    ] {
+        f.write(format!("[ranking]\n{key} = {value}"));
+        f.error(false, &format!("ranking.{key}:"));
+    }
+}
+
+#[test]
 fn negative_category_integer_reports_a_value_error() {
     let f = Fixture::new();
     f.write("[defaults]\ncategories = [-1]");
@@ -826,6 +883,7 @@ fn both_toml_default_list_forms_expose_typed_values() {
                 hide_in_library: Some(false),
                 season_only: Some(false),
                 categories: Some(vec![5000.into(), 2000.into()]),
+                ..ConfigDefaults::default()
             }
         );
     }

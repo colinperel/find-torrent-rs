@@ -23,8 +23,8 @@ pub use kind::{
 pub use languages::{LanguageEvidence, language_evidence, release_languages};
 pub use quality::{
     AUDIO_RANK, CODEC_RANK, QUALITY_GROUPS, QUALITY_ROLES, QualityLabels, QualityRule,
-    QualityToken, RESOLUTION_RANK, SOURCE_RANK, hdr_rank, implausible_movie_size, quality_labels,
-    quality_tokens, release_token_spans, upscaled,
+    QualityToken, RESOLUTION_RANK, Ranking, SOURCE_RANK, hdr_rank, implausible_movie_size,
+    quality_labels, quality_tokens, release_token_spans, upscaled,
 };
 pub use seasons::{keeps_season, query_season, query_show, season_markers};
 pub use tokens::{

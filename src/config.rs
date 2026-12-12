@@ -467,6 +467,7 @@ fn load_toml(path: &Path, env: &Environment<'_>) -> Result<UserConfig> {
         .flatten();
     reject_unknown(&library, "library.")?;
     let defaults = take_table(&mut config, "defaults")?;
+    let ranking = take_table(&mut config, "ranking")?;
     reject_unknown(&config, "")?;
     if let (Some(_), Some(file)) = (&api_key, &file) {
         private_mode(file)?;
@@ -478,7 +479,7 @@ fn load_toml(path: &Path, env: &Environment<'_>) -> Result<UserConfig> {
         remote_url,
         movies_dir,
         tv_dir,
-        defaults: parse_defaults(defaults)?,
+        defaults: parse_defaults(defaults, ranking)?,
     })
 }
 
@@ -618,8 +619,70 @@ fn parse_option<T>(
         .transpose()
 }
 
-fn parse_defaults(mut table: DeTable<'_>) -> Result<ConfigDefaults> {
+fn parse_ranking(mut table: DeTable<'_>) -> Result<crate::titles::Ranking> {
+    use crate::titles::{CODEC_RANK, RESOLUTION_RANK, Ranking};
+    let mut prefs = Ranking::default();
+    for (key, target) in [
+        ("prefer_english", &mut prefs.prefer_english),
+        ("penalize_yts", &mut prefs.penalize_yts),
+    ] {
+        if let Some(value) = take(&mut table, "ranking.", key, "a boolean", |v| v.as_bool())? {
+            *target = value;
+        }
+    }
+    for (key, target) in [
+        ("movie_min_1080p", &mut prefs.movie_min_1080p),
+        ("movie_min_2160p", &mut prefs.movie_min_2160p),
+    ] {
+        if let Some(value) = take_text(&mut table, "ranking.", key)? {
+            *target = size_to_bytes(&value).map_err(|_| {
+                error(format!(
+                    "ranking.{key}: expected a positive size such as 2GiB"
+                ))
+            })?;
+        }
+    }
+    for (key, target, ranks) in [
+        (
+            "resolution_order",
+            &mut prefs.resolution_order,
+            &*RESOLUTION_RANK,
+        ),
+        ("codec_order", &mut prefs.codec_order, &*CODEC_RANK),
+    ] {
+        if let Some(order) = take(
+            &mut table,
+            "ranking.",
+            key,
+            "a nonempty array of distinct supported labels",
+            |v| {
+                let DeValue::Array(items) = v else {
+                    return None;
+                };
+                let mut labels = Vec::new();
+                for item in items {
+                    let text = item.get_ref().as_str()?.trim();
+                    let label = *ranks
+                        .keys()
+                        .find(|label| label.eq_ignore_ascii_case(text))?;
+                    if labels.contains(&label) {
+                        return None;
+                    }
+                    labels.push(label);
+                }
+                (!labels.is_empty()).then_some(labels)
+            },
+        )? {
+            *target = order;
+        }
+    }
+    reject_unknown(&table, "ranking.")?;
+    Ok(prefs)
+}
+
+fn parse_defaults(mut table: DeTable<'_>, ranking: DeTable<'_>) -> Result<ConfigDefaults> {
     let defaults = ConfigDefaults {
+        ranking: parse_ranking(ranking)?,
         min_seeders: take(
             &mut table,
             "defaults.",

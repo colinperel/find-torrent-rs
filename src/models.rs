@@ -344,6 +344,7 @@ pub(crate) fn category_ids_with(s: &str, invalid: InvalidToken) -> Result<Vec<Ma
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConfigDefaults {
+    pub ranking: crate::titles::Ranking,
     pub min_seeders: Option<Magnitude>,
     pub max_size_bytes: Option<Magnitude>,
     pub resolution: Option<BTreeSet<String>>,

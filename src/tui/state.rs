@@ -45,6 +45,7 @@ pub fn cycle_next<T: Copy + PartialEq>(current: T, cycle: &[T]) -> T {
 /// The local filters: re-applied to the cached response, never a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiFilters {
+    pub ranking: crate::titles::Ranking,
     pub protocol_filter: ProtocolFilter,
     pub sort_order: SortOrder,
     pub min_seeders: Magnitude,
@@ -76,6 +77,7 @@ impl TuiFilters {
         max_size_bytes: Option<Magnitude>,
     ) -> Self {
         Self {
+            ranking: Default::default(),
             protocol_filter,
             sort_order,
             min_seeders,
@@ -97,6 +99,7 @@ impl TuiFilters {
     pub fn from_launch(launch: &LaunchFilters, kind_explicit: bool) -> Self {
         let f = &launch.filters;
         Self {
+            ranking: f.ranking.clone(),
             protocol_filter: f.protocol_filter,
             sort_order: f.sort_order,
             min_seeders: f.min_seeders.clone(),

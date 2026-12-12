@@ -386,17 +386,50 @@ pub fn hdr_rank(labels: &QualityLabels) -> u8 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ranking {
+    pub prefer_english: bool,
+    pub penalize_yts: bool,
+    pub resolution_order: Vec<&'static str>,
+    pub codec_order: Vec<&'static str>,
+    pub movie_min_1080p: crate::models::Magnitude,
+    pub movie_min_2160p: crate::models::Magnitude,
+}
+
+impl Default for Ranking {
+    fn default() -> Self {
+        Self {
+            prefer_english: true,
+            penalize_yts: true,
+            resolution_order: vec![],
+            codec_order: vec![],
+            movie_min_1080p: (2u64 << 30).into(),
+            movie_min_2160p: (8u64 << 30).into(),
+        }
+    }
+}
+
+impl Ranking {
+    pub(crate) fn below_movie_floor(
+        &self,
+        resolution: &str,
+        size: Option<&crate::models::Magnitude>,
+    ) -> bool {
+        let Some(size) = size else { return false };
+        match resolution {
+            "2160p" => size < &self.movie_min_2160p,
+            "1080p" => size < &self.movie_min_1080p,
+            _ => false,
+        }
+    }
+}
+
 /// Flags a known byte size below 8 GiB for 2160p or 2 GiB for 1080p.
 /// Missing sizes, other resolutions, and episode-shaped releases are exempt.
 pub fn implausible_movie_size(title: &str, size: Option<&crate::models::Magnitude>) -> bool {
-    let Some(size) = size else { return false };
     let normalized = parsed_title(title).replace('_', " ");
-    let floor_gib = match quality_label(&normalized, &QUALITY_GROUPS[0]) {
-        Some("2160p") => 8,
-        Some("1080p") => 2,
-        _ => return false,
-    };
-    size < &(floor_gib << 30).into() && !has_episode_marker(title)
+    let resolution = quality_label(&normalized, &QUALITY_GROUPS[0]).unwrap_or("");
+    Ranking::default().below_movie_floor(resolution, size) && !has_episode_marker(title)
 }
 
 pattern!(UPSCALE_PATTERN: fancy_regex = concat!(

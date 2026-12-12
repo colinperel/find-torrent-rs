@@ -41,55 +41,87 @@ pub fn suspicion(
 /// selection and ordering depend on the current view and must be recomputed.
 #[derive(Default)]
 pub(crate) struct ListingFacts {
-    quality: OnceCell<[u8; 9]>,
+    quality: OnceCell<QualityFacts>,
     foreign: OnceCell<bool>,
     pub(crate) identity: OnceCell<Option<titles::EncodeIdentity>>,
     pub(crate) kind: OnceCell<titles::Kind>,
 }
 
-fn quality_rank(r: &Release) -> [u8; 9] {
-    let labels = titles::quality_labels(&r.title);
-    let label = |key| labels.get(key).copied().unwrap_or("");
-    [
-        u8::from(label("source") != "CAM/TS"),
-        titles::RESOLUTION_RANK
-            .get(label("resolution"))
-            .copied()
-            .unwrap_or(0),
-        u8::from(!titles::implausible_movie_size(
-            &r.title,
-            r.size_bytes.as_ref(),
-        )),
-        u8::from(!titles::upscaled(&r.title)),
-        titles::SOURCE_RANK
-            .get(label("source"))
-            .copied()
-            .unwrap_or(0),
-        titles::hdr_rank(&labels),
-        titles::CODEC_RANK.get(label("codec")).copied().unwrap_or(1),
-        titles::AUDIO_RANK.get(label("audio")).copied().unwrap_or(0),
-        u8::from(
-            !titles::title_tokens(&r.title)
+struct QualityFacts {
+    labels: titles::QualityLabels,
+    upscaled: bool,
+    yts: bool,
+    episode: OnceCell<bool>,
+}
+
+impl QualityFacts {
+    fn parse(title: &str) -> Self {
+        Self {
+            labels: titles::quality_labels(title),
+            upscaled: titles::upscaled(title),
+            yts: titles::title_tokens(title)
                 .iter()
                 .any(|t| t == "yts" || t == "yify"),
-        ),
-    ]
+            episode: OnceCell::new(),
+        }
+    }
+
+    fn rank(&self, r: &Release, prefs: &titles::Ranking) -> [usize; 9] {
+        let label = |key| self.labels.get(key).copied().unwrap_or("");
+        let preferred =
+            |order: &[&str], defaults: &BTreeMap<&str, u8>, value: &str, unknown: u8| {
+                // Listed labels outrank every stock rank; the rest keep their ties.
+                order
+                    .iter()
+                    .rev()
+                    .position(|&item| item == value)
+                    .map_or_else(
+                        || usize::from(*defaults.get(value).unwrap_or(&unknown)),
+                        |i| usize::from(u8::MAX) + 1 + i,
+                    )
+            };
+        let small = prefs.below_movie_floor(label("resolution"), r.size_bytes.as_ref())
+            && !self
+                .episode
+                .get_or_init(|| titles::has_episode_marker(&r.title));
+        [
+            usize::from(label("source") != "CAM/TS"),
+            preferred(
+                &prefs.resolution_order,
+                &titles::RESOLUTION_RANK,
+                label("resolution"),
+                0,
+            ),
+            usize::from(!small),
+            usize::from(!self.upscaled),
+            usize::from(*titles::SOURCE_RANK.get(label("source")).unwrap_or(&0)),
+            usize::from(titles::hdr_rank(&self.labels)),
+            preferred(&prefs.codec_order, &titles::CODEC_RANK, label("codec"), 1),
+            usize::from(*titles::AUDIO_RANK.get(label("audio")).unwrap_or(&0)),
+            usize::from(!prefs.penalize_yts || !self.yts),
+        ]
+    }
 }
 
 fn rank(
     indices: &mut [usize],
     releases: &[&Release],
-    order: SortOrder,
+    filters: &Filters,
     facts: Option<&[ListingFacts]>,
 ) {
-    match order {
+    match filters.sort_order {
         SortOrder::Prowlarr => (),
         SortOrder::Quality => indices.sort_by_cached_key(|&i| {
             let r = releases[i];
             Reverse((
                 facts.map_or_else(
-                    || quality_rank(r),
-                    |facts| *facts[i].quality.get_or_init(|| quality_rank(r)),
+                    || QualityFacts::parse(&r.title).rank(r, &filters.ranking),
+                    |facts| {
+                        facts[i]
+                            .quality
+                            .get_or_init(|| QualityFacts::parse(&r.title))
+                            .rank(r, &filters.ranking)
+                    },
                 ),
                 r.seeders.as_ref(),
                 r.published.unwrap_or(DateTime::UNIX_EPOCH),
@@ -143,6 +175,7 @@ fn rank(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filters {
+    pub ranking: titles::Ranking,
     pub protocol_filter: ProtocolFilter,
     pub sort_order: SortOrder,
     pub min_seeders: Magnitude,
@@ -162,6 +195,7 @@ impl Default for Filters {
             sort_order: SortOrder::Quality,
             min_seeders: crate::models::DEFAULT_MIN_SEEDERS.into(),
             max_size_bytes: None,
+            ranking: Default::default(),
             prefer_english: false,
             title_contains: String::new(),
             season: None,
@@ -203,6 +237,7 @@ impl LaunchFilters {
             filters: Filters {
                 protocol_filter,
                 sort_order,
+                ranking: config.ranking.clone(),
                 prefer_english: sort.is_none() && !browse,
                 min_seeders: flags
                     .min_seeders
@@ -450,8 +485,8 @@ pub(crate) fn filter_with_facts(
                 .get("resolution")
                 .is_none_or(|r| !f.resolution.contains(*r))
     });
-    rank(&mut c.rows, releases, f.sort_order, facts);
-    if f.prefer_english {
+    rank(&mut c.rows, releases, f, facts);
+    if f.prefer_english && f.ranking.prefer_english {
         c.rows.sort_by_key(|i| foreign.contains(i));
     }
     let unhidden = c.representatives(releases, overlays.prefer_listing);

@@ -199,6 +199,7 @@ fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
 #[test]
 fn omitted_filters_use_config_but_explicit_launch_flags_win() {
     let config = ConfigDefaults {
+        ranking: Default::default(),
         min_seeders: Some(0.into()),
         max_size_bytes: Some(1.into()),
         resolution: Some(["720p".into()].into()),

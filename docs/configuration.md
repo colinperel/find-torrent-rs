@@ -68,6 +68,38 @@ output. JSON includes suspect rows with reasons even when hidden in the
 terminal. Do not reuse positions from one search as stable identifiers in
 another.
 
+## Ranking
+
+These optional settings change ordering, not eligibility. The booleans and
+sizes below show the built-in defaults. The commented lists are examples.
+Upgrade the binary before adding `[ranking]`; remove the table before
+rolling back to an older version that rejects unknown settings.
+
+```toml
+[ranking]
+prefer_english = true
+penalize_yts = true
+movie_min_1080p = "2GiB"
+movie_min_2160p = "8GiB"
+# resolution_order = ["1080p", "2160p"]
+# codec_order = ["H.264", "HEVC"]
+```
+
+`prefer_english` puts known non-English-only audio last in automatic search
+sorts, not browse or explicit sorts. It does not override `english_only`;
+set that filter to false to see those rows in fullscreen.
+
+The remaining settings affect quality sort only, including explicit
+`--sort quality`. List preferred labels first, without duplicates (case
+insensitive). Unlisted labels follow in their usual order. Resolution
+(`2160p`, `1080p`, `720p`, `SD`) still precedes codec (`AV1` and `HEVC` tied,
+then `H.264`, unknown, `XviD`). Omit a list to keep the built-in order.
+
+Known sizes strictly below the corresponding movie minimum rank lower
+within that resolution, except for episode-shaped titles. Use positive
+size strings as for `max_size`. The YTS penalty breaks quality ties against
+titles with a whole YTS or YIFY token, before seeder count.
+
 ## Library and privacy
 
 `FIND_TORRENT_MOVIES_DIR` and `FIND_TORRENT_TV_DIR` override the

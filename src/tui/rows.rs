@@ -391,6 +391,7 @@ impl RowModel {
                     sort_order: filters.sort_order,
                     min_seeders: filters.min_seeders.clone(),
                     max_size_bytes: filters.max_size_bytes.clone(),
+                    ranking: filters.ranking.clone(),
                     prefer_english: !(outcome.request.browse || filters.sort_explicit),
                     title_contains: filters.title_contains.clone(),
                     season: self.query_season(filters),
@@ -892,6 +893,25 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 10, 23).unwrap_or_default()
         }));
         model
+    }
+
+    #[test]
+    fn cached_quality_facts_follow_current_ranking() {
+        let mut view = model();
+        let mut filters = filters();
+        filters.sort_order = SortOrder::Quality;
+        let snapshot = outcome(
+            vec![
+                release("First (2024) 720p", "one", 5, None),
+                release("Second (2024) 2160p", "two", 6, None),
+            ],
+            false,
+        );
+        view.derive(Some(snapshot.clone()), &filters);
+        assert_eq!(titles(&view)[0], "Second (2024) 2160p");
+        filters.ranking.resolution_order = vec!["720p"];
+        view.derive(Some(snapshot), &filters);
+        assert_eq!(titles(&view)[0], "First (2024) 720p");
     }
 
     #[test]
