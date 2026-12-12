@@ -2,10 +2,11 @@
 use std::time::Instant;
 
 use find_torrent::{
-    models::{ProtocolFilter, Release, SortOrder},
+    client::IndexerAnswer,
+    models::{IndexerRef, ProtocolFilter, Release, SortOrder},
     tui::{
         rows::RowModel,
-        state::{SearchOutcome, SearchRequest, TuiFilters},
+        state::{SearchPhase, SearchRequest, Searching, StreamedSearch, TuiFilters},
     },
 };
 use serde_json::json;
@@ -13,8 +14,30 @@ use serde_json::json;
 fn main() {
     let mut rows = RowModel::new(500, false);
     let mut filters = TuiFilters::new(ProtocolFilter::Torrent, SortOrder::Quality, 5.into(), None);
-    let mut releases = Vec::new();
-    for indexer in 1..=4 {
+    let indexers: Vec<_> = (1..=4u64)
+        .map(|id| IndexerRef {
+            indexer_id: id.into(),
+            name: format!("Fixture {id}"),
+            enabled: true,
+        })
+        .collect();
+    let now = Instant::now();
+    let mut searching = Searching {
+        request: SearchRequest::new("Example", false, None, None),
+        generation: 1,
+        phase: SearchPhase::Searching,
+        since: now,
+        phase_started: now,
+        previous: None,
+        merged: Some(StreamedSearch::new(indexers.clone())),
+        matched_indexers: None,
+        schedule: None,
+        airdates_failed: false,
+        skipped_indexers: 0,
+        other_episodes: 0,
+    };
+    for (indexer, target) in (1u64..).zip(indexers) {
+        let mut releases = Vec::new();
         for i in 0..400 {
             let quality = ["2160p BluRay HEVC", "1080p WEB-DL x264", "720p HDTV"][i % 3];
             let title = if i % 2 == 0 {
@@ -30,11 +53,13 @@ fn main() {
             .unwrap();
             releases.push(release);
         }
-        let snapshot = SearchOutcome::new(
-            SearchRequest::new("Example", false, None, None),
-            releases.clone(),
-            None,
-        );
+        searching.merged.as_mut().unwrap().add(IndexerAnswer {
+            indexer: target,
+            releases,
+            error: None,
+            skipped: 0,
+        });
+        let snapshot = searching.outcome().unwrap();
         let mut measure = |label: &str, filters: &TuiFilters| {
             let start = Instant::now();
             rows.derive(Some(snapshot.clone()), filters);
@@ -47,7 +72,7 @@ fn main() {
             );
         };
         measure(
-            if indexer == 1 {
+            if searching.answered() == 1 {
                 "cold"
             } else {
                 "larger snapshot"

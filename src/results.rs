@@ -4,6 +4,7 @@ use crate::airdates::ShowSchedule;
 use crate::models::{Magnitude, ProtocolFilter, Release, ReleaseProtocol, SortOrder};
 use crate::titles::{self, KindFilter};
 use chrono::{DateTime, NaiveDate};
+use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -36,6 +37,16 @@ pub fn suspicion(
         .or_else(|| schedule?.unaired(&r.title, today).map(Suspicion::Unaired))
 }
 
+/// Only immutable listing facts belong here. Suspicions, library matches,
+/// selection and ordering depend on the current view and must be recomputed.
+#[derive(Default)]
+pub(crate) struct ListingFacts {
+    quality: OnceCell<[u8; 9]>,
+    foreign: OnceCell<bool>,
+    pub(crate) identity: OnceCell<Option<titles::EncodeIdentity>>,
+    pub(crate) kind: OnceCell<titles::Kind>,
+}
+
 fn quality_rank(r: &Release) -> [u8; 9] {
     let labels = titles::quality_labels(&r.title);
     let label = |key| labels.get(key).copied().unwrap_or("");
@@ -65,13 +76,21 @@ fn quality_rank(r: &Release) -> [u8; 9] {
     ]
 }
 
-fn rank(indices: &mut [usize], releases: &[&Release], order: SortOrder) {
+fn rank(
+    indices: &mut [usize],
+    releases: &[&Release],
+    order: SortOrder,
+    facts: Option<&[ListingFacts]>,
+) {
     match order {
         SortOrder::Prowlarr => (),
         SortOrder::Quality => indices.sort_by_cached_key(|&i| {
             let r = releases[i];
             Reverse((
-                quality_rank(r),
+                facts.map_or_else(
+                    || quality_rank(r),
+                    |facts| *facts[i].quality.get_or_init(|| quality_rank(r)),
+                ),
                 r.seeders.as_ref(),
                 r.published.unwrap_or(DateTime::UNIX_EPOCH),
             ))
@@ -356,6 +375,16 @@ pub fn filter_listings(
     f: &Filters,
     overlays: Overlays<'_>,
 ) -> FilteredResults {
+    filter_with_facts(releases, f, overlays, None)
+}
+
+/// The caller keeps one facts slot per immutable listing, in response order.
+pub(crate) fn filter_with_facts(
+    releases: &[&Release],
+    f: &Filters,
+    overlays: Overlays<'_>,
+    facts: Option<&[ListingFacts]>,
+) -> FilteredResults {
     use ExclusionReason::*;
     let mut c = Candidates {
         rows: (0..releases.len()).collect(),
@@ -401,7 +430,10 @@ pub fn filter_listings(
     c.exclude(Suspect, |i| f.hide_suspect && flags[i].is_some());
     let mut foreign = HashSet::new();
     for &i in &c.rows {
-        if titles::language_evidence(&releases[i].title).foreign_audio() {
+        let foreign_audio = || titles::language_evidence(&releases[i].title).foreign_audio();
+        if facts.map_or_else(foreign_audio, |facts| {
+            *facts[i].foreign.get_or_init(foreign_audio)
+        }) {
             foreign.insert(i);
         }
     }
@@ -418,7 +450,7 @@ pub fn filter_listings(
                 .get("resolution")
                 .is_none_or(|r| !f.resolution.contains(*r))
     });
-    rank(&mut c.rows, releases, f.sort_order);
+    rank(&mut c.rows, releases, f.sort_order, facts);
     if f.prefer_english {
         c.rows.sort_by_key(|i| foreign.contains(i));
     }

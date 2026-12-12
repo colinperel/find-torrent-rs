@@ -12,7 +12,9 @@ use crate::airdates::{ShowSchedule, local_today};
 use crate::formatting::grouped;
 use crate::library::LibraryScan;
 use crate::models::{ContentKey, Magnitude, Release};
-use crate::results::{ExclusionReason, Filters, Overlays, Suspicion, filter_listings, suspicion};
+use crate::results::{
+    ExclusionReason, Filters, ListingFacts, Overlays, Suspicion, filter_with_facts, suspicion,
+};
 use crate::titles::{
     EncodeIdentity, Kind, KindFilter, casefold, encode_identity, query_season, release_kind,
 };
@@ -124,6 +126,7 @@ pub struct RowModel {
     pub resolution_hidden: usize,
     pub season_hidden: usize,
     outcome: Option<SearchOutcome>,
+    facts: Vec<ListingFacts>,
     prepared: Option<PreparedCounts>,
     /// Kept rows before the row cap (used to check whether library_hidden dominates).
     kept_count: usize,
@@ -162,6 +165,7 @@ impl RowModel {
             resolution_hidden: 0,
             season_hidden: 0,
             outcome: None,
+            facts: Vec::new(),
             prepared: None,
             kept_count: 0,
             unhidden: 0,
@@ -319,6 +323,20 @@ impl RowModel {
         };
         if !same {
             *self.matches.get_mut() = None;
+            // Streamed replies can insert before earlier batches. Follow the
+            // listing, not its position, and drop facts for departed rows.
+            let mut previous: HashMap<_, _> = self
+                .outcome
+                .iter()
+                .flat_map(SearchOutcome::listings)
+                .map(|listing| listing.id)
+                .zip(self.facts.drain(..))
+                .collect();
+            self.facts = outcome
+                .iter()
+                .flat_map(SearchOutcome::listings)
+                .map(|listing| previous.remove(&listing.id).unwrap_or_default())
+                .collect();
         }
         self.outcome = outcome;
         self.hidden_reasons.clear();
@@ -342,8 +360,8 @@ impl RowModel {
             return;
         };
         let (mut packs, mut episodes) = (false, false);
-        for release in outcome.releases() {
-            match release_kind(&release.title) {
+        for (release, facts) in outcome.releases().zip(&self.facts) {
+            match *facts.kind.get_or_init(|| release_kind(&release.title)) {
                 Kind::Pack => packs = true,
                 Kind::Episode => episodes = true,
                 _ => {}
@@ -366,7 +384,7 @@ impl RowModel {
             let suspect = move |release: &Release| suspicion(release, schedule, today);
             let in_library = |release: &Release| self.library_match(release).is_some();
             let marked = |release: &Release| self.is_marked(release);
-            filter_listings(
+            filter_with_facts(
                 releases,
                 &Filters {
                     protocol_filter: filters.protocol_filter,
@@ -387,6 +405,7 @@ impl RowModel {
                     prefer_listing: (!self.selected_keys.is_empty())
                         .then_some(&marked as &dyn Fn(&Release) -> bool),
                 },
+                Some(&self.facts),
             )
         };
         use ExclusionReason as Reason;
@@ -451,7 +470,7 @@ impl RowModel {
                 format!("{} not exact episode", grouped(outcome.other_episodes)),
             );
         }
-        let groups = encode_groups(releases, &filtered.kept);
+        let groups = encode_groups(releases, &filtered.kept, &self.facts);
         let show = self.show_limit;
         let over = groups.len().saturating_sub(show);
         if over > 0 {
@@ -737,11 +756,15 @@ type Group = (Option<EncodeIdentity>, Vec<usize>);
 
 /// Group ranked releases (indices into `releases`, in rank order) without
 /// treating ambiguous listings as encodes.
-fn encode_groups(releases: &[&Release], ranked: &[usize]) -> Vec<Group> {
+fn encode_groups(releases: &[&Release], ranked: &[usize], facts: &[ListingFacts]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut by_media: HashMap<EncodeIdentity, usize> = HashMap::new();
     for &i in ranked {
-        match encode_identity(&releases[i].title) {
+        match facts[i]
+            .identity
+            .get_or_init(|| encode_identity(&releases[i].title))
+            .clone()
+        {
             None => groups.push((None, vec![i])),
             Some(media) => match by_media.get(&media) {
                 Some(&at) => groups[at].1.push(i),
@@ -842,7 +865,8 @@ mod tests {
             skipped_indexers: 0,
             other_episodes: 0,
         };
-        let mut replies = indexers.into_iter().zip(replies);
+        // Later replies insert before earlier listings in target order.
+        let mut replies = indexers.into_iter().rev().zip(replies);
         std::array::from_fn(|_| {
             let (indexer, releases) = replies.next().unwrap_or_else(|| unreachable!());
             let answer = IndexerAnswer {
@@ -868,6 +892,34 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 10, 23).unwrap_or_default()
         }));
         model
+    }
+
+    #[test]
+    fn streamed_reordering_and_replacement_match_cold_derivation() {
+        let mut view = model();
+        let mut filters = filters();
+        filters.sort_order = SortOrder::Quality;
+        let [first, both] = streamed([
+            vec![release("Example (2024) 720p WEB-DL ENG", "one", 5, None)],
+            vec![release("Other (2024) 2160p BluRay ENG", "two", 6, None)],
+        ]);
+        let replacement = outcome(
+            vec![
+                release("Other (2024) 480p CAM FRENCH", "two", 100, None),
+                release("Example (2024) 1080p WEB-DL ENG", "one", 7, None),
+            ],
+            true,
+        );
+        for snapshot in [first, both, replacement] {
+            for english in [false, true] {
+                filters.english_only = english;
+                view.derive(Some(snapshot.clone()), &filters);
+                let mut cold = model();
+                cold.derive(Some(snapshot.clone()), &filters);
+                assert_eq!(titles(&view), titles(&cold));
+                assert_eq!(view.foreign_total, cold.foreign_total);
+            }
+        }
     }
 
     // Oracle: test_encode_group_requires_exact_unambiguous_media.
