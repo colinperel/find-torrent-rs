@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use crate::config::{HostDefaults, default_config_path, init_config_file, load_se
 use crate::formatting::{
     confirmation_size_fits, human_size_fits, shared_target_note, terminal_lines, terminal_text,
 };
-use crate::library::{EpisodeIndex, LibraryIndex, LibraryScan, scan_libraries};
+use crate::library::{LibraryScan, scan_libraries};
 use crate::models::{
     GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
 };
@@ -215,29 +216,31 @@ fn run_init_config(ui: &TerminalUi) -> u8 {
     }
 }
 
-fn url_origin(url: &url::Url) -> String {
-    match url.port() {
-        Some(port) => format!("{}://{}:{port}", url.scheme(), url.host_str().unwrap_or("")),
-        None => format!("{}://{}", url.scheme(), url.host_str().unwrap_or("")),
+async fn check_root_with(
+    probe: impl FnOnce() -> bool + Send + 'static,
+    deadline: Duration,
+) -> &'static str {
+    let check = tokio::task::spawn_blocking(probe);
+    match tokio::time::timeout(deadline, check).await {
+        Ok(Ok(true)) => "available",
+        Ok(Ok(false)) | Ok(Err(_)) => "unavailable (not a readable directory)",
+        Err(_) => "timed out",
     }
 }
 
-fn library_availability(configured: bool, available: bool) -> &'static str {
-    if !configured {
-        "not configured"
-    } else if available {
-        "available"
-    } else {
-        "unavailable (not a readable directory)"
-    }
+async fn check_library_root(path: Option<PathBuf>) -> &'static str {
+    let Some(path) = path else {
+        return "not configured";
+    };
+    check_root_with(move || std::fs::read_dir(path).is_ok(), DOCTOR_DEADLINE).await
 }
 
 async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Result<u8> {
     let prowlarr =
         ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
     let config_present = default_config_path().ok().is_some_and(|p| p.is_file());
-    let target_kind = if args.remote { "remote" } else { "loopback" };
-    let origin = url_origin(&settings.base_url);
+    let profile = if args.remote { "remote" } else { "default" };
+    let scheme = settings.base_url.scheme();
     let history_status = if settings.history {
         "enabled"
     } else {
@@ -252,29 +255,14 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
     let can_prompt = if ui.can_prompt() { "yes" } else { "no" };
     let color = if ui.no_color() { "disabled" } else { "enabled" };
 
-    let has_movies = settings.movies_dir.is_some();
-    let has_tv = settings.tv_dir.is_some();
-    let scan_settings = Arc::new(settings);
-    let library_settings = Arc::clone(&scan_settings);
-
-    let (connectivity, library) = tokio::join!(
+    let (connectivity, movies_status, tv_status) = tokio::join!(
         tokio::time::timeout(
             DOCTOR_DEADLINE,
             search_targets(&prowlarr, None, Some(DOCTOR_DEADLINE))
         ),
-        tokio::task::spawn_blocking(move || (
-            library_settings
-                .movies_dir
-                .as_deref()
-                .map(LibraryIndex::scan),
-            library_settings.tv_dir.as_deref().map(EpisodeIndex::scan),
-        ))
+        check_library_root(settings.movies_dir),
+        check_library_root(settings.tv_dir),
     );
-
-    let (movies_ok, tv_ok) =
-        library.map_err(|_| Failure::Operational("library availability check failed".into()))?;
-    let movies_status = library_availability(has_movies, movies_ok.flatten().is_some());
-    let tv_status = library_availability(has_tv, tv_ok.flatten().is_some());
 
     let (prowlarr_status, failure) = match connectivity {
         Ok(Ok(targets)) => {
@@ -304,7 +292,7 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
 
     let report = format!(
         "config.toml: {}\n\
-         target: {target_kind} ({origin})\n\
+         target: profile={profile}, scheme={scheme}\n\
          api_key: configured\n\
          history: {history_status}\n\
          airdates: {airdates_status}\n\
@@ -830,5 +818,19 @@ mod tests {
             teardown_started.elapsed()
         );
         let _ = release_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn doctor_library_root_check_times_out_distinctly() {
+        let (_hold, wait) = mpsc::channel::<()>();
+        let status = check_root_with(
+            move || {
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                true
+            },
+            Duration::from_millis(20),
+        )
+        .await;
+        assert_eq!(status, "timed out");
     }
 }

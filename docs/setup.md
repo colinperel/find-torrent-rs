@@ -51,12 +51,12 @@ Run the diagnostic check:
 find-torrent --doctor
 ```
 
-Pass `--remote` to verify your `remote_url` target instead of loopback:
+Pass `--remote` to verify your `remote_url` target instead of the default profile:
 
 ```sh
 find-torrent --doctor --remote
 ```
 
-`--doctor` checks loaded settings, Prowlarr indexer connectivity (with a 5-second total deadline and usable indexer count), configured library availability, and terminal status without exposing secrets, filesystem paths, or raw upstream errors, and without running searches, grabs, or TVmaze requests.
+`--doctor` checks loaded settings, Prowlarr indexer connectivity (with a 5-second total deadline and usable indexer count), configured library root readability (bounded by the same deadline, without full indexing), and terminal status. Output is shareable: it reports target profile and scheme without exposing host/port, secrets, filesystem paths, or raw upstream errors, and never runs searches, grabs, or TVmaze requests.
 
 > Note: `find-torrent doctor` and `find-torrent config init` (without `--`) remain ordinary search queries.

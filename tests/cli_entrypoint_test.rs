@@ -291,6 +291,10 @@ async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvm
 
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("config.toml: absent"), "{stdout}");
+    assert!(
+        stdout.contains("target: profile=default, scheme=http"),
+        "{stdout}"
+    );
     assert!(stdout.contains("api_key: configured"), "{stdout}");
     assert!(stdout.contains("movies library: available"), "{stdout}");
     assert!(
@@ -306,13 +310,89 @@ async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvm
         "{stdout}"
     );
 
-    // Must never leak API key or filesystem paths.
+    // Must never leak API key, host/port, inferred loopback label, or filesystem paths.
     assert!(!stdout.contains("fixture-key"), "{stdout}");
+    assert!(!stdout.contains(&fake.url), "{stdout}");
+    assert!(!stdout.contains("127.0.0.1"), "{stdout}");
+    assert!(!stdout.contains("loopback"), "{stdout}");
     assert!(!stdout.contains("secret-movies-root"), "{stdout}");
     assert!(!stdout.contains("secret-missing-tv-root"), "{stdout}");
 
     // Only /api/v1/indexer was called: no searches, grabs, or TVmaze lookups.
     assert_eq!(*paths.lock().unwrap(), vec!["/api/v1/indexer"]);
+}
+
+#[test]
+fn doctor_config_errors_never_echo_private_paths_urls_or_keys() {
+    let root = TempDir::new().unwrap();
+    let private_xml = root.path().join("private-secret-prowlarr.xml");
+    let bad_url = "https://private-prowlarr.example.invalid/secret-path?token=abc";
+    let bad_key = "secret\tkey-value";
+
+    let xml_err = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("PROWLARR_CONFIG_XML", &private_xml)
+        .env("NO_COLOR", "1")
+        .args(["--doctor"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(xml_err.status.code(), Some(2));
+    let xml_text = format!(
+        "{}{}",
+        String::from_utf8(xml_err.stdout).unwrap(),
+        String::from_utf8(xml_err.stderr).unwrap()
+    );
+    assert!(xml_text.contains("PROWLARR_CONFIG_XML"), "{xml_text}");
+    assert!(
+        !xml_text.contains("private-secret-prowlarr.xml"),
+        "{xml_text}"
+    );
+
+    let url_err = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("PROWLARR_API_KEY", "fixture-key")
+        .env("PROWLARR_URL", bad_url)
+        .env("NO_COLOR", "1")
+        .args(["--doctor"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(url_err.status.code(), Some(2));
+    let url_text = format!(
+        "{}{}",
+        String::from_utf8(url_err.stdout).unwrap(),
+        String::from_utf8(url_err.stderr).unwrap()
+    );
+    assert!(url_text.contains("PROWLARR_URL"), "{url_text}");
+    assert!(
+        !url_text.contains("private-prowlarr.example.invalid"),
+        "{url_text}"
+    );
+    assert!(!url_text.contains("secret-path"), "{url_text}");
+
+    let key_err = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("PROWLARR_API_KEY", bad_key)
+        .env("NO_COLOR", "1")
+        .args(["--doctor"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(key_err.status.code(), Some(2));
+    let key_text = format!(
+        "{}{}",
+        String::from_utf8(key_err.stdout).unwrap(),
+        String::from_utf8(key_err.stderr).unwrap()
+    );
+    assert!(key_text.contains("PROWLARR_API_KEY"), "{key_text}");
+    assert!(!key_text.contains("key-value"), "{key_text}");
 }
 
 #[tokio::test]
