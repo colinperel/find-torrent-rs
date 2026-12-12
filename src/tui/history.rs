@@ -10,6 +10,7 @@ use std::{
 };
 
 const LIMIT: usize = 200;
+const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
 pub const LOAD_WARNING: &str = "Query history could not be loaded; starting empty.";
 pub const SAVE_WARNING: &str = "Query history could not be saved.";
 
@@ -69,7 +70,7 @@ impl QueryHistory {
 
     pub fn load(path: &Path) -> Result<Self, &'static str> {
         let mut history = Self::default();
-        let data = match fs::read(path) {
+        let data = match crate::state_file::read(path, MAX_HISTORY_BYTES) {
             Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(history),
             Err(_) => return Err(LOAD_WARNING),
@@ -103,6 +104,10 @@ fn save(path: &Path, entries: &[String]) -> io::Result<()> {
     }
     serde_json::to_writer(&mut file, entries)?;
     file.write_all(b"\n")?;
+    // Never replace a good snapshot with one the next session cannot read.
+    if file.as_file().metadata()?.len() > MAX_HISTORY_BYTES {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
@@ -199,6 +204,32 @@ mod tests {
         fs::write(&p, br#"["old", null]"#).unwrap();
         assert_eq!(QueryHistory::load(&p).err(), Some(LOAD_WARNING));
     }
+    #[test]
+    fn history_rejects_oversize_snapshots_without_replacing_the_last_good_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history");
+        save(&path, &["one".into()]).unwrap();
+        let large = ["x".repeat(MAX_HISTORY_BYTES as usize)];
+        assert!(save(&path, &large).is_err());
+        assert_eq!(QueryHistory::load(&path).unwrap().entries(), ["one"]);
+        fs::write(&path, serde_json::to_vec(&large).unwrap()).unwrap();
+        assert_eq!(QueryHistory::load(&path).err(), Some(LOAD_WARNING));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_rejects_a_fifo_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history");
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || tx.send(QueryHistory::load(&path).err()).unwrap());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            Some(LOAD_WARNING)
+        );
+    }
+
     #[test]
     fn blocked_write_only_retains_the_latest_snapshot() {
         let (record, seen) = mpsc::channel();

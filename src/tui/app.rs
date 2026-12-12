@@ -173,7 +173,7 @@ impl App {
                 .map_or(20, |n| n.capped_len(usize::MAX)),
             launch.show.is_some(),
         );
-        Ok(Self {
+        let mut app = Self {
             settings,
             client,
             jobs: Jobs::new(handle),
@@ -206,22 +206,21 @@ impl App {
             chrome: None,
             table: None,
             exiting: false,
-        })
+        };
+        // Read optional local state before the fullscreen owner takes the terminal.
+        if app.settings.history
+            && let Some(path) = &app.settings.history_path
+        {
+            match QueryHistory::load(path) {
+                Ok(h) => app.history = h,
+                Err(message) => app.warn_history(message),
+            }
+        }
+        Ok(app)
     }
 
     pub fn mount(&mut self, area: Rect) -> io::Result<()> {
         self.area = area;
-        if let Some(path) = self
-            .settings
-            .history_path
-            .as_deref()
-            .filter(|_| self.settings.history)
-        {
-            match QueryHistory::load(path) {
-                Ok(h) => self.history = h,
-                Err(message) => self.warn_history(message),
-            }
-        }
         self.jobs
             .scan(&self.settings, self.post_background.clone())?;
         self.probe();

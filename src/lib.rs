@@ -11,6 +11,7 @@ mod magnitude;
 pub mod models;
 mod python;
 pub mod results;
+mod state_file;
 pub mod terminal;
 pub mod titles;
 pub mod tui;

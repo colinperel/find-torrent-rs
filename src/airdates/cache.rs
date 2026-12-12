@@ -118,13 +118,7 @@ impl ScheduleCache {
     /// Load fresh entries from `path`. Missing, oversized, or malformed cache
     /// files are ignored so schedule checks fall back cleanly to TVmaze.
     pub fn load(path: &Path, now: DateTime<Utc>, ttl: Duration) -> Self {
-        let Ok(meta) = fs::metadata(path) else {
-            return Self::default();
-        };
-        if !meta.is_file() || meta.len() > MAX_CACHE_BYTES {
-            return Self::default();
-        }
-        let Ok(data) = fs::read(path) else {
+        let Ok(data) = crate::state_file::read(path, MAX_CACHE_BYTES) else {
             return Self::default();
         };
         let Ok(disk) = serde_json::from_slice::<DiskCache>(&data) else {
