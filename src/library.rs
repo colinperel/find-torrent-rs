@@ -250,14 +250,63 @@ fn scan_episodes(dir: &Path, series: &mut Series, visit_subfolder: bool) {
     }
 }
 
+/// Covered episodes or seasons of a TV release, used to attribute a grabbed
+/// release back to its library show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReleaseCoverage {
+    Episodes {
+        tokens: Vec<String>,
+        episodes: BTreeSet<Episode>,
+    },
+    Seasons {
+        tokens: Vec<String>,
+        seasons: BTreeSet<u32>,
+    },
+}
+
+impl ReleaseCoverage {
+    /// Normalized series tokens of the covered show.
+    pub fn tokens(&self) -> &[String] {
+        match self {
+            Self::Episodes { tokens, .. } | Self::Seasons { tokens, .. } => tokens,
+        }
+    }
+
+    /// True if this release covers the given regular episode.
+    pub fn covers(&self, episode: &Episode) -> bool {
+        match self {
+            Self::Episodes { episodes, .. } => episodes.contains(episode),
+            Self::Seasons { seasons, .. } => u32::try_from(episode.0.as_biguint())
+                .ok()
+                .is_some_and(|season| seasons.contains(&season)),
+        }
+    }
+
+    fn into_tokens(self) -> Vec<String> {
+        match self {
+            Self::Episodes { tokens, .. } | Self::Seasons { tokens, .. } => tokens,
+        }
+    }
+}
+
+/// Series tokens and covered episodes or complete seasons for a TV release
+/// (single episode, multi-episode range, or numbered season pack).
+pub fn release_coverage(title: &str) -> Option<ReleaseCoverage> {
+    let parsed = parsed_title(title);
+    if let Some((tokens, season, numbers)) = release_episodes(parsed) {
+        let episodes = numbers
+            .into_iter()
+            .map(|number| Episode::new(season, number))
+            .collect();
+        return Some(ReleaseCoverage::Episodes { tokens, episodes });
+    }
+    pack_seasons(parsed).map(|(tokens, seasons)| ReleaseCoverage::Seasons { tokens, seasons })
+}
+
 /// Series tokens for a TV release (single episode, multi-episode range, or
 /// season pack), used to attribute a grabbed release back to its library show.
 pub fn release_series_tokens(title: &str) -> Option<Vec<String>> {
-    let parsed = parsed_title(title);
-    if let Some((tokens, _, _)) = release_episodes(parsed) {
-        return Some(tokens);
-    }
-    pack_seasons(parsed).map(|(tokens, _)| tokens)
+    release_coverage(title).map(ReleaseCoverage::into_tokens)
 }
 
 /// Minimum missing frontier episodes in one season before Up Next falls back
@@ -712,8 +761,9 @@ mod tests {
     use std::cell::Cell;
 
     use super::{
-        Episode, UpNextSearchPlan, episode_groups, fit_episode_groups, format_episode_ranges,
-        format_ready_summary, release_series_tokens, up_next_search_plan,
+        Episode, ReleaseCoverage, UpNextSearchPlan, episode_groups, fit_episode_groups,
+        format_episode_ranges, format_ready_summary, release_coverage, release_series_tokens,
+        up_next_search_plan,
     };
 
     #[test]
@@ -772,6 +822,26 @@ mod tests {
             Some(vec!["trio".to_owned()])
         );
         assert_eq!(release_series_tokens("Dune 2021 2160p WEB-DL"), None);
+
+        assert_eq!(
+            release_coverage("Bravo S01E04-E05 1080p ENG"),
+            Some(ReleaseCoverage::Episodes {
+                tokens: vec!["bravo".to_owned()],
+                episodes: [Episode::new(1, 4), Episode::new(1, 5)]
+                    .into_iter()
+                    .collect(),
+            })
+        );
+        assert_eq!(
+            release_coverage("Trio S04-S05 Complete 1080p WEB-DL"),
+            Some(ReleaseCoverage::Seasons {
+                tokens: vec!["trio".to_owned()],
+                seasons: [4, 5].into_iter().collect(),
+            })
+        );
+        assert_eq!(release_coverage("Trio S04 Part 1 1080p WEB-DL"), None);
+        assert_eq!(release_coverage("Trio Complete Series 1080p WEB-DL"), None);
+        assert_eq!(release_coverage("Bravo S01E04a 1080p ENG"), None);
     }
 
     #[test]

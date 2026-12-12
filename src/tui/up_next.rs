@@ -12,7 +12,7 @@
 //! drops the not-yet-started shows and every later reply.
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,8 +34,8 @@ use crate::airdates::{
 use crate::client::ProwlarrClient;
 use crate::formatting::terminal_text;
 use crate::library::{
-    EpisodeProgress, LibraryScan, UpNextSearchPlan, episode_progress, format_episode_ranges,
-    format_ready_summary, up_next_search_plan,
+    EpisodeProgress, LibraryScan, ReleaseCoverage, UpNextSearchPlan, episode_progress,
+    format_episode_ranges, format_ready_summary, up_next_search_plan,
 };
 use crate::models::{Magnitude, category_ids};
 use crate::titles::EpisodeTarget;
@@ -90,7 +90,7 @@ pub struct ShowRow {
     pub progress: Option<EpisodeProgress>,
     pub outcome: Option<SearchOutcome>,
     pub lookup_complete: bool,
-    pub grabbed: bool,
+    pub submitted: BTreeSet<Episode>,
 }
 
 impl ShowRow {
@@ -103,7 +103,7 @@ impl ShowRow {
             progress: None,
             outcome: None,
             lookup_complete: false,
-            grabbed: false,
+            submitted: BTreeSet::new(),
         }
     }
 
@@ -114,27 +114,40 @@ impl ShowRow {
             .map_or(&[], |p| p.ready_episodes.as_slice())
     }
 
-    /// The first aired episode after the owned frontier of a running show.
-    pub fn target(&self) -> Option<&Episode> {
-        self.ready_episodes().first()
+    /// Aired-since-owned episodes not yet submitted for grab this session.
+    pub fn outstanding_ready_episodes(&self) -> Vec<Episode> {
+        self.ready_episodes()
+            .iter()
+            .filter(|ep| !self.submitted.contains(ep))
+            .cloned()
+            .collect()
     }
 
-    /// Search strategy for this show (exact episode, or season fallback when >=3
-    /// episodes in the target season have aired).
+    /// The first outstanding aired episode after the owned frontier of a running show.
+    pub fn target(&self) -> Option<Episode> {
+        self.ready_episodes()
+            .iter()
+            .find(|ep| !self.submitted.contains(ep))
+            .cloned()
+    }
+
+    /// Search strategy for this show's outstanding ready episodes (exact
+    /// episode, or season fallback when >=3 episodes in the target season
+    /// have aired).
     pub fn search_plan(&self) -> Option<UpNextSearchPlan> {
-        up_next_search_plan(self.ready_episodes())
+        up_next_search_plan(&self.outstanding_ready_episodes())
     }
 
     fn is_grabbed(&self) -> bool {
-        self.grabbed && (self.target().is_some() || self.outcome.is_some())
+        !self.submitted.is_empty() && self.target().is_none()
     }
 
     fn is_ready(&self) -> bool {
-        !self.grabbed && self.outcome.is_none() && self.target().is_some()
+        self.outcome.is_none() && self.target().is_some()
     }
 
     fn is_searched(&self) -> bool {
-        self.outcome.is_some() && !self.is_grabbed()
+        self.outcome.is_some() && self.target().is_some()
     }
 
     fn is_ungrabbed_actionable(&self) -> bool {
@@ -164,12 +177,40 @@ impl ShowRow {
         }
     }
 
+    fn mark_grabbed(&mut self, coverage: &ReleaseCoverage) -> bool {
+        if self.tokens != coverage.tokens() {
+            return false;
+        }
+        let covered: Vec<Episode> = self
+            .ready_episodes()
+            .iter()
+            .filter(|ep| coverage.covers(ep))
+            .cloned()
+            .collect();
+        let mut newly_submitted = false;
+        for ep in covered {
+            if self.submitted.insert(ep) {
+                newly_submitted = true;
+            }
+        }
+        if !newly_submitted {
+            return false;
+        }
+        let outstanding = self.outstanding_ready_episodes();
+        if let Some(summary) = format_ready_summary(&outstanding) {
+            // Outstanding ready episodes remain: clear any stale search outcome
+            // so `a` and `Enter` target the remaining episodes.
+            self.outcome = None;
+            self.note = format!("ready {summary}");
+        }
+        true
+    }
+
     fn apply_schedule(
         &mut self,
         schedule: Option<ShowSchedule>,
         progress: Option<EpisodeProgress>,
     ) {
-        let prev_ready: Vec<Episode> = self.ready_episodes().to_vec();
         self.schedule = schedule;
         self.lookup_complete = true;
         // Clear any prior search outcome so `note` and `outcome` never diverge
@@ -177,10 +218,20 @@ impl ShowRow {
         self.outcome = None;
         let mut note = "no unique matching series".to_owned();
         if let (Some(schedule), Some(progress)) = (&self.schedule, progress) {
-            if progress.ready_episodes != prev_ready {
-                self.grabbed = false;
-            }
-            note = if let Some(summary) = format_ready_summary(&progress.ready_episodes) {
+            self.submitted
+                .retain(|ep| progress.ready_episodes.contains(ep));
+            let outstanding: Vec<Episode> = progress
+                .ready_episodes
+                .iter()
+                .filter(|ep| !self.submitted.contains(ep))
+                .cloned()
+                .collect();
+            let ready_for_note = if outstanding.is_empty() && !self.submitted.is_empty() {
+                &progress.ready_episodes
+            } else {
+                &outstanding
+            };
+            note = if let Some(summary) = format_ready_summary(ready_for_note) {
                 format!("ready {summary}")
             } else if schedule.status() != Some("Running") {
                 schedule
@@ -200,7 +251,7 @@ impl ShowRow {
             self.progress = Some(progress);
         } else {
             self.progress = None;
-            self.grabbed = false;
+            self.submitted.clear();
         }
         self.note = note;
     }
@@ -243,6 +294,12 @@ impl ShowRow {
             text.push_span(Span::styled(" · ", MUTED));
             text.push_span(Span::styled(terminal_text(&self.note), note_style));
         }
+        if !self.submitted.is_empty() && !self.is_grabbed() {
+            let submitted: Vec<_> = self.submitted.iter().cloned().collect();
+            let summary = format_episode_ranges(&submitted).join(", ");
+            text.push_span(Span::styled(" · ", MUTED));
+            text.push_span(Span::styled(format!("submitted {summary}"), MUTED));
+        }
         if let Some(progress) = &self.progress {
             let gaps = &progress.backlog;
             if !gaps.is_empty() {
@@ -269,17 +326,20 @@ impl ShowRow {
     fn details(&self) -> Vec<String> {
         let mut body = vec![terminal_text(&self.note)];
         if let Some(progress) = &self.progress {
-            if !progress.ready_episodes.is_empty() {
-                let ready = format_episode_ranges(&progress.ready_episodes).join(", ");
+            let outstanding = self.outstanding_ready_episodes();
+            if !outstanding.is_empty() {
+                let ready = format_episode_ranges(&outstanding).join(", ");
                 body.extend(["".into(), "Ready (aired since last owned)".into()]);
                 let mut line = ready;
-                if matches!(
-                    up_next_search_plan(&progress.ready_episodes),
-                    Some(UpNextSearchPlan::Season { .. })
-                ) {
+                if matches!(self.search_plan(), Some(UpNextSearchPlan::Season { .. })) {
                     line.push_str(" (searches season for packs & episodes)");
                 }
                 body.push(line);
+            }
+            if !self.submitted.is_empty() {
+                let submitted: Vec<_> = self.submitted.iter().cloned().collect();
+                body.extend(["".into(), "Submitted (this session)".into()]);
+                body.push(format_episode_ranges(&submitted).join(", "));
             }
             let gaps: Vec<_> = progress.backlog.iter().map(episode_label).collect();
             body.extend(["".into(), "Older gaps".into()]);
@@ -404,15 +464,13 @@ impl UpNextLibrary {
     fn ready_count(&self) -> usize {
         self.rows
             .iter()
-            .filter(|row| row.target().is_some() && !row.grabbed)
+            .filter(|row| row.target().is_some())
             .count()
     }
 
-    fn mark_grabbed(&mut self, tokens: &[String]) {
+    fn mark_grabbed(&mut self, coverage: &ReleaseCoverage) {
         for row in &mut self.rows {
-            if row.tokens == tokens && (row.target().is_some() || row.outcome.is_some()) {
-                row.grabbed = true;
-            }
+            row.mark_grabbed(coverage);
         }
     }
 
@@ -634,15 +692,16 @@ impl UpNextHost {
         Some(active.ready_count())
     }
 
-    /// Mark a show as grabbed (`✓`) after a successful grab from its results.
-    pub(crate) fn mark_grabbed(&mut self, open: Option<&mut UpNext>, tokens: &[String]) {
+    /// Mark a show's covered ready episodes as grabbed (`✓`) after a successful
+    /// grab from its results.
+    pub(crate) fn mark_grabbed(&mut self, open: Option<&mut UpNext>, coverage: &ReleaseCoverage) {
         if let Some(up_next) = open {
             let prefer = up_next.highlighted_item();
-            up_next.library.mark_grabbed(tokens);
+            up_next.library.mark_grabbed(coverage);
             up_next.sync_highlight(prefer);
         }
         if let Some(cached) = &mut self.cache {
-            cached.mark_grabbed(tokens);
+            cached.mark_grabbed(coverage);
         }
     }
 
@@ -1137,7 +1196,7 @@ impl UpNext {
                 row.schedule = None;
                 row.progress = None;
                 row.outcome = None;
-                row.grabbed = false;
+                row.submitted.clear();
                 row.lookup_complete = false;
                 row.note = error.to_string();
             }
@@ -1294,7 +1353,8 @@ impl UpNext {
                 let previous = self.highlighted_item();
                 let single_search = self.single_search;
                 let row = &mut self.library.rows[index];
-                let summary = format_ready_summary(row.ready_episodes()).unwrap_or_default();
+                let outstanding = row.outstanding_ready_episodes();
+                let summary = format_ready_summary(&outstanding).unwrap_or_default();
                 let is_season = matches!(row.search_plan(), Some(UpNextSearchPlan::Season { .. }));
                 let mut auto_open = None;
                 let mut empty_query = None;
@@ -1347,7 +1407,8 @@ impl UpNext {
                     .map(|f| f.error.clone())
                     .unwrap_or_default();
                 let row = &mut self.library.rows[index];
-                let label = format_ready_summary(row.ready_episodes()).unwrap_or_default();
+                let outstanding = row.outstanding_ready_episodes();
+                let label = format_ready_summary(&outstanding).unwrap_or_default();
                 row.note = format!("{label} · {error}");
                 if single_search {
                     let name = row.name.clone();

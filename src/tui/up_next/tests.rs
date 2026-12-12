@@ -172,9 +172,9 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
             .up_next_ready_count(Some(&library), today(), None),
         Some(2)
     );
-    let alpha_tokens =
-        crate::library::release_series_tokens(&titles[0]).expect("Alpha episode tokens");
-    h.workflows.mark_up_next_grabbed(&alpha_tokens);
+    let alpha_coverage =
+        crate::library::release_coverage(&titles[0]).expect("Alpha episode coverage");
+    h.workflows.mark_up_next_grabbed(&alpha_coverage);
     assert_eq!(
         h.workflows
             .up_next_ready_count(Some(&library), today(), None),
@@ -650,7 +650,9 @@ async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
         h.effects.last(),
         Some(Effect::OpenEpisodeResults(_))
     ));
-    h.workflows.mark_up_next_grabbed(&["alpha".to_owned()]);
+    h.workflows.mark_up_next_grabbed(
+        &crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage"),
+    );
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     assert!(h.text().contains("✓ Alpha") && h.text().contains("grabbed"));
@@ -684,8 +686,12 @@ async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
         .open_up_next(Some(&library), false, today(), None);
     second.press(&[ch('r')]);
     second.until(|h| !checking(h)).await;
-    second.workflows.mark_up_next_grabbed(&["alpha".to_owned()]);
-    second.workflows.mark_up_next_grabbed(&["bravo".to_owned()]);
+    second.workflows.mark_up_next_grabbed(
+        &crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage"),
+    );
+    second.workflows.mark_up_next_grabbed(
+        &crate::library::release_coverage("Bravo S01E04 1080p").expect("bravo coverage"),
+    );
     let both = second.text();
     assert!(
         both.contains("✓ Alpha") && both.contains("✓ Bravo"),
@@ -784,7 +790,9 @@ async fn caught_up_ordinary_grab_does_not_suppress_newly_aired_episode() {
             .up_next_ready_count(Some(&library), today(), None),
         Some(2)
     );
-    h.workflows.mark_up_next_grabbed(&["upcoming".to_owned()]);
+    h.workflows.mark_up_next_grabbed(
+        &crate::library::release_coverage("Upcoming S01E02 1080p").expect("upcoming coverage"),
+    );
 
     // Now S01E05 airs and Shift+R refreshes TVmaze.
     {
@@ -915,9 +923,9 @@ async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details()
 
     // Collapsing Other with `z` while a grabbed row is highlighted keeps the
     // grabbed row selected so Enter opens its cached results instead of toggling Other.
-    failing
-        .workflows
-        .mark_up_next_grabbed(&["alpha".to_owned()]);
+    failing.workflows.mark_up_next_grabbed(
+        &crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage"),
+    );
     failing
         .workflows
         .open_up_next(Some(&library), false, today(), None);
@@ -1033,7 +1041,9 @@ async fn vim_keys_navigate_up_next_and_details_and_reopen_advances_past_grabbed(
     // not Alpha (0) and not grabbed Bravo (2).
     h.press(&[key(KeyCode::Enter)]);
     h.until(|h| !h.workflows.is_open()).await;
-    h.workflows.mark_up_next_grabbed(&["bravo".to_owned()]);
+    h.workflows.mark_up_next_grabbed(
+        &crate::library::release_coverage("Bravo S01E02 1080p").expect("bravo coverage"),
+    );
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     assert_eq!(dialog(&h).highlighted(), 1); // Alpha at 0, Charlie at 1, ✓ Bravo at 2
@@ -1045,5 +1055,131 @@ async fn vim_keys_navigate_up_next_and_details_and_reopen_advances_past_grabbed(
     assert_eq!(
         outcome.releases().next().map(|r| r.title.as_str()),
         Some("Charlie S01E02 1080p ENG")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable() {
+    let fake = Fake::start().await;
+    let root = tempfile::tempdir().expect("library root");
+    {
+        let mut s = fake.state();
+        let dir = root.path().join("Alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Alpha S01E01.mkv"), "").unwrap();
+        s.tvmaze_catalog.push(json!({
+            "id": 1,
+            "name": "Alpha",
+            "status": "Running",
+            "_embedded": {
+                "episodes": [
+                    {"season": 1, "number": 1, "airdate": "2026-10-01"},
+                    {"season": 1, "number": 2, "airdate": "2026-10-08"},
+                    {"season": 1, "number": 3, "airdate": "2026-10-15"},
+                    {"season": 1, "number": 4, "airdate": "2026-10-22"},
+                    {"season": 2, "number": 1, "airdate": "2026-11-01"},
+                ]
+            }
+        }));
+    }
+    let library = rescan(&root);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+
+    // Unrelated, wrong-episode, wrong-season, and ambiguous titles never suppress READY Alpha.
+    for ignored in [
+        "Bravo S01E02 1080p ENG",
+        "Alpha S01E99 1080p ENG",
+        "Alpha S03 Complete 1080p WEB-DL",
+    ] {
+        let cov = crate::library::release_coverage(ignored).expect("valid release grammar");
+        h.workflows.mark_up_next_grabbed(&cov);
+    }
+    assert!(crate::library::release_coverage("Alpha S01 Part 1 1080p").is_none());
+    assert!(crate::library::release_coverage("Alpha Complete Series 1080p").is_none());
+    assert!(crate::library::release_coverage("Alpha S01E02a 1080p").is_none());
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(1)
+    );
+    assert!(h.text().contains("READY Alpha"), "{}", h.text());
+
+    // Multi-episode grab while dialog is open marks S01E02-E03 submitted, leaving S01E04 + S02E01 ready.
+    let multi =
+        crate::library::release_coverage("Alpha S01E02-E03 1080p ENG").expect("multi-episode");
+    h.workflows.mark_up_next_grabbed(&multi);
+    let after_multi = h.text();
+    assert!(
+        after_multi.contains("READY Alpha")
+            && after_multi.contains("S01E04, S02E01 (2 aired)")
+            && after_multi.contains("submitted S01E02–E03"),
+        "{after_multi}"
+    );
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(1)
+    );
+
+    // Schedule details distinguish owned-since-ready from session-submitted episodes.
+    h.press(&[ch('i')]);
+    let details = h.text();
+    assert!(
+        details.contains("Ready (aired since last owned)")
+            && details.contains("S01E04, S02E01")
+            && details.contains("Submitted (this session)")
+            && details.contains("S01E02–E03"),
+        "{details}"
+    );
+    h.press(&[key(KeyCode::Esc)]);
+
+    // Unchanged Shift+R refresh preserves submitted episodes and outstanding ready state.
+    h.press(&[ch('R')]);
+    h.until(|h| !checking(h)).await;
+    let after_refresh = h.text();
+    assert!(
+        after_refresh.contains("READY Alpha") && after_refresh.contains("submitted S01E02–E03"),
+        "{after_refresh}"
+    );
+
+    // `a` searches the next outstanding episode (S01E04), not already-submitted S01E02.
+    let before = fake.search_queries().len();
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(&fake.search_queries()[before..], ["Alpha S01E04"]);
+
+    // Season 1 pack marks S01E04 submitted, leaving S02E01 outstanding and actionable.
+    let s1_pack =
+        crate::library::release_coverage("Alpha S01 Complete 1080p WEB-DL").expect("S01 pack");
+    h.workflows.mark_up_next_grabbed(&s1_pack);
+    let after_s1 = h.text();
+    assert!(
+        after_s1.contains("READY Alpha")
+            && after_s1.contains("ready S02E01")
+            && after_s1.contains("submitted S01E02–E04"),
+        "{after_s1}"
+    );
+    let before_s2 = fake.search_queries().len();
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(&fake.search_queries()[before_s2..], ["Alpha S02E01"]);
+
+    // Season 2 pack covers the final outstanding episode -> ✓ Alpha · grabbed, 0 ready.
+    let s2_pack =
+        crate::library::release_coverage("Alpha S02 Complete 1080p WEB-DL").expect("S02 pack");
+    h.workflows.mark_up_next_grabbed(&s2_pack);
+    let done = h.text();
+    assert!(
+        done.contains("✓ Alpha") && done.contains("grabbed"),
+        "{done}"
+    );
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(0)
     );
 }

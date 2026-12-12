@@ -540,10 +540,10 @@ impl App {
                 Effect::GrabFinished(batch) => {
                     for (row, outcome) in batch.rows().iter().zip(batch.outcomes()) {
                         if matches!(outcome, Some(Ok(())))
-                            && let Some(tokens) =
-                                crate::library::release_series_tokens(&row.release.title)
+                            && let Some(coverage) =
+                                crate::library::release_coverage(&row.release.title)
                         {
-                            self.workflows.mark_up_next_grabbed(&tokens);
+                            self.workflows.mark_up_next_grabbed(&coverage);
                         }
                     }
                     let had_marks = self.rows.has_marks();

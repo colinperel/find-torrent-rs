@@ -266,9 +266,10 @@ impl Workflows {
             .ready_count(self.modals.up_next(), library, today, indexer)
     }
 
-    /// Mark an Up Next show as grabbed (`✓`) after a successful grab.
-    pub fn mark_up_next_grabbed(&mut self, tokens: &[String]) {
-        self.up_next.mark_grabbed(self.modals.up_next_mut(), tokens);
+    /// Mark an Up Next show's covered ready episodes as grabbed (`✓`) after a successful grab.
+    pub fn mark_up_next_grabbed(&mut self, coverage: &crate::library::ReleaseCoverage) {
+        self.up_next
+            .mark_grabbed(self.modals.up_next_mut(), coverage);
     }
 
     /// Any dialog is open: it owns the keys, and the app draws no cursor.

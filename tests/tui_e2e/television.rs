@@ -526,3 +526,109 @@ async fn cached_exact_episode_admits_covering_range_but_not_pack_or_gaps() {
     assert_eq!(fake.raw_search_calls(), searches);
     assert!(fake.posts().is_empty());
 }
+
+#[tokio::test]
+async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_grabs() {
+    let fake = FakeProwlarr::start().await;
+    let root = tempfile::tempdir().unwrap();
+    make_library(root.path());
+    episodes(root.path(), "Alpha", &["S01E01"]);
+    {
+        let mut s = fake.lock();
+        s.tvmaze_catalog.push(json!({
+            "id": 1,
+            "name": "Alpha",
+            "status": "Running",
+            "_embedded": {
+                "episodes": [
+                    {"season": 1, "number": 1, "airdate": "2020-01-01"},
+                    {"season": 1, "number": 2, "airdate": "2020-01-08"},
+                    {"season": 1, "number": 3, "airdate": "2020-01-15"},
+                    {"season": 1, "number": 4, "airdate": "2020-01-22"},
+                    {"season": 1, "number": 5, "airdate": "2020-01-29"}
+                ]
+            }
+        }));
+        s.search_payloads.insert(
+            "1".into(),
+            json!([
+                {"indexerId": 1, "protocol": "torrent", "title": "Alpha S01E02 1080p ENG", "seeders": 30, "guid": "ep2"},
+                {"indexerId": 1, "protocol": "torrent", "title": "Alpha S01 Complete 1080p WEB-DL", "seeders": 20, "guid": "pack"}
+            ]),
+        );
+        s.search_payloads.insert("2".into(), json!([]));
+    }
+
+    let mut driver = TuiDriver::builder(&fake.url)
+        .library_root(root.path())
+        .tvmaze(fake.tvmaze_url())
+        .size(120, 35)
+        .build();
+    visible(&mut driver, "library index ready").await;
+    driver.press_ctrl('n');
+    driver.press_char('r');
+    visible(&mut driver, "Schedule check complete").await;
+    driver.press(Enter);
+    visible(&mut driver, "1 of 2").await;
+    // Season search defaults to packs; press `m` to include episodes too.
+    driver.press_char('m');
+    visible(&mut driver, "Alpha S01E02").await;
+
+    // A failed grab must never mark Alpha grabbed or drop Up Next ready count.
+    fake.lock().fail_grab_guids.insert("ep2".into());
+    driver.press_char('d');
+    driver.press_char('y');
+    driver
+        .until("failed grab", |s| {
+            s.contains("Grab complete with failures") && s.contains("0 grabbed · ✗ 1 failed (Alpha")
+        })
+        .await;
+    let after_fail = driver.paint();
+    assert!(after_fail.contains("Up Next: 1 ready"), "{after_fail}");
+    driver.press(Esc); // close Grab complete with failures modal
+
+    // A successful single-episode grab of S01E02 keeps S01E03-E05 ready and actionable.
+    fake.lock().fail_grab_guids.clear();
+    driver.press_char('d');
+    driver.press_char('y');
+    driver
+        .until("partial grab", |s| {
+            s.contains("1 grabbed") && !s.contains("Grab complete")
+        })
+        .await;
+    let after_partial = driver.paint();
+    assert!(
+        after_partial.contains("Up Next: 1 ready"),
+        "{after_partial}"
+    );
+    driver.press(Esc);
+    let up_next_partial = driver.paint();
+    assert!(
+        up_next_partial.contains("READY Alpha")
+            && up_next_partial.contains("submitted S01E02")
+            && up_next_partial.contains("S01E03–E05"),
+        "{up_next_partial}"
+    );
+
+    // Re-searching Alpha targets remaining S01E03-E05; grabbing S01 Complete finishes all ready episodes.
+    driver.press(Enter);
+    visible(&mut driver, "1 pack hidden").await;
+    driver.press_char('m');
+    visible(&mut driver, "Alpha S01 Complete").await;
+    driver.press_char('k');
+    driver.press_char('d');
+    driver.press_char('y');
+    driver
+        .until("pack grab", |s| {
+            s.contains("1 grabbed") && !s.contains("Grab complete")
+        })
+        .await;
+    let after_pack = driver.paint();
+    assert!(after_pack.contains("Up Next: 0 ready"), "{after_pack}");
+    driver.press(Esc);
+    let up_next_done = driver.paint();
+    assert!(
+        up_next_done.contains("✓ Alpha") && up_next_done.contains("grabbed"),
+        "{up_next_done}"
+    );
+}
