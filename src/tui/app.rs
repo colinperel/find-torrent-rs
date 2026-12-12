@@ -294,6 +294,7 @@ impl App {
     }
     fn restored(&mut self) {
         self.next_derive = None;
+        self.rows.reset_view();
         if matches!(self.session.state(), SessionState::Loaded(_)) {
             self.controls.sync_request(
                 self.session.request(),
@@ -537,13 +538,16 @@ impl App {
                             self.workflows.mark_up_next_grabbed(&tokens);
                         }
                     }
+                    let had_marks = self.rows.has_marks();
                     self.rows.finish_picks(&batch.picks());
                     self.table = None;
                     self.set_status(
                         super::grabbing::grab_result_line(&batch),
                         StatusKind::GrabResult,
                     );
-                    self.notify("picks cleared", false, 2);
+                    if had_marks && !self.rows.has_marks() {
+                        self.notify("picks cleared", false, 2);
+                    }
                     self.sync_spinner();
                 }
                 Effect::Exit => self.exiting = true,

@@ -177,3 +177,112 @@ async fn empty_restricted_search_counts_only_its_indexer_and_stays_loaded_on_res
     assert_eq!(calls[0]["indexerIds"], ["2"]);
     assert!(fake.posts().is_empty());
 }
+
+#[tokio::test]
+async fn cancelling_partial_replacement_discards_marks_and_group_overrides_when_restoring() {
+    let fake = FakeProwlarr::start().await;
+    {
+        let mut state = fake.lock();
+        state.search_payloads.insert(
+            "1".into(),
+            json!([
+                {"title":"Fixture Show S01E02 1080p WEB-DL HIGH","indexerId":1,"guid":"shared-1","protocol":"torrent","seeders":50},
+                {"title":"Fixture Show S01E02 720p WEB-DL LOW","indexerId":2,"guid":"shared-2","protocol":"torrent","seeders":40},
+                {"title":"Alpha.Only.2024.720p.HDTV-x264","indexerId":1,"guid":"alpha-1","protocol":"torrent","seeders":30}
+            ]),
+        );
+        state.search_payloads.insert("2".into(), json!([]));
+    }
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("alpha")
+        .size(160, 40)
+        .build();
+    let initial = landed(&mut driver, "Alpha.Only").await;
+    // The 2-row encode group is dominant and starts auto-expanded (`▾2`).
+    assert!(
+        row(&initial, "HIGH").contains("▾2") && initial.contains("3 of 3"),
+        "{initial}"
+    );
+
+    let hold = Gate::new();
+    {
+        let mut state = fake.lock();
+        state.indexer_gates.insert("2".into(), hold.clone());
+        state.search_payloads.insert(
+            "1".into(),
+            json!([
+                {"title":"Fixture Show S01E02 1080p WEB-DL HIGH","indexerId":1,"guid":"shared-1","protocol":"torrent","seeders":50},
+                {"title":"Fixture Show S01E02 720p WEB-DL LOW","indexerId":2,"guid":"shared-2","protocol":"torrent","seeders":40},
+                {"title":"Beta.Partial.2024.1080p.WEB-x264","indexerId":1,"guid":"beta-1","protocol":"torrent","seeders":20}
+            ]),
+        );
+    }
+    submit(&mut driver, "beta");
+    let partial = visible(&mut driver, "Beta.Partial").await;
+    assert!(partial.contains("Esc cancels"), "{partial}");
+    // Fold the shared encode group and pick Beta.Partial in the pending search.
+    driver.press_char('z');
+    let folded = driver.paint();
+    assert!(
+        row(&folded, "HIGH").contains("▸2") && folded.contains("2 of 3"),
+        "{folded}"
+    );
+    driver.type_text("j ");
+    assert!(row(&driver.paint(), "Beta.Partial").contains('▪'));
+
+    // Esc cancels B and restores A: B's marks and group overrides are discarded.
+    driver.press(Esc);
+    let restored = driver.paint();
+    assert!(query(&restored).contains("alpha"), "{restored}");
+    assert!(restored.contains("Alpha.Only"), "{restored}");
+    assert!(!restored.contains("Beta.Partial"), "{restored}");
+    assert!(!restored.contains('▪'), "{restored}");
+    assert!(
+        row(&restored, "HIGH").contains("▾2") && restored.contains("3 of 3"),
+        "group override leaked:\n{restored}"
+    );
+
+    // `d` grabs A's cursor row instead of reporting picked listings unavailable.
+    driver.press_char('d');
+    let confirm = driver.paint();
+    assert!(
+        confirm.contains("Grab 1 release?"),
+        "expected cursor-row grab confirmation:\n{confirm}"
+    );
+    assert!(
+        !confirm.contains("picked listings unavailable"),
+        "{confirm}"
+    );
+    driver.press(Esc);
+    hold.release();
+}
+
+#[tokio::test]
+async fn failed_replacement_restores_without_stale_marks_and_allows_cursor_grab() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .size(160, 40)
+        .build();
+    landed(&mut driver, "3 of 5").await;
+    driver.press_char(' ');
+    assert!(row(&driver.paint(), "Flagged.Film").contains('▪'));
+
+    fake.set_fail_searches(1);
+    submit(&mut driver, "broken");
+    landed(&mut driver, "HTTP 500").await;
+
+    driver.press(Esc);
+    let restored = driver.paint();
+    assert!(query(&restored).contains("movie"), "{restored}");
+    assert!(restored.contains("3 of 5"), "{restored}");
+    assert!(!restored.contains('▪'), "{restored}");
+
+    driver.press_char('d');
+    let confirm = driver.paint();
+    assert!(confirm.contains("Grab 1 release?"), "{confirm}");
+    assert!(
+        !confirm.contains("picked listings unavailable"),
+        "{confirm}"
+    );
+}

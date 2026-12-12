@@ -281,18 +281,19 @@ async fn grab_progress_can_hide_and_reopen_while_a_search_completes_independentl
     tui.press(KeyCode::Esc);
     grab.release();
     // A running search paints progress in place of the stored result, so
-    // observe completion via its notification. After the search lands, the
-    // newer grab result must be the visible status without another POST.
+    // observe completion via its footer ("d progress" disappears). After the
+    // search lands, the newer grab result must be the visible status without
+    // another POST.
     let completed = tui
         .until("grab done during replacement", |screen| {
-            screen.contains("picks cleared")
+            !screen.contains("d progress")
         })
         .await;
+    assert!(!completed.contains("picks cleared"), "{completed}");
     assert!(
         completed.contains("searching") && tui.footer().contains("cancel search"),
         "{completed}"
     );
-    assert!(!tui.footer().contains("d progress"));
     search.release();
     let landed = tui.wait_loaded().await;
     assert!(landed.contains("2 grabbed"), "{landed}");
@@ -703,10 +704,12 @@ async fn completed_grab_survives_failed_replacement_restore_and_cancel() {
     submit(&mut tui, "replacement");
     assert!(tui.footer().contains("cancel"));
     grab.release();
-    tui.until("foreground completed the grab", |screen| {
-        screen.contains("picks cleared")
-    })
-    .await;
+    let completed = tui
+        .until("foreground completed the grab", |screen| {
+            !screen.contains("d progress")
+        })
+        .await;
+    assert!(!completed.contains("picks cleared"), "{completed}");
     search.release();
     let failure = tui
         .until("replacement failed", |screen| {

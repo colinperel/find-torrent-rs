@@ -257,3 +257,108 @@ async fn shared_grab_target_is_deduplicated_within_each_explicit_batch() {
         );
     }
 }
+
+#[tokio::test]
+async fn overlapping_listing_cancels_replacement_mark_without_disturbing_active_grab() {
+    let fake = FakeProwlarr::start().await;
+    let hash = "AA".repeat(20);
+    let grab_hold = Gate::new();
+    let search_hold = Gate::new();
+    {
+        let mut state = fake.lock();
+        state.grab_gate = Some(grab_hold.clone());
+        state.search_payloads.insert(
+            "1".into(),
+            json!([
+                {"title":"Overlap.Film.2024.1080p","indexerId":1,"guid":"overlap-1","protocol":"torrent","infoHash":hash,"seeders":50}
+            ]),
+        );
+        state.search_payloads.insert("2".into(), json!([]));
+    }
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("alpha")
+        .size(160, 40)
+        .build();
+    landed(&mut driver, "Overlap.Film").await;
+    driver.type_text(" dy");
+    driver.until("grabbing", |s| s.contains("Grabbing…")).await;
+    driver.press(Esc);
+
+    fake.lock()
+        .indexer_gates
+        .insert("2".into(), search_hold.clone());
+    submit(&mut driver, "beta");
+    let partial = visible(&mut driver, "Overlap.Film").await;
+    assert!(partial.contains("esc cancel search"), "{partial}");
+    driver.press_char(' ');
+    assert!(row(&driver.paint(), "Overlap.Film").contains('▪'));
+
+    driver.press(Esc);
+    let restored = driver.paint();
+    assert!(query(&restored).contains("alpha"), "{restored}");
+    assert!(!restored.contains('▪'), "{restored}");
+
+    // Active grab is preserved: `d` opens progress rather than failing on stale marks.
+    driver.press_char('d');
+    assert!(driver.paint().contains("batch keeps running"));
+    driver.press(Esc);
+
+    grab_hold.release();
+    let done = driver
+        .until("grab finished", |s| s.contains("✓ 1 grabbed"))
+        .await;
+    assert!(!done.contains("picks cleared"), "{done}");
+    assert!(row(&done, "Overlap.Film").contains('✓'), "{done}");
+    assert_eq!(fake.posts(), [post(1, "overlap-1")]);
+    search_hold.release();
+}
+
+#[tokio::test]
+async fn picks_cleared_toast_only_shows_when_batch_actually_clears_all_picks() {
+    let fake = FakeProwlarr::start().await;
+    let grab_hold = Gate::new();
+    fake.lock().grab_gate = Some(grab_hold.clone());
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .size(160, 40)
+        .build();
+    landed(&mut driver, "3 of 5").await;
+
+    // 1. Cursor-row grab without `Space` marks does not toast "picks cleared".
+    driver.type_text("dy");
+    driver.until("grabbing", |s| s.contains("Grabbing…")).await;
+    grab_hold.release();
+    let cursor_done = driver
+        .until("cursor grab done", |s| {
+            s.contains("✓ 1 grabbed") && !s.contains("grabbing —")
+        })
+        .await;
+    assert!(!cursor_done.contains("picks cleared"), "{cursor_done}");
+
+    // 2. Picking a second row while the first batch runs leaves marks active, so
+    // finishing the first batch does not toast "picks cleared".
+    let grab_hold_2 = Gate::new();
+    fake.lock().grab_gate = Some(grab_hold_2.clone());
+    driver.type_text(" dy");
+    driver
+        .until("grabbing 2", |s| s.contains("Grabbing…"))
+        .await;
+    driver.press(Esc);
+    driver.press_char(' ');
+    assert!(row(&driver.paint(), "SECOND").contains('▪'));
+    grab_hold_2.release();
+    let partial_done = driver
+        .until("first batch done", |s| {
+            s.contains("✓ 1 grabbed") && !s.contains("d progress")
+        })
+        .await;
+    assert!(!partial_done.contains("picks cleared"), "{partial_done}");
+    assert!(partial_done.contains("1 picked"), "{partial_done}");
+
+    // 3. Finishing a batch that clears all remaining marks toasts "picks cleared".
+    driver.type_text("dy");
+    let full_done = driver
+        .until("remaining pick cleared", |s| s.contains("picks cleared"))
+        .await;
+    assert!(full_done.contains("✓ 1 grabbed"), "{full_done}");
+}
