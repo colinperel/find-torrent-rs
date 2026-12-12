@@ -1,0 +1,93 @@
+# Configuration
+
+For the standalone program the only required setting is how to authenticate
+to Prowlarr. No library, Python environment, database or running download
+client is required to list results. A grab needs an enabled download client
+in Prowlarr.
+
+## Connect
+
+The default server is `http://127.0.0.1:9696/`. Use `PROWLARR_URL` to
+change it. Include the URL base if there is one. Use the final address:
+redirects and system proxies are disabled. Do not put credentials in URLs.
+
+Choose one credential source, in descending precedence:
+
+1. `PROWLARR_API_KEY` supplied through your environment.
+2. `PROWLARR_CONFIG_XML` pointing at a readable Prowlarr config.xml.
+3. A top-level `api_key` in the TOML file below.
+
+An explicitly set but invalid source is an error. Do not paste credentials
+into commands, bug reports or screenshots. If using TOML, create the file
+privately before entering a key: on Unix, group and other users must have
+no permissions on it, even if another source takes precedence.
+
+A non-loopback `PROWLARR_URL` requires `PROWLARR_ALLOW_REMOTE=1`.
+Prefer HTTPS. Non-loopback HTTP also requires
+`PROWLARR_ALLOW_INSECURE_HTTP=1` and exposes credentials to anyone who
+can observe that connection. For an alternate HTTPS endpoint, set
+`remote_url` in TOML and use `--remote` with `PROWLARR_URL` unset. It uses
+the **same credential**; set it only for a trusted endpoint.
+
+## Example
+
+The file is `$XDG_CONFIG_HOME/find-torrent/config.toml`, by default
+`~/.config/find-torrent/config.toml`. All settings are optional. Unknown
+keys are errors. Put top-level keys before the tables.
+
+```toml
+history = true
+airdates = true
+# remote_url = "https://prowlarr.example.invalid/"
+
+[library]
+# movies_dir = "/media/Movies"
+# tv_dir = "/media/TV Shows"
+
+[defaults]
+protocol = "torrent"
+min_seeders = 5
+hide_suspect = true
+hide_in_library = true
+season_only = true
+# max_size = "8GiB"
+# categories = ["movies", 5000]
+# resolution = ["2160p", "1080p"]
+# english_only = true
+# sort = "seeders"
+```
+
+Explicit command-line options override the corresponding defaults.
+`protocol` accepts `torrent`, `usenet` or `any`. Unknown seeder counts
+survive the minimum, but unknown sizes do not survive a maximum. Bare
+sizes mean GiB. Use `--help` for sort orders and units. Leave `sort` unset
+to use mode-specific ranking. The English-only filter defaults on in
+fullscreen and off in the CLI; unknown audio stays eligible in either case.
+`hide_in_library` and `season_only` refine the fullscreen table, not CLI
+output. JSON includes suspect rows with reasons even when hidden in the
+terminal. Do not reuse positions from one search as stable identifiers in
+another.
+
+## Library and privacy
+
+`FIND_TORRENT_MOVIES_DIR` and `FIND_TORRENT_TV_DIR` override the
+corresponding directories, including an empty value to disable one.
+Point them at paths visible to **this client**, not necessarily the paths on
+the server. Movies match immediate `Title (Year)` folders. TV uses series
+folders with episode filenames like `Example Show S01E02.mkv`, directly
+inside or one subdirectory deeper. A movie folder alone counts as a match;
+the scan does not inspect video contents. Press `L` in results to rescan.
+
+Search text goes to Prowlarr. When air dates are enabled, a TV query can
+also send a show name to TVmaze. In Up Next (`Ctrl+N`), `r` checks
+remaining library series names with TVmaze and `R` refreshes them. Opening
+the dialog alone does not send them. Set `airdates = false` to disable
+these lookups and Up Next. This also disables checks for unaired episodes.
+
+The fullscreen UI keeps the last 200 distinct queries in `history` and
+Up Next caches confirmed schedule lookups in `tvmaze-cache.json` for 18
+hours. Both live under `$XDG_STATE_HOME/find-torrent/` (default
+`~/.local/state/find-torrent/`). Set `history = false` to keep query
+recall in memory only. Disabling a feature does not erase prior files.
+To clear state, close all sessions and remove the corresponding file.
+Clipboard links may contain tracker passkeys; keep them private.

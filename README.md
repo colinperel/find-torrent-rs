@@ -6,6 +6,8 @@ With stable Rust (1.99 or newer) and `just` installed, use `just test`, `just li
 
 Prompts are edited by the system's GNU Readline 8.1 or a later 8.x, linked dynamically into the `find-torrent` binary and run in a child process per prompt: install `libreadline-dev` on Debian or Ubuntu, or Homebrew's `readline` on macOS (macOS's own `libreadline` is libedit and is rejected). `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
 
+See [configuration and privacy](docs/configuration.md) for a complete TOML example, library layout, and how to disable history or external lookups.
+
 ## CLI
 
 ```sh
@@ -131,6 +133,13 @@ display is lost, only the input terminal's settings are guaranteed to be
 restored.
 
 ## CLI verification
+
+`just check` runs lint, tests and the library-only check. `just verify` adds
+the release CLI suite. `just bench` measures fullscreen row derivation on
+synthetic snapshots (one cold run followed by increasingly large snapshots
+and local filter/sort changes). Compare repeated runs on the same idle
+machine; these timings exclude network, terminal paint and library I/O.
+See the [distribution checklist](docs/release-readiness.md) before sharing builds.
 
 `just cli` builds the debug binary and runs the 293-check black-box suite.
 `just cli-release` runs the same suite on the release binary. Both use

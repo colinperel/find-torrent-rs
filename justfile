@@ -1,6 +1,17 @@
 test:
     cargo test --locked --workspace
 
+check: lint test
+    cargo check --locked --no-default-features --lib
+
+verify: check cli-release
+
+parity oracle: build
+    python3 -I -B tests/json_parity.py --oracle {{quote(oracle)}}
+
+bench:
+    cargo run --locked --release --example measure_rows
+
 lint:
     cargo fmt --all --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
