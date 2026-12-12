@@ -79,12 +79,17 @@ inside or one subdirectory deeper. A movie folder alone counts as a match;
 the scan does not inspect video contents. Press `L` in results to rescan.
 
 Search text goes to Prowlarr. When air dates are enabled, a TV query can
-also send a show name to TVmaze. In Up Next (`Ctrl+N`), `r` checks
+also send a show name to TVmaze, not the full release title or Prowlarr key.
+Ordinary searches allow five seconds for this optional lookup and continue
+without a schedule if it fails or times out. In Up Next (`Ctrl+N`), `r` checks
 remaining library series names with TVmaze and `R` refreshes them. Opening
 the dialog alone does not send them. Set `airdates = false` to disable
 these lookups and Up Next. This also disables checks for unaired episodes.
 
-The fullscreen UI keeps the last 200 distinct queries in `history` and
+The fullscreen UI keeps the last 200 distinct queries in `history`. If the
+snapshot exceeds 1 MiB, saving fails with a warning and the last saved file
+stays intact. Recall still works in memory.
+
 Up Next caches confirmed schedule lookups in `tvmaze-cache.json` for 18
 hours. Both live under `$XDG_STATE_HOME/find-torrent/` (default
 `~/.local/state/find-torrent/`). Set `history = false` to keep query

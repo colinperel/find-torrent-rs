@@ -1,62 +1,51 @@
-# Setup and Onboarding
+# First-time setup
 
-## 1. Create a starter configuration
+Start with a running Prowlarr instance and at least one enabled indexer.
+You don't need a media library or a download client to list results.
 
-Generate a private starter `config.toml` at `$XDG_CONFIG_HOME/find-torrent/config.toml` (or `~/.config/find-torrent/config.toml`):
+## 1. Connect to Prowlarr
+
+If you already supply credentials through your environment or Prowlarr's
+XML file, skip to step 2. Otherwise, create a starter file:
 
 ```sh
 find-torrent --init-config
 ```
 
-- The file is created exclusively with `0600` permissions on Unix (and refused on non-Unix platforms where `0600` cannot be enforced) and never overwrites an existing `config.toml`.
-- No real credentials are written; credential and path fields start commented out.
+On Unix this prints the file location and creates a private file (mode
+`0600`) without credentials. It never overwrites an existing file. If the
+file already exists, edit it instead. Initialization refuses to write on
+platforms where it cannot enforce private permissions.
 
-## 2. Configure Prowlarr credentials
+Open the file in an editor. Uncomment the top-level `api_key` and enter
+your Prowlarr key there, not on the command line. Keep the file private.
+For credential alternatives, library paths, or a server other than
+`http://127.0.0.1:9696/`, see [configuration](configuration.md).
 
-`find-torrent` resolves your Prowlarr API key in this order:
-
-1. **Environment variable**:
-   ```sh
-   export PROWLARR_API_KEY="your-api-key"
-   ```
-2. **Prowlarr `config.xml`**:
-   ```sh
-   export PROWLARR_CONFIG_XML="/path/to/Prowlarr/config.xml"
-   ```
-   Reads the `<ApiKey>` element from Prowlarr's XML configuration.
-3. **`config.toml`**:
-   Uncomment `api_key = "..."` in your `config.toml`. The file must remain owner-only (`chmod 600`).
-
-## 3. Target URL and remote access
-
-- By default, `find-torrent` connects to `http://127.0.0.1:9696/`.
-- Override with `PROWLARR_URL` (non-loopback URLs require `PROWLARR_ALLOW_REMOTE=1`, and plaintext HTTP to non-loopback hosts also requires `PROWLARR_ALLOW_INSECURE_HTTP=1`).
-- For a remote HTTPS instance, set `remote_url = "https://prowlarr.example.invalid"` in `config.toml` and pass `--remote` (cannot be combined with `PROWLARR_URL`).
-
-## 4. Optional library roots and defaults
-
-Set `[library]` in `config.toml` (or `FIND_TORRENT_MOVIES_DIR` and `FIND_TORRENT_TV_DIR` in the environment) to enable local ownership matching:
-
-```toml
-[library]
-movies_dir = "~/Movies"
-tv_dir = "~/TV Shows"
-```
-
-## 5. Verify your setup
-
-Run the diagnostic check:
+## 2. Check connectivity
 
 ```sh
 find-torrent --doctor
 ```
 
-Pass `--remote` to verify your `remote_url` target instead of the default profile:
+Look for `prowlarr: ok` and a count of usable indexers. If discovery fails,
+check the server address, credential source and enabled indexers. Use
+`--doctor --remote` to check the alternate HTTPS profile.
+
+The report shows profile and scheme, not the host, port, key, library paths
+or raw server errors. It checks indexer discovery and configured library
+roots concurrently, allowing five seconds per check. It does not index
+your media, search for releases, submit grabs or contact TVmaze.
+
+## 3. List releases without grabbing
 
 ```sh
-find-torrent --doctor --remote
+find-torrent ubuntu server --list-only
 ```
 
-`--doctor` checks loaded settings, Prowlarr indexer connectivity (with a 5-second total deadline and usable indexer count), configured library root readability (bounded by the same deadline, without full indexing), and terminal status. Output is shareable: it reports target profile and scheme without exposing host/port, secrets, filesystem paths, or raw upstream errors, and never runs searches, grabs, or TVmaze requests.
+This sends the query to Prowlarr and prints matching releases without a
+selection prompt. If you see no matches, check your indexers and
+[filter defaults](configuration.md#example).
 
-> Note: `find-torrent doctor` and `find-torrent config init` (without `--`) remain ordinary search queries.
+Use the leading dashes for setup commands. `find-torrent doctor` and
+`find-torrent config init` are ordinary searches.

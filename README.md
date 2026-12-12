@@ -2,11 +2,25 @@
 
 A standalone Rust terminal client for searching Prowlarr and selecting releases to grab. This private crate is not published to a registry.
 
-With stable Rust (1.99 or newer) and `just` installed, use `just test`, `just lint`, and `just build` to run the workspace tests (unit, domain, config/HTTP, `TestBackend` TUI, and terminal/PTY suites), check formatting and Clippy, and build the release binary at `target/release/find-torrent`. To install the release binary into Cargo's bin directory (`~/.cargo/bin`), run `cargo install --path . --locked`.
+## Install from source
 
-Prompts are edited by the system's GNU Readline 8.1 or a later 8.x, linked dynamically into the `find-torrent` binary and run in a child process per prompt: install `libreadline-dev` on Debian or Ubuntu, or Homebrew's `readline` on macOS (macOS's own `libreadline` is libedit and is rejected). `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
+Use stable Rust 1.99 or newer and GNU Readline 8.1–8.x. On Debian or
+Ubuntu install `libreadline-dev`; on macOS install Homebrew's `readline`.
+From this checkout, install into Cargo's bin directory (usually `~/.cargo/bin`):
 
-See [configuration and privacy](docs/configuration.md) for a complete TOML example, library layout, and how to disable history or external lookups.
+```sh
+cargo install --path . --locked
+```
+
+Follow [first-time setup](docs/setup.md) to configure Prowlarr and check
+connectivity with `find-torrent --doctor`. Already configured? Skip setup
+and try a [list-only search](#cli).
+
+The binary links GNU Readline dynamically and runs a child process per
+prompt. macOS's built-in libedit is not supported.
+`FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
+
+See [configuration and privacy](docs/configuration.md) for a TOML example, library layout, and how to disable history or external lookups.
 
 ## CLI
 
@@ -139,8 +153,11 @@ restored.
 
 ## CLI verification
 
-`just check` runs lint, tests and the library-only check. `just verify` adds
-the release CLI suite. `just bench` measures fullscreen row derivation on
+Install `just` to run the local gates. `just build` produces
+`target/release/find-torrent`. `just check` runs formatting, Clippy,
+workspace tests (including terminal and PTY tests) and the library-only check. `just verify` adds
+the release CLI suite. CI mirrors `just verify` on Linux and macOS.
+`just bench` measures fullscreen row derivation on
 synthetic snapshots (one cold run followed by increasingly large snapshots
 and local filter/sort changes). Compare repeated runs on the same idle
 machine; these timings exclude network, terminal paint and library I/O.
@@ -159,18 +176,16 @@ To compare release JSON and actual requests against a read-only checkout of
 the Python oracle with its development environment installed:
 
 ```sh
-just build
-python3 -I -B tests/json_parity.py --oracle /path/to/find-torrent
+just parity /path/to/find-torrent
 ```
 
 ## Configuration and requests
 
-The standalone configuration starts with Prowlarr at `http://127.0.0.1:9696/`.
-Supply the key through `PROWLARR_API_KEY`, an explicitly named
-`PROWLARR_CONFIG_XML`, or `api_key` in
-`$XDG_CONFIG_HOME/find-torrent/config.toml` (normally
-`~/.config/find-torrent/config.toml`). Use `chmod 600` for a TOML file
-containing a key. A broken explicit XML path is an error, not a fallback.
+See [configuration and privacy](docs/configuration.md) for credential
+precedence, remote access and optional lookups. Neither service follows
+redirects or uses ambient proxies. A grab whose delivery is uncertain is
+not replayed: check Prowlarr history before attempting it again.
+
 The credential loader pins `expat` 0.1.0-beta.2, a pure Rust port, for
 namespace-aware validation and to refuse external identifiers and internal
 subsets before processing them. A bare `DOCTYPE` is allowed. The parser
@@ -181,18 +196,11 @@ Host applications can pass `find_torrent::config::HostDefaults` to
 `load_settings` to provide an optional Prowlarr XML path and a media root
 containing `Movies` and `TV Shows`. No Python adapter is needed.
 
-A non-loopback `PROWLARR_URL` requires `PROWLARR_ALLOW_REMOTE=1`;
-plaintext HTTP there additionally requires `PROWLARR_ALLOW_INSECURE_HTTP=1`.
-The separate remote profile uses an HTTPS `remote_url` in TOML and cannot
-be combined with `PROWLARR_URL`. Neither service follows redirects or
-uses ambient proxies. A grab whose delivery is uncertain is not replayed:
-check Prowlarr history before attempting it again.
-
-The optional TVmaze lookup sends the show name, not the release title or
-Prowlarr key. Set `airdates = false` in TOML to turn it off. A missing,
-ambiguous or unavailable schedule does not block an ordinary release search.
-
 ## Differences from the Python version
+
+Rust rejects results that name an indexer outside the requested IDs.
+Python accepts them. This prevents a restricted search from submitting a
+grab to the wrong indexer.
 
 By default a search ranks releases with only known non-English audio last.
 Unlike the Python version, it does not promote explicit English over unknown
