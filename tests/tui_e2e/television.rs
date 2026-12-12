@@ -632,3 +632,97 @@ async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_g
         "{up_next_done}"
     );
 }
+
+#[tokio::test]
+async fn pending_grab_completing_during_up_next_search_cancels_stale_exact_search_and_keeps_queue()
+{
+    let fake = FakeProwlarr::start().await;
+    let root = tempfile::tempdir().unwrap();
+    make_library(root.path());
+    episodes(root.path(), "Alpha", &["S01E01"]);
+    episodes(root.path(), "Bravo", &["S01E01"]);
+    {
+        let mut s = fake.lock();
+        s.tvmaze_catalog.push(json!({
+            "id": 1,
+            "name": "Alpha",
+            "status": "Running",
+            "_embedded": {
+                "episodes": [
+                    {"season": 1, "number": 1, "airdate": "2020-01-01"},
+                    {"season": 1, "number": 2, "airdate": "2020-01-08"},
+                    {"season": 1, "number": 3, "airdate": "2020-01-15"}
+                ]
+            }
+        }));
+        s.tvmaze_catalog.push(json!({
+            "id": 2,
+            "name": "Bravo",
+            "status": "Running",
+            "_embedded": {
+                "episodes": [
+                    {"season": 1, "number": 1, "airdate": "2020-01-01"},
+                    {"season": 1, "number": 2, "airdate": "2020-01-08"}
+                ]
+            }
+        }));
+        s.search_payloads.insert(
+            "1".into(),
+            json!([
+                {"indexerId": 1, "protocol": "torrent", "title": "Alpha S01E02 1080p ENG", "seeders": 30, "guid": "a2"},
+                {"indexerId": 1, "protocol": "torrent", "title": "Alpha S01E03 1080p ENG", "seeders": 25, "guid": "a3"},
+                {"indexerId": 1, "protocol": "torrent", "title": "Bravo S01E02 1080p ENG", "seeders": 20, "guid": "b2"}
+            ]),
+        );
+        s.search_payloads.insert("2".into(), json!([]));
+    }
+
+    let mut driver = TuiDriver::builder(&fake.url)
+        .library_root(root.path())
+        .tvmaze(fake.tvmaze_url())
+        .size(120, 35)
+        .build();
+    visible(&mut driver, "library index ready").await;
+
+    // Start an ordinary search for Alpha S01E02, then confirm a grab held by grab_gate.
+    driver.type_text("Alpha S01E02");
+    driver.press(Enter);
+    visible(&mut driver, "Alpha S01E02 ENG").await;
+    let grab_hold = Gate::new();
+    fake.lock().grab_gate = Some(grab_hold.clone());
+    driver.press_char('d');
+    driver.press_char('y');
+    driver.press(Esc); // hide GrabProgress while grab is in flight
+
+    // Open Up Next, check dates, and start `a` (Alpha S01E02 first, Bravo S01E02 queued)
+    // while search_gate holds the Alpha S01E02 search in flight.
+    driver.press_ctrl('n');
+    driver.press_char('r');
+    visible(&mut driver, "Schedule check complete").await;
+    let search_hold = Gate::new();
+    fake.lock().search_gate = Some(search_hold.clone());
+    driver.press_char('a');
+    recorded("Alpha S01E02 search in flight", || {
+        fake.search_queries().iter().any(|q| q == "Alpha S01E02")
+            && fake.raw_search_calls().len() >= 4
+    })
+    .await;
+
+    // Complete the pending Alpha S01E02 grab while Alpha S01E02 search is in flight.
+    // The stale Alpha S01E02 search must be cancelled and replaced by Alpha S01E03,
+    // and Bravo S01E02 in the queue must still run.
+    grab_hold.release();
+    visible(&mut driver, "Alpha S01E03").await;
+    search_hold.release();
+    visible(&mut driver, "Search complete").await;
+
+    let queries = fake.search_queries();
+    assert!(
+        queries.iter().any(|q| q == "Alpha S01E03") && queries.iter().any(|q| q == "Bravo S01E02"),
+        "expected Alpha S01E03 and queued Bravo S01E02 to run: {queries:?}"
+    );
+    // Opening Alpha's cached result must show Alpha S01E03 (not Alpha S01E02 relabeled as S01E03).
+    driver.press(Enter);
+    let opened = visible(&mut driver, "Alpha S01E03 ENG").await;
+    assert!(!opened.contains("Alpha S01E02 ENG"), "{opened}");
+}

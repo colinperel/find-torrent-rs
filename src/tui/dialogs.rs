@@ -267,9 +267,9 @@ impl Workflows {
     }
 
     /// Mark an Up Next show's covered ready episodes as grabbed (`✓`) after a successful grab.
-    pub fn mark_up_next_grabbed(&mut self, coverage: &crate::library::ReleaseCoverage) {
+    pub fn mark_up_next_grabbed(&mut self, coverages: &[crate::library::ReleaseCoverage]) {
         self.up_next
-            .mark_grabbed(self.modals.up_next_mut(), coverage);
+            .mark_grabbed(self.modals.up_next_mut(), coverages);
     }
 
     /// Any dialog is open: it owns the keys, and the app draws no cursor.

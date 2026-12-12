@@ -538,13 +538,15 @@ impl App {
                 Effect::GrabStarted => self.sync_spinner(),
                 Effect::GrabProgressed => self.table = None,
                 Effect::GrabFinished(batch) => {
-                    for (row, outcome) in batch.rows().iter().zip(batch.outcomes()) {
-                        if matches!(outcome, Some(Ok(())))
-                            && let Some(coverage) =
-                                crate::library::release_coverage(&row.release.title)
-                        {
-                            self.workflows.mark_up_next_grabbed(&coverage);
-                        }
+                    let coverages: Vec<_> = batch
+                        .rows()
+                        .iter()
+                        .zip(batch.outcomes())
+                        .filter(|(_, outcome)| matches!(outcome, Some(Ok(()))))
+                        .filter_map(|(row, _)| crate::library::release_coverage(&row.release.title))
+                        .collect();
+                    if !coverages.is_empty() {
+                        self.workflows.mark_up_next_grabbed(&coverages);
                     }
                     let had_marks = self.rows.has_marks();
                     self.rows.finish_picks(&batch.picks());

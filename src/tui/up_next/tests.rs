@@ -174,7 +174,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     );
     let alpha_coverage =
         crate::library::release_coverage(&titles[0]).expect("Alpha episode coverage");
-    h.workflows.mark_up_next_grabbed(&alpha_coverage);
+    h.workflows.mark_up_next_grabbed(&[alpha_coverage]);
     assert_eq!(
         h.workflows
             .up_next_ready_count(Some(&library), today(), None),
@@ -650,9 +650,9 @@ async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
         h.effects.last(),
         Some(Effect::OpenEpisodeResults(_))
     ));
-    h.workflows.mark_up_next_grabbed(
-        &crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage"),
-    );
+    h.workflows.mark_up_next_grabbed(&[
+        crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage")
+    ]);
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     assert!(h.text().contains("✓ Alpha") && h.text().contains("grabbed"));
@@ -686,12 +686,16 @@ async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
         .open_up_next(Some(&library), false, today(), None);
     second.press(&[ch('r')]);
     second.until(|h| !checking(h)).await;
-    second.workflows.mark_up_next_grabbed(
-        &crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage"),
-    );
-    second.workflows.mark_up_next_grabbed(
-        &crate::library::release_coverage("Bravo S01E04 1080p").expect("bravo coverage"),
-    );
+    second
+        .workflows
+        .mark_up_next_grabbed(&[
+            crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage")
+        ]);
+    second
+        .workflows
+        .mark_up_next_grabbed(&[
+            crate::library::release_coverage("Bravo S01E04 1080p").expect("bravo coverage")
+        ]);
     let both = second.text();
     assert!(
         both.contains("✓ Alpha") && both.contains("✓ Bravo"),
@@ -790,9 +794,9 @@ async fn caught_up_ordinary_grab_does_not_suppress_newly_aired_episode() {
             .up_next_ready_count(Some(&library), today(), None),
         Some(2)
     );
-    h.workflows.mark_up_next_grabbed(
-        &crate::library::release_coverage("Upcoming S01E02 1080p").expect("upcoming coverage"),
-    );
+    h.workflows.mark_up_next_grabbed(&[
+        crate::library::release_coverage("Upcoming S01E02 1080p").expect("upcoming coverage")
+    ]);
 
     // Now S01E05 airs and Shift+R refreshes TVmaze.
     {
@@ -923,9 +927,11 @@ async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details()
 
     // Collapsing Other with `z` while a grabbed row is highlighted keeps the
     // grabbed row selected so Enter opens its cached results instead of toggling Other.
-    failing.workflows.mark_up_next_grabbed(
-        &crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage"),
-    );
+    failing
+        .workflows
+        .mark_up_next_grabbed(&[
+            crate::library::release_coverage("Alpha S01E04 1080p").expect("alpha coverage")
+        ]);
     failing
         .workflows
         .open_up_next(Some(&library), false, today(), None);
@@ -1041,9 +1047,9 @@ async fn vim_keys_navigate_up_next_and_details_and_reopen_advances_past_grabbed(
     // not Alpha (0) and not grabbed Bravo (2).
     h.press(&[key(KeyCode::Enter)]);
     h.until(|h| !h.workflows.is_open()).await;
-    h.workflows.mark_up_next_grabbed(
-        &crate::library::release_coverage("Bravo S01E02 1080p").expect("bravo coverage"),
-    );
+    h.workflows.mark_up_next_grabbed(&[
+        crate::library::release_coverage("Bravo S01E02 1080p").expect("bravo coverage")
+    ]);
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     assert_eq!(dialog(&h).highlighted(), 1); // Alpha at 0, Charlie at 1, ✓ Bravo at 2
@@ -1096,7 +1102,7 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
         "Alpha S03 Complete 1080p WEB-DL",
     ] {
         let cov = crate::library::release_coverage(ignored).expect("valid release grammar");
-        h.workflows.mark_up_next_grabbed(&cov);
+        h.workflows.mark_up_next_grabbed(&[cov]);
     }
     assert!(crate::library::release_coverage("Alpha S01 Part 1 1080p").is_none());
     assert!(crate::library::release_coverage("Alpha Complete Series 1080p").is_none());
@@ -1108,10 +1114,19 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
     );
     assert!(h.text().contains("READY Alpha"), "{}", h.text());
 
+    // Sparse run Alpha S01E02E04 must leave S01E03 (and S02E01) actionable; reversed S01E04-E02 leaves E02..E03.
+    let sparse =
+        crate::library::release_coverage("Alpha S01E02E04 1080p ENG").expect("sparse coverage");
+    assert!(!sparse.covers(&crate::airdates::Episode::new(1, 3)));
+    let reversed =
+        crate::library::release_coverage("Alpha S01E04-E02 1080p ENG").expect("reversed coverage");
+    assert!(!reversed.covers(&crate::airdates::Episode::new(1, 2)));
+    assert!(!reversed.covers(&crate::airdates::Episode::new(1, 3)));
+
     // Multi-episode grab while dialog is open marks S01E02-E03 submitted, leaving S01E04 + S02E01 ready.
     let multi =
         crate::library::release_coverage("Alpha S01E02-E03 1080p ENG").expect("multi-episode");
-    h.workflows.mark_up_next_grabbed(&multi);
+    h.workflows.mark_up_next_grabbed(&[multi]);
     let after_multi = h.text();
     assert!(
         after_multi.contains("READY Alpha")
@@ -1155,7 +1170,7 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
     // Season 1 pack marks S01E04 submitted, leaving S02E01 outstanding and actionable.
     let s1_pack =
         crate::library::release_coverage("Alpha S01 Complete 1080p WEB-DL").expect("S01 pack");
-    h.workflows.mark_up_next_grabbed(&s1_pack);
+    h.workflows.mark_up_next_grabbed(&[s1_pack]);
     let after_s1 = h.text();
     assert!(
         after_s1.contains("READY Alpha")
@@ -1168,18 +1183,107 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
     h.until(|h| !dialog(h).busy()).await;
     assert_eq!(&fake.search_queries()[before_s2..], ["Alpha S02E01"]);
 
-    // Season 2 pack covers the final outstanding episode -> ✓ Alpha · grabbed, 0 ready.
+    // Season 2 pack covers the final outstanding episode -> ✓ Alpha · grabbed, 0 ready,
+    // idle dialog status updates to `0 ready`, and completed row/details no longer say `ready S02E01`.
     let s2_pack =
         crate::library::release_coverage("Alpha S02 Complete 1080p WEB-DL").expect("S02 pack");
-    h.workflows.mark_up_next_grabbed(&s2_pack);
+    h.workflows.mark_up_next_grabbed(&[s2_pack]);
     let done = h.text();
     assert!(
-        done.contains("✓ Alpha") && done.contains("grabbed"),
+        done.contains("✓ Alpha")
+            && done.contains("grabbed")
+            && done.contains("0 ready")
+            && !done.contains("ready S02E01"),
         "{done}"
+    );
+    h.press(&[ch('i')]);
+    let done_details = h.text();
+    assert!(
+        !done_details.contains("ready S02E01") && done_details.contains("Submitted (this session)"),
+        "{done_details}"
+    );
+    h.press(&[key(KeyCode::Esc)]);
+
+    // Unchanged Shift+R refresh on a completed row also keeps `submitted`, not `ready`.
+    h.press(&[ch('R')]);
+    h.until(|h| !checking(h)).await;
+    let refreshed_done = h.text();
+    assert!(
+        refreshed_done.contains("✓ Alpha")
+            && refreshed_done.contains("grabbed")
+            && !refreshed_done.contains("ready S02E01"),
+        "{refreshed_done}"
     );
     assert_eq!(
         h.workflows
             .up_next_ready_count(Some(&library), today(), None),
         Some(0)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_single_grabs_covering_all_ready_episodes_retains_cached_season_outcome() {
+    let fake = Fake::start().await;
+    let root = tempfile::tempdir().expect("library root");
+    {
+        let mut s = fake.state();
+        let dir = root.path().join("Alpha");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Alpha S01E01.mkv"), "").unwrap();
+        s.tvmaze_catalog.push(json!({
+            "id": 1,
+            "name": "Alpha",
+            "status": "Running",
+            "_embedded": {
+                "episodes": [
+                    {"season": 1, "number": 1, "airdate": "2026-10-01"},
+                    {"season": 1, "number": 2, "airdate": "2026-10-08"},
+                    {"season": 1, "number": 3, "airdate": "2026-10-15"},
+                    {"season": 1, "number": 4, "airdate": "2026-10-22"},
+                ]
+            }
+        }));
+        s.search_payloads.insert(
+            1,
+            vec![json!({"indexerId": 1, "protocol": "torrent", "title": "Alpha S01 Complete 1080p", "guid": "s1", "seeders": 20})],
+        );
+    }
+    let library = rescan(&root);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+
+    // Enter searches season fallback (Alpha S01) and caches the season outcome.
+    h.press(&[key(KeyCode::Enter)]);
+    h.until(|h| !h.workflows.is_open()).await;
+    assert!(matches!(
+        h.effects.last(),
+        Some(Effect::OpenEpisodeResults(_))
+    ));
+
+    // Three single-episode grabs in one batch covering E02-E04 collectively mark Alpha
+    // grabbed while retaining the cached season outcome for Enter.
+    let batch_coverages = [
+        crate::library::release_coverage("Alpha S01E02 1080p").unwrap(),
+        crate::library::release_coverage("Alpha S01E03 1080p").unwrap(),
+        crate::library::release_coverage("Alpha S01E04 1080p").unwrap(),
+    ];
+    h.workflows.mark_up_next_grabbed(&batch_coverages);
+    let before = fake.search_queries().len();
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    assert!(h.text().contains("✓ Alpha") && h.text().contains("grabbed"));
+    h.press(&[key(KeyCode::Enter)]);
+    assert!(!h.workflows.is_open());
+    assert!(matches!(
+        h.effects.last(),
+        Some(Effect::OpenEpisodeResults(_))
+    ));
+    assert_eq!(
+        fake.search_queries().len(),
+        before,
+        "Enter on ✓ Alpha should reuse cached season outcome without searching again"
     );
 }

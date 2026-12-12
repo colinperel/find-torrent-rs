@@ -67,6 +67,17 @@ pub fn episode_label(Episode(season, number): &Episode) -> String {
     format!("S{:0>2}E{:0>2}", season.to_string(), number.to_string())
 }
 
+fn same_search_target(a: &UpNextSearchPlan, b: &UpNextSearchPlan) -> bool {
+    match (a, b) {
+        (UpNextSearchPlan::Episode(a), UpNextSearchPlan::Episode(b)) => a == b,
+        (
+            UpNextSearchPlan::Season { season: a, .. },
+            UpNextSearchPlan::Season { season: b, .. },
+        ) => a == b,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum OtherOrder {
     CaughtUp,
@@ -177,14 +188,15 @@ impl ShowRow {
         }
     }
 
-    fn mark_grabbed(&mut self, coverage: &ReleaseCoverage) -> bool {
-        if self.tokens != coverage.tokens() {
-            return false;
-        }
+    fn mark_grabbed(&mut self, coverages: &[ReleaseCoverage]) -> bool {
         let covered: Vec<Episode> = self
             .ready_episodes()
             .iter()
-            .filter(|ep| coverage.covers(ep))
+            .filter(|ep| {
+                coverages
+                    .iter()
+                    .any(|cov| cov.tokens() == self.tokens && cov.covers(ep))
+            })
             .cloned()
             .collect();
         let mut newly_submitted = false;
@@ -202,6 +214,10 @@ impl ShowRow {
             // so `a` and `Enter` target the remaining episodes.
             self.outcome = None;
             self.note = format!("ready {summary}");
+        } else if self.outcome.is_none() {
+            let submitted: Vec<_> = self.submitted.iter().cloned().collect();
+            let summary = format_episode_ranges(&submitted).join(", ");
+            self.note = format!("submitted {summary}");
         }
         true
     }
@@ -226,13 +242,12 @@ impl ShowRow {
                 .filter(|ep| !self.submitted.contains(ep))
                 .cloned()
                 .collect();
-            let ready_for_note = if outstanding.is_empty() && !self.submitted.is_empty() {
-                &progress.ready_episodes
-            } else {
-                &outstanding
-            };
-            note = if let Some(summary) = format_ready_summary(ready_for_note) {
+            note = if let Some(summary) = format_ready_summary(&outstanding) {
                 format!("ready {summary}")
+            } else if !self.submitted.is_empty() {
+                let submitted: Vec<_> = self.submitted.iter().cloned().collect();
+                let summary = format_episode_ranges(&submitted).join(", ");
+                format!("submitted {summary}")
             } else if schedule.status() != Some("Running") {
                 schedule
                     .status()
@@ -468,9 +483,9 @@ impl UpNextLibrary {
             .count()
     }
 
-    fn mark_grabbed(&mut self, coverage: &ReleaseCoverage) {
+    fn mark_grabbed(&mut self, coverages: &[ReleaseCoverage]) {
         for row in &mut self.rows {
-            row.mark_grabbed(coverage);
+            row.mark_grabbed(coverages);
         }
     }
 
@@ -694,14 +709,43 @@ impl UpNextHost {
 
     /// Mark a show's covered ready episodes as grabbed (`✓`) after a successful
     /// grab from its results.
-    pub(crate) fn mark_grabbed(&mut self, open: Option<&mut UpNext>, coverage: &ReleaseCoverage) {
+    pub(crate) fn mark_grabbed(
+        &mut self,
+        open: Option<&mut UpNext>,
+        coverages: &[ReleaseCoverage],
+    ) {
         if let Some(up_next) = open {
             let prefer = up_next.highlighted_item();
-            up_next.library.mark_grabbed(coverage);
+            let before_ready = up_next.library.ready_count();
+            let current = up_next.current;
+            let prev_plan = current.and_then(|i| up_next.library.rows[i].search_plan());
+            up_next.library.mark_grabbed(coverages);
+            if let Some(index) = current {
+                let row = &up_next.library.rows[index];
+                let new_plan = row.search_plan();
+                let invalidated = prev_plan.as_ref().is_some_and(|prev| {
+                    new_plan
+                        .as_ref()
+                        .is_none_or(|next| !same_search_target(prev, next))
+                });
+                if invalidated {
+                    let still_ready = row.is_ready();
+                    up_next.search.cancel();
+                    up_next.current = None;
+                    if still_ready {
+                        up_next.queue.push_front(index);
+                    }
+                    up_next.start_next();
+                }
+            }
+            let after_ready = up_next.library.ready_count();
+            if !up_next.busy() && before_ready != after_ready {
+                up_next.status = format!("{after_ready} ready · r checks remaining · R refreshes");
+            }
             up_next.sync_highlight(prefer);
         }
         if let Some(cached) = &mut self.cache {
-            cached.mark_grabbed(coverage);
+            cached.mark_grabbed(coverages);
         }
     }
 

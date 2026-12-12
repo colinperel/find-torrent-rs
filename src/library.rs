@@ -293,12 +293,13 @@ impl ReleaseCoverage {
 /// (single episode, multi-episode range, or numbered season pack).
 pub fn release_coverage(title: &str) -> Option<ReleaseCoverage> {
     let parsed = parsed_title(title);
-    if let Some((tokens, season, numbers)) = release_episodes(parsed) {
-        let episodes = numbers
+    if let Some((tokens, season, _)) = release_episodes(parsed) {
+        let episodes = indexed_episodes(parsed)
             .into_iter()
-            .map(|number| Episode::new(season, number))
-            .collect();
-        return Some(ReleaseCoverage::Episodes { tokens, episodes });
+            .filter(|(ep_season, _)| *ep_season == season)
+            .map(|(_, number)| Episode::new(season, number))
+            .collect::<BTreeSet<_>>();
+        return (!episodes.is_empty()).then_some(ReleaseCoverage::Episodes { tokens, episodes });
     }
     pack_seasons(parsed).map(|(tokens, seasons)| ReleaseCoverage::Seasons { tokens, seasons })
 }
@@ -842,6 +843,23 @@ mod tests {
         assert_eq!(release_coverage("Trio S04 Part 1 1080p WEB-DL"), None);
         assert_eq!(release_coverage("Trio Complete Series 1080p WEB-DL"), None);
         assert_eq!(release_coverage("Bravo S01E04a 1080p ENG"), None);
+        // Sparse and reversed runs validate cleanly but attribute only explicitly indexed episodes.
+        assert_eq!(
+            release_coverage("Bravo S01E02E04 1080p ENG"),
+            Some(ReleaseCoverage::Episodes {
+                tokens: vec!["bravo".to_owned()],
+                episodes: [Episode::new(1, 2), Episode::new(1, 4)]
+                    .into_iter()
+                    .collect(),
+            })
+        );
+        assert_eq!(
+            release_coverage("Bravo S01E05-E01 1080p ENG"),
+            Some(ReleaseCoverage::Episodes {
+                tokens: vec!["bravo".to_owned()],
+                episodes: [Episode::new(1, 5)].into_iter().collect(),
+            })
+        );
     }
 
     #[test]
