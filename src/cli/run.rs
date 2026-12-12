@@ -253,7 +253,7 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
     };
     let interactive = if ui.is_interactive() { "yes" } else { "no" };
     let can_prompt = if ui.can_prompt() { "yes" } else { "no" };
-    let color = if ui.no_color() { "disabled" } else { "enabled" };
+    let color_pref = if ui.no_color() { "disabled" } else { "enabled" };
 
     let (connectivity, movies_status, tv_status) = tokio::join!(
         tokio::time::timeout(
@@ -277,8 +277,10 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
             }
             (status, None)
         }
-        Ok(Err(err)) => {
-            let msg = err.to_string();
+        Ok(Err(_)) => {
+            let msg =
+                "indexer discovery failed; check the Prowlarr URL, API key and enabled indexers"
+                    .to_owned();
             (format!("failed ({msg})"), Some(msg))
         }
         Err(_) => {
@@ -298,7 +300,7 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
          airdates: {airdates_status}\n\
          movies library: {movies_status}\n\
          tv library: {tv_status}\n\
-         terminal: interactive={interactive}, prompt={can_prompt}, color={color}\n\
+         terminal: interactive={interactive}, prompt={can_prompt}, color_pref={color_pref}\n\
          prowlarr: {prowlarr_status}",
         if config_present { "present" } else { "absent" }
     );

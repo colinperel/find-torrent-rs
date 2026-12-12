@@ -8,7 +8,7 @@ Generate a private starter `config.toml` at `$XDG_CONFIG_HOME/find-torrent/confi
 find-torrent --init-config
 ```
 
-- The file is created exclusively with `0600` permissions on Unix and never overwrites an existing `config.toml`.
+- The file is created exclusively with `0600` permissions on Unix (and refused on non-Unix platforms where `0600` cannot be enforced) and never overwrites an existing `config.toml`.
 - No real credentials are written; credential and path fields start commented out.
 
 ## 2. Configure Prowlarr credentials
@@ -29,7 +29,7 @@ find-torrent --init-config
 
 ## 3. Target URL and remote access
 
-- By default, `find-torrent` connects to `http://localhost:9696`.
+- By default, `find-torrent` connects to `http://127.0.0.1:9696/`.
 - Override with `PROWLARR_URL` (non-loopback URLs require `PROWLARR_ALLOW_REMOTE=1`, and plaintext HTTP to non-loopback hosts also requires `PROWLARR_ALLOW_INSECURE_HTTP=1`).
 - For a remote HTTPS instance, set `remote_url = "https://prowlarr.example.invalid"` in `config.toml` and pass `--remote` (cannot be combined with `PROWLARR_URL`).
 

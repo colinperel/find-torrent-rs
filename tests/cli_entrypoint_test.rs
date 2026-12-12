@@ -221,8 +221,11 @@ async fn emoji_variation_selectors_keep_table_cells_aligned() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn init_config_creates_private_starter_and_refuses_overwrite() {
+    use std::os::unix::fs::PermissionsExt;
+
     let root = TempDir::new().unwrap();
     let first = run(&root, &["--init-config"]);
     assert!(first.status.success(), "{first:?}");
@@ -234,18 +237,26 @@ fn init_config_creates_private_starter_and_refuses_overwrite() {
     assert!(stdout.contains("PROWLARR_CONFIG_XML"), "{stdout}");
     assert!(stdout.contains("find-torrent --doctor"), "{stdout}");
     assert!(config.is_file());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
+    let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 
     let second = run(&root, &["--init-config"]);
     assert_eq!(second.status.code(), Some(2));
     assert!(second.stdout.is_empty());
     let stderr = String::from_utf8(second.stderr).unwrap();
     assert!(stderr.contains("already exists"), "{stderr}");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn init_config_refuses_on_non_unix_without_creating_files() {
+    let root = TempDir::new().unwrap();
+    let result = run(&root, &["--init-config"]);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(stderr.contains("PROWLARR_API_KEY"), "{stderr}");
+    assert!(!root.path().join("percent%config").exists());
 }
 
 #[tokio::test]
@@ -302,7 +313,7 @@ async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvm
         "{stdout}"
     );
     assert!(
-        stdout.contains("terminal: interactive=no, prompt=no, color=disabled"),
+        stdout.contains("terminal: interactive=no, prompt=no, color_pref=disabled"),
         "{stdout}"
     );
     assert!(
@@ -320,6 +331,32 @@ async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvm
 
     // Only /api/v1/indexer was called: no searches, grabs, or TVmaze lookups.
     assert_eq!(*paths.lock().unwrap(), vec!["/api/v1/indexer"]);
+}
+
+#[test]
+fn doctor_transport_failure_omits_origin_on_both_stdout_and_stderr() {
+    let root = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("PROWLARR_API_KEY", "fixture-key")
+        .env("PROWLARR_URL", "http://127.0.0.1:0/")
+        .env("NO_COLOR", "1")
+        .args(["--doctor"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stdout.contains("prowlarr: failed"), "{stdout}");
+    assert!(stderr.contains("error:"), "{stderr}");
+    for stream in [&stdout, &stderr] {
+        assert!(!stream.contains("127.0.0.1"), "{stream}");
+        assert!(!stream.contains("http://127.0.0.1:0"), "{stream}");
+        assert!(!stream.contains("fixture-key"), "{stream}");
+    }
 }
 
 #[test]

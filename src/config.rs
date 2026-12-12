@@ -4,8 +4,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::io::Write;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -187,6 +191,7 @@ fn reject_nul(path: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 const STARTER_CONFIG_TOML: &str = "\
 # find-torrent configuration
 # Keep this file private (chmod 600) if you store api_key here.
@@ -237,33 +242,40 @@ pub fn init_config_file_with_env(env: &HashMap<String, String>) -> Result<PathBu
 }
 
 fn init_config_in(env: &Environment<'_>) -> Result<PathBuf> {
-    let path = env.config_path()?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| error("cannot determine config directory"))?;
-    std::fs::create_dir_all(parent).map_err(|_| error("cannot create config directory"))?;
-
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    #[cfg(not(unix))]
+    {
+        let _ = env;
+        Err(error(
+            "cannot create private config.toml on this platform; use PROWLARR_API_KEY or PROWLARR_CONFIG_XML",
+        ))
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
 
-    let mut file = match options.open(&path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            return Err(error("config.toml already exists; refusing to overwrite"));
+        let path = env.config_path()?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| error("cannot determine config directory"))?;
+        std::fs::create_dir_all(parent).map_err(|_| error("cannot create config directory"))?;
+
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600);
+
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(error("config.toml already exists; refusing to overwrite"));
+            }
+            Err(_) => return Err(error("cannot create config.toml")),
+        };
+
+        if file.write_all(STARTER_CONFIG_TOML.as_bytes()).is_err() || file.flush().is_err() {
+            let _ = std::fs::remove_file(&path);
+            return Err(error("cannot write config.toml"));
         }
-        Err(_) => return Err(error("cannot create config.toml")),
-    };
-
-    if file.write_all(STARTER_CONFIG_TOML.as_bytes()).is_err() || file.flush().is_err() {
-        let _ = std::fs::remove_file(&path);
-        return Err(error("cannot write config.toml"));
+        Ok(path)
     }
-    Ok(path)
 }
 
 /// Load settings from the process's supported environment variables and local files.

@@ -1230,8 +1230,11 @@ fn native_fixture_files(root: &std::path::Path) -> (PathBuf, PathBuf) {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn init_config_creates_private_starter_toml_without_overwriting() {
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = tempdir().unwrap();
     let xdg = dir.path().join("xdg");
     let mut env = HashMap::from([
@@ -1240,12 +1243,8 @@ fn init_config_creates_private_starter_toml_without_overwriting() {
     ]);
     let created = init_config_file_with_env(&env).unwrap();
     assert_eq!(created, xdg.join("find-torrent/config.toml"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
+    let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
     let contents = fs::read_to_string(&created).unwrap();
     assert!(contents.contains("history = true"));
     assert!(contents.contains("airdates = true"));
@@ -1263,4 +1262,18 @@ fn init_config_creates_private_starter_toml_without_overwriting() {
     let err = init_config_file_with_env(&env).unwrap_err().to_string();
     assert!(err.contains("already exists"), "{err}");
     assert_eq!(fs::read_to_string(&created).unwrap(), "history = false\n");
+}
+
+#[cfg(not(unix))]
+#[test]
+fn init_config_refuses_on_non_unix_without_creating_files() {
+    let dir = tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    let env = HashMap::from([
+        ("HOME".into(), dir.path().to_string_lossy().into_owned()),
+        ("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned()),
+    ]);
+    let err = init_config_file_with_env(&env).unwrap_err().to_string();
+    assert!(err.contains("PROWLARR_API_KEY"), "{err}");
+    assert!(!xdg.exists());
 }
