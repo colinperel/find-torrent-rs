@@ -17,11 +17,12 @@ use ratatui::{
 };
 
 use super::chrome::{Scroll, Sheet, SheetSpec, percent};
+use crate::client::GrabError;
 use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
 use crate::titles::{MediaKind, duplicate_media_counts};
-use crate::tui::grabbing::{GrabBatch, grab_row_label};
+use crate::tui::grabbing::{GrabBatch, failure_reason, grab_row_label};
 use crate::tui::presentation::{
     BOLD, ERROR, LIB_GLYPH, MUTED, REVERSED, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING,
     dialog_summary, dialog_width, hanging_indent, key_hints, line_width, release_meta,
@@ -88,13 +89,13 @@ fn duplicate_media_notes(duplicates: &[(MediaKind, usize)], width: usize) -> Vec
 
 /// Glyph, status word and style for one batch row.
 fn grab_status(
-    outcome: Option<&str>,
+    outcome: Option<&Result<(), GrabError>>,
     sending: bool,
     abort: bool,
 ) -> (&'static str, &'static str, Style) {
     match outcome {
-        Some("") => ("✓", "grabbed", SUCCESS),
-        Some(_) => ("✗", "failed", ERROR),
+        Some(Ok(())) => ("✓", "grabbed", SUCCESS),
+        Some(Err(_)) => ("✗", "failed", ERROR),
         None if sending => ("·", "sending", SENDING),
         None if abort => ("·", "dropped", MUTED),
         None => ("·", "pending", MUTED),
@@ -345,11 +346,8 @@ impl GrabProgress {
         let worded = usize::from(screen) >= TuiWidth::COMFORTABLE;
         let mut text = vec![Line::default()];
         for (index, (row, outcome)) in self.batch.rows().iter().zip(&snap.outcomes).enumerate() {
-            let (mut glyph, status, style) = grab_status(
-                outcome.as_deref(),
-                snap.in_flight == Some(index),
-                snap.abort,
-            );
+            let (mut glyph, status, style) =
+                grab_status(outcome.as_ref(), snap.in_flight == Some(index), snap.abort);
             if status == "sending" {
                 glyph = SPINNER_FRAMES[self.spinner_frame];
             }
@@ -372,8 +370,8 @@ impl GrabProgress {
             );
             lead.push_span(title);
             text.push(lead);
-            if let Some(reason) = outcome.as_deref().filter(|o| !o.is_empty()) {
-                text.extend(grab_failure(reason, indent, inner));
+            if let Some(Err(error)) = outcome {
+                text.extend(grab_failure(failure_reason(error), indent, inner));
             }
         }
         text.push(Line::default());
@@ -431,18 +429,19 @@ impl GrabLog {
             let title = Line::styled(format!("Batch {} — {}", number + 1, snap.title()), BOLD);
             text.extend(wrap_text(&title, width));
             for (index, (row, outcome)) in batch.rows().iter().zip(&snap.outcomes).enumerate() {
-                let (glyph, status, style) = grab_status(
-                    outcome.as_deref(),
-                    snap.in_flight == Some(index),
-                    snap.abort,
-                );
+                let (glyph, status, style) =
+                    grab_status(outcome.as_ref(), snap.in_flight == Some(index), snap.abort);
                 *totals.entry(status).or_default() += 1;
                 let mut lead = Line::from(Span::styled(format!("{glyph} {status:<7} "), style));
                 lead.spans.extend(label_lead(row).spans);
                 let title = Line::raw(terminal_text(&row.release.title));
                 text.extend(hanging_indent(&lead, &title, width));
-                if let Some(reason) = outcome.as_deref().filter(|o| !o.is_empty()) {
-                    text.extend(grab_failure(reason, line_width(&lead), width));
+                if let Some(Err(error)) = outcome {
+                    text.extend(grab_failure(
+                        failure_reason(error),
+                        line_width(&lead),
+                        width,
+                    ));
                 }
             }
             text.extend(shared_notes(batch.shared(), width));

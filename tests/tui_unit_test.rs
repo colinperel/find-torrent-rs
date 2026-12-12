@@ -5,6 +5,7 @@ mod quality_labels;
 mod title_cuts;
 mod tui_harness;
 
+use find_torrent::client::{GrabError, GrabOutcome};
 use find_torrent::tui::{
     grabbing::{GrabBatch, grab_report_lines, grab_result_line},
     layout::{LayoutInputs, compute_layout},
@@ -626,9 +627,15 @@ fn batch_snapshots_keep_sending_separate_from_sent_and_dropped() {
         ),
         (Some(0), 0, 3, 0)
     );
-    batch.complete(0, "");
+    batch.complete(0, Ok(()));
     assert!(batch.claim(1));
-    batch.complete(1, "first reason");
+    batch.complete(
+        1,
+        Err(GrabError {
+            outcome: GrabOutcome::Rejected,
+            message: "first reason".into(),
+        }),
+    );
     assert!(batch.claim(2));
     batch.request_abort();
     assert!(!batch.claim(3));
@@ -643,7 +650,13 @@ fn batch_snapshots_keep_sending_separate_from_sent_and_dropped() {
         ),
         (Some(2), 2, 1, 0)
     );
-    batch.complete(2, "second reason");
+    batch.complete(
+        2,
+        Err(GrabError {
+            outcome: GrabOutcome::Unknown,
+            message: "second reason".into(),
+        }),
+    );
     batch.finish();
     let done = batch.snapshot();
     assert!(done.abort && done.done);

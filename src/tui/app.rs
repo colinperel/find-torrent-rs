@@ -531,7 +531,7 @@ impl App {
                 Effect::GrabProgressed => self.table = None,
                 Effect::GrabFinished(batch) => {
                     for (row, outcome) in batch.rows().iter().zip(batch.outcomes()) {
-                        if outcome.as_deref() == Some("")
+                        if matches!(outcome, Some(Ok(())))
                             && let Some(tokens) =
                                 crate::library::release_series_tokens(&row.release.title)
                         {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::client::GrabOutcome;
 use crate::tui::dialogs::fake::{Fake, Harness, ch, key, release, rows};
 use crate::tui::dialogs::{Effect, Modal, WorkflowMsg};
 use crossterm::event::KeyCode;
@@ -51,9 +52,15 @@ fn reports_keep_folded_labels_reasons_and_omissions() {
     let omitted = folded(2, 1, "Fixture Film 2024 720p mirror", "d");
     let batch = GrabBatch::for_rows(vec![head, failed.clone(), dropped], vec![(omitted, failed)]);
     assert!(batch.claim(0));
-    batch.complete(0, "");
+    batch.complete(0, Ok(()));
     assert!(batch.claim(1));
-    batch.complete(1, "timed out");
+    batch.complete(
+        1,
+        Err(GrabError {
+            outcome: GrabOutcome::Unknown,
+            message: "timed out".into(),
+        }),
+    );
     batch.request_abort();
     assert!(!batch.claim(2), "an abort stops the next claim");
     assert_eq!(batch.dropped(), 0, "dropped is meaningful only once done");
@@ -81,14 +88,26 @@ fn result_line_names_the_first_failure_and_counts_the_rest() {
         release("Other.Film", "c", 1),
     ]);
     let batch = GrabBatch::for_rows(rows, Vec::new());
-    batch.complete(0, "");
-    batch.complete(1, "refused");
+    batch.complete(0, Ok(()));
+    batch.complete(
+        1,
+        Err(GrabError {
+            outcome: GrabOutcome::Rejected,
+            message: "refused".into(),
+        }),
+    );
     let line = grab_result_line(&batch);
     assert_eq!(
         crate::tui::presentation::plain(&line),
         "✓ 1 grabbed · ✗ 1 failed (Flagged.Film.2012.1080p…)"
     );
-    batch.complete(2, "refused");
+    batch.complete(
+        2,
+        Err(GrabError {
+            outcome: GrabOutcome::Rejected,
+            message: "refused".into(),
+        }),
+    );
     batch.finish();
     let line = crate::tui::presentation::plain(&grab_result_line(&batch));
     assert!(
@@ -303,7 +322,7 @@ async fn quit_now_lets_the_request_in_flight_finish_and_drops_the_queue() {
     assert_eq!(exits(&h), 0, "the request in flight finishes first");
     fake.grab_permits.add_permits(1);
     h.until(finished).await;
-    assert_eq!(batch.outcomes(), [Some(String::new()), None]);
+    assert_eq!(batch.outcomes(), [Some(Ok(())), None]);
     assert_eq!(exits(&h), 1);
     assert_eq!(h.workflows.exit_code(), 1, "a dropped row is not a success");
     assert_eq!(fake.posts().len(), 1);
@@ -524,9 +543,68 @@ async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
         1,
         "an unknown outcome is not a success"
     );
-    let outcome = b.outcomes()[0].clone().expect("B was sent");
-    assert!(outcome.contains("grab outcome is unknown"), "{outcome}");
+    let err = b.outcomes()[0]
+        .clone()
+        .expect("B was sent")
+        .expect_err("B failed");
+    assert_eq!(err.outcome, GrabOutcome::Unknown);
+    assert!(err.message.contains("grab outcome is unknown"), "{err}");
     assert_eq!(fake.posts().len(), 2, "A once, B once: nothing replayed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn batch_retains_typed_unknown_and_rejected_grab_outcomes() {
+    let fake = Fake::start().await;
+    {
+        let mut state = fake.state();
+        state.grab_status.insert("rejected-guid".into(), 409);
+        state.grab_status.insert("unknown-guid".into(), 502);
+    }
+    let mut h = Harness::new(&fake, false, 80, 24);
+    let picks = rows(vec![
+        release("Film Ok", "ok-guid", 1),
+        release("Film Rejected", "rejected-guid", 1),
+        release("Film Unknown", "unknown-guid", 1),
+    ]);
+    h.workflows.confirm_grab(&picks, &no_match);
+    h.press(&[ch('y')]);
+    h.until(finished).await;
+
+    let batch = h.workflows.grabs().batch().cloned().expect("batch");
+    let outcomes = batch.outcomes();
+    assert_eq!(outcomes.len(), 3);
+    assert_eq!(outcomes[0], Some(Ok(())));
+    let rejected = outcomes[1]
+        .as_ref()
+        .expect("rejected row sent")
+        .as_ref()
+        .expect_err("409 is an error");
+    assert_eq!(rejected.outcome, GrabOutcome::Rejected);
+    assert!(rejected.message.contains("HTTP 409"), "{rejected}");
+    let unknown = outcomes[2]
+        .as_ref()
+        .expect("unknown row sent")
+        .as_ref()
+        .expect_err("502 is an error");
+    assert_eq!(unknown.outcome, GrabOutcome::Unknown);
+    assert!(unknown.message.contains("HTTP 502"), "{unknown}");
+
+    assert_eq!(batch.snapshot().outcomes, outcomes);
+    let failed = batch.failed();
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0].1.outcome, GrabOutcome::Rejected);
+    assert_eq!(failed[1].1.outcome, GrabOutcome::Unknown);
+
+    let report = grab_report_lines(&batch).join("\n");
+    assert!(report.contains("1 grabbed, 2 failed"), "{report}");
+    assert!(
+        report.contains("Film Rejected") && report.contains("HTTP 409"),
+        "{report}"
+    );
+    assert!(
+        report.contains("Film Unknown") && report.contains("HTTP 502"),
+        "{report}"
+    );
 }
 
 // The guard answered after the batch finished under it quits at once.

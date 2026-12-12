@@ -24,16 +24,23 @@ use super::dialogs::{
 use super::presentation::{ERROR, SUCCESS, WARNING};
 use super::search::Spawn;
 use super::state::ResultRow;
-use crate::client::ProwlarrClient;
+use crate::client::{GrabError, ProwlarrClient};
 use crate::formatting::{ellipsize, shared_target_note, shared_target_omissions, terminal_text};
 use crate::models::{ContentKey, Release, plan_grabs};
 
 /// Seconds a "cancelled" toast stays up.
 const CANCELLED_TOAST_SECONDS: u64 = 2;
 const NO_GRABS_TOAST_SECONDS: u64 = 3;
-/// What a failure records when Prowlarr's error carries no text: an empty
-/// outcome means "grabbed", so a failure is never empty.
+/// Fallback failure text when a `GrabError` carries an empty message.
 const UNNAMED_FAILURE: &str = "grab failed";
+
+pub(super) fn failure_reason(error: &GrabError) -> &str {
+    if error.message.is_empty() {
+        UNNAMED_FAILURE
+    } else {
+        &error.message
+    }
+}
 
 /// A worker → foreground message, tagged with its batch. No `Debug`: the
 /// content key is redacted from logs.
@@ -69,8 +76,8 @@ pub fn grab_row_label(row: &ResultRow) -> String {
 
 #[derive(Debug, Clone, Default)]
 struct BatchState {
-    /// `None` = not attempted yet; `""` = grabbed; anything else = failure text.
-    outcomes: Vec<Option<String>>,
+    /// `None` = not attempted yet; `Some(Ok(()))` = grabbed; `Some(Err(..))` = failure.
+    outcomes: Vec<Option<Result<(), GrabError>>>,
     in_flight: Option<usize>,
     abort: bool,
     done: bool,
@@ -102,7 +109,7 @@ impl std::fmt::Debug for GrabBatch {
 /// A point-in-time consistent view of a [`GrabBatch`] for rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrabSnapshot {
-    pub outcomes: Vec<Option<String>>,
+    pub outcomes: Vec<Option<Result<(), GrabError>>>,
     pub in_flight: Option<usize>,
     pub abort: bool,
     pub done: bool,
@@ -112,13 +119,13 @@ impl GrabSnapshot {
     pub fn grabbed(&self) -> usize {
         self.outcomes
             .iter()
-            .filter(|o| o.as_deref() == Some(""))
+            .filter(|o| matches!(o, Some(Ok(()))))
             .count()
     }
     pub fn failed_count(&self) -> usize {
         self.outcomes
             .iter()
-            .filter(|o| o.as_deref().is_some_and(|o| !o.is_empty()))
+            .filter(|o| matches!(o, Some(Err(_))))
             .count()
     }
     pub fn sent(&self) -> usize {
@@ -193,11 +200,11 @@ impl GrabBatch {
         true
     }
 
-    /// Record `index`'s outcome (`""` = grabbed) and clear `in_flight`.
-    pub fn complete(&self, index: usize, outcome: &str) {
+    /// Record `index`'s outcome and clear `in_flight`.
+    pub fn complete(&self, index: usize, outcome: Result<(), GrabError>) {
         let mut state = self.lock();
         if let Some(slot) = state.outcomes.get_mut(index) {
-            *slot = Some(outcome.to_owned());
+            *slot = Some(outcome);
         }
         if state.in_flight == Some(index) {
             state.in_flight = None;
@@ -233,7 +240,7 @@ impl GrabBatch {
         self.lock().done
     }
 
-    pub fn outcomes(&self) -> Vec<Option<String>> {
+    pub fn outcomes(&self) -> Vec<Option<Result<(), GrabError>>> {
         self.lock().outcomes.clone()
     }
 
@@ -241,14 +248,14 @@ impl GrabBatch {
         self.snapshot().grabbed()
     }
 
-    /// Failed rows with their reasons, in batch order.
-    pub fn failed(&self) -> Vec<(ResultRow, String)> {
+    /// Failed rows with their errors, in batch order.
+    pub fn failed(&self) -> Vec<(ResultRow, GrabError)> {
         let state = self.lock();
         self.rows
             .iter()
             .zip(&state.outcomes)
-            .filter_map(|(row, outcome)| match outcome.as_deref() {
-                Some(reason) if !reason.is_empty() => Some((row.clone(), reason.to_owned())),
+            .filter_map(|(row, outcome)| match outcome {
+                Some(Err(error)) => Some((row.clone(), error.clone())),
                 _ => None,
             })
             .collect()
@@ -290,7 +297,7 @@ pub fn grab_report_lines(batch: &GrabBatch) -> Vec<String> {
     }
     let mut lines = vec![summary];
     for (row, outcome) in batch.rows.iter().zip(&snap.outcomes) {
-        if outcome.as_deref() == Some("") {
+        if matches!(outcome, Some(Ok(()))) {
             lines.push(format!(
                 "  ✓ {}. {}",
                 grab_row_label(row),
@@ -298,12 +305,12 @@ pub fn grab_report_lines(batch: &GrabBatch) -> Vec<String> {
             ));
         }
     }
-    for (row, reason) in &failed {
+    for (row, error) in &failed {
         lines.push(format!(
             "  {}. {}: {}",
             grab_row_label(row),
             terminal_text(&row.release.title),
-            terminal_text(reason)
+            terminal_text(failure_reason(error))
         ));
     }
     let dropped: Vec<String> = batch
@@ -624,21 +631,13 @@ async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPo
         let release = &batch.rows[index].release;
         match client.grab(release).await {
             Ok(()) => {
-                batch.complete(index, "");
+                batch.complete(index, Ok(()));
                 if let Some(key) = release.content_key() {
                     post(GrabMsg::RowGrabbed(batch.clone(), key));
                 }
             }
             Err(error) => {
-                let reason = error.to_string();
-                batch.complete(
-                    index,
-                    if reason.is_empty() {
-                        UNNAMED_FAILURE
-                    } else {
-                        &reason
-                    },
-                );
+                batch.complete(index, Err(error));
             }
         }
         post(GrabMsg::Progressed(batch.clone()));
