@@ -1,15 +1,16 @@
 //! The results table without a visible scrollbar: a blank right padding
 //! cell keeps Age in place, and pointer input follows the Python oracle's
 //! table (45a2ec8), recorded with real wire reports on the same fixture at
-//! 156x46 (41 rows, details open). The one deliberate difference: a release
-//! counts only after a fresh left press on the table.
+//! 156x46 (41 rows, details open). With the active filter line, 156x47
+//! reproduces the historical 36-body-row viewport. A release counts only
+//! after a fresh left press on the table.
 use super::*;
 use axum::{body::Bytes, extract::RawQuery, routing::post};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::{Color, Modifier};
 
 const WIDTH: u16 = 156;
-const HEIGHT: u16 = 46;
+const HEIGHT: u16 = 47;
 /// The right padding cell's column.
 const PAD: u16 = WIDTH - 1;
 /// A column inside the Title cells.
@@ -194,7 +195,10 @@ impl Fixture {
             let mut words = line.split_whitespace().filter(|w| *w != "▪");
             let (Some(Ok(position)), Some(Ok(film))) = (
                 words.next().map(str::parse::<u32>),
-                words.next().map(str::parse::<u32>),
+                words
+                    .next()
+                    .and_then(|title| title.strip_prefix("Browse.Film."))
+                    .map(str::parse::<u32>),
             ) else {
                 break;
             };
@@ -777,7 +781,7 @@ async fn a_scrolled_viewport_returns_to_the_cursor_as_the_oracle_does() {
     assert_eq!(f.first_position(), "1", "a re-sort rebuilds the rows");
     f.press(KeyCode::Char('g'));
     wheel(&mut f, 2, "5");
-    for (height, last) in [(40, "30"), (HEIGHT, "36")] {
+    for (height, last) in [(HEIGHT - 6, "30"), (HEIGHT, "36")] {
         f.app.event(Event::Resize(WIDTH, height)).unwrap();
         f.screen.backend_mut().resize(WIDTH, height);
         let state = f.state();
@@ -861,7 +865,7 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     );
     f.pointer(Up(Left), 20, 24);
     assert_eq!(f.state(), wheeled, "its release does nothing");
-    f.click(20, 26);
+    f.click(20, y + 17); // 17th visible row, position 19 after the wheel.
     let clicked = f.state();
     assert!(
         clicked.starts_with("first=3/BIG0317 last=32/BIG0288 visible_cursor=19/BIG0301"),
