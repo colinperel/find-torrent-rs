@@ -351,10 +351,11 @@ fn footer_shortens_before_it_drops_optional_actions() {
     ] {
         assert!(narrow.contains(hint), "{narrow}");
     }
-    assert_eq!(
-        plain(fit(&hints, 20)),
-        "r retry  esc restore results  d progress  / query  ? help  q quit"
-    );
+    // Never offer a truncated command, even below the 80-column floor.
+    for width in 2..80 {
+        let tiny = plain(fit(&hints, width));
+        assert!(cell_len(&tiny) <= width - 2, "{width}: {tiny}");
+    }
 }
 
 #[test]

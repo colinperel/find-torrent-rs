@@ -84,7 +84,7 @@ async fn reopening_confirmation_keeps_both_buttons_visible_without_results_short
         "{screen}"
     );
     assert!(!screen.contains("nothing grabbed"), "{screen}");
-    assert_eq!(driver.footer().trim(), "esc back", "{screen}");
+    assert_eq!(driver.footer().trim(), "Ctrl+G/esc back", "{screen}");
     // A flush at a size that clips the choices is not a usable review.
     driver.resize(16, 16);
     assert!(!driver.paint().contains("y grab 3"));

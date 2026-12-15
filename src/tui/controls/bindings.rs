@@ -1,7 +1,7 @@
 //! Scoped binding tables shared by dispatch and the footer.
 use super::{Action, Context, Controls, CursorMove, choices::Local};
 use crate::tui::{
-    footer::{Action as HintAction, Hint},
+    footer::{Action as HintAction, BACK_KEYS, Hint},
     layout::{ControlId, Focus},
     state::ModeFilters,
 };
@@ -128,19 +128,19 @@ pub(super) struct Binding {
 }
 
 macro_rules! binding {
-    ($key:expr, $command:expr $(; $hint:ident, $key_display:literal, $label:literal)?) => {
+    ($key:expr, $command:expr $(; $hint:ident, $key_display:expr, $label:literal)?) => {
         binding!(@with KeyModifiers::NONE, $key, $command $(; $hint, $key_display, $label)?)
     };
-    (ctrl $key:literal, $command:expr $(; $hint:ident, $key_display:literal, $label:literal)?) => {
+    (ctrl $key:literal, $command:expr $(; $hint:ident, $key_display:expr, $label:literal)?) => {
         binding!(@with KeyModifiers::CONTROL, Char($key), $command $(; $hint, $key_display, $label)?)
     };
-    (@with $mods:expr, $key:expr, $command:expr $(; $hint:ident, $key_display:literal, $label:literal)?) => {
+    (@with $mods:expr, $key:expr, $command:expr $(; $hint:ident, $key_display:expr, $label:literal)?) => {
         Binding {
             code: $key, mods: $mods, command: $command,
             hint: binding!(@hint $($hint, $key_display, $label)?),
         }
     };
-    (@hint $hint:ident, $key_display:literal, $label:literal) => {
+    (@hint $hint:ident, $key_display:expr, $label:literal) => {
         Some(Hint { action: HintAction::$hint, key: $key_display, label: $label })
     };
     (@hint) => { None };
@@ -154,14 +154,14 @@ const QUIT_SHORTCUTS: &[Binding] = &[
     binding!(ctrl 'c', Run(Effect::Quit)),
 ];
 const SCREEN: &[Binding] = &[
-    binding!(Esc, Escape; Back, "esc", "back"),
+    binding!(Esc, Escape; Back, BACK_KEYS, "back"),
     binding!(ctrl 'r', HistorySearch; OpenHistorySearch, "^r", "history"),
     binding!(ctrl 'n', Run(Effect::UpNext); OpenUpNext, "^n", "up next"),
     binding!(KeyCode::Tab, Traverse(true); FocusNext, "tab", "next"),
     binding!(BackTab, Traverse(false)),
 ];
 const NON_EDITING: &[Binding] = &[
-    binding!(Char('/'), FocusQuery; FocusQuery, "/", "query"),
+    binding!(Char('/'), FocusQuery; FocusQuery, "/", "search"),
     binding!(Char('?'), Run(Effect::Help); Help, "?", "help"),
 ];
 const QUERY: &[Binding] = &[
@@ -221,7 +221,7 @@ const BODY: &[Binding] = &[
 const RESULTS: &[Binding] = &[
     binding!(Char('j'), Move(CursorMove::Relative(1))),
     binding!(Char('k'), Move(CursorMove::Relative(-1))),
-    binding!(Down, Move(CursorMove::Relative(1))),
+    binding!(Down, Move(CursorMove::Relative(1)); CursorDown, "↑↓", "move"),
     binding!(Up, Move(CursorMove::Relative(-1))),
     binding!(Char('g'), Move(CursorMove::First)),
     binding!(Char('G'), Move(CursorMove::Last)),
@@ -345,6 +345,9 @@ impl Controls {
                 let step = self.back_step(context)?;
                 command = Back(step);
                 Some(step.label())
+            }
+            Submit if self.focus != Focus::Query && self.categories_submit_browses() => {
+                Some("browse")
             }
             Run(effect) => match effect {
                 Effect::Details | Effect::Pick | Effect::SelectAll | Effect::ClearPicks

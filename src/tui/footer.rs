@@ -3,6 +3,9 @@
 use super::presentation::{key_hints, line_width};
 use ratatui::text::Line;
 
+/// Ctrl+G takes the same Back step without waiting for an escape sequence.
+pub(super) const BACK_KEYS: &str = "Ctrl+G/esc";
+
 /// Declaration order is display order, independent of priority under pressure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
@@ -13,19 +16,19 @@ pub enum Action {
     Select,
     CursorDown,
     Back,
+    SelectCursor,
+    ToggleSelect,
+    Grab,
+    ToggleFilterBar,
+    ToggleGroup,
     History,
     OpenHistorySearch,
     OpenUpNext,
     CopyLink,
     OpenInfo,
-    ToggleGroup,
-    ToggleSelect,
     SelectAll,
     ClearSelection,
-    Grab,
     ShowGrabLog,
-    SelectCursor,
-    ToggleFilterBar,
     Browse,
     CycleProtocol,
     CycleSort,
@@ -42,17 +45,19 @@ pub enum Action {
 }
 
 impl Action {
-    const ESSENTIAL: u8 = 3;
-
     fn rank(self) -> u8 {
         use Action::*;
         match self {
-            ShowGrabLog | SelectCursor | Browse | ToggleSuspect | CycleKind | CycleResolution
+            ShowGrabLog | SelectAll | ClearSelection | Browse | CycleKind | CycleResolution
             | ResetFilters => 0,
-            CycleProtocol | CycleSort | ToggleHideLibrary | ToggleEnglishOnly => 1,
-            History | OpenHistorySearch | OpenUpNext | CopyLink | OpenInfo | ToggleSelect
-            | SelectAll | ClearSelection | ToggleFilterBar => 2,
-            _ => Self::ESSENTIAL,
+            CycleProtocol | CycleSort | ToggleHideLibrary => 1,
+            History | OpenHistorySearch | OpenUpNext | ToggleSuspect | ToggleEnglishOnly => 2,
+            ToggleGroup | CopyLink | OpenInfo => 3,
+            ToggleFilterBar | SelectCursor => 4,
+            ToggleSelect | Grab | FocusQuery => 5,
+            CursorDown | ScrollUp | Retry | Submit | ShowOverlay | Select => 6,
+            FocusNext | Help | Quit => 7,
+            Back => 8,
         }
     }
 
@@ -91,7 +96,7 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
             )
         }))
     };
-    let budget = width.saturating_sub(2).max(1);
+    let budget = width.saturating_sub(2);
     let full = render(&kept, false);
     if line_width(&full) <= budget {
         return full;
@@ -105,11 +110,14 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
             .iter()
             .enumerate()
             .map(|(i, hint)| (hint.action.rank(), std::cmp::Reverse(i)))
-            .filter(|&(rank, _)| rank < Action::ESSENTIAL)
             .min();
         let Some((_, std::cmp::Reverse(i))) = remove else {
             return line;
         };
-        kept.remove(i);
+        if kept.len() == 1 && kept[i].action == Action::Back && kept[i].label != "back" {
+            kept[i].label = "back";
+        } else {
+            kept.remove(i);
+        }
     }
 }

@@ -83,7 +83,7 @@ const REFERENCE: [Group; 3] = [
         "General",
         &[
             ("?", "Show help"),
-            ("Esc", "Back out one level"),
+            ("Ctrl+G / Esc", "Back (Ctrl+G is immediate)"),
             ("q", "Quit from results"),
             ("Ctrl+Q Ctrl+C", "Quit, including while typing"),
         ],

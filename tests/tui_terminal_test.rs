@@ -884,7 +884,7 @@ impl Session {
             .nth(usize::from(rows) - 1)
             .unwrap_or_default();
         if screen.contents().to_lowercase().contains(HELP) {
-            last.trim() == "esc back"
+            last.trim() == "Ctrl+G/esc back"
         } else {
             last.contains("q quit")
         }

@@ -423,12 +423,12 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
     })
     .unwrap();
     let buf = term.backend().buffer();
-    assert!(row(buf, 2).contains("SEARCH (↵ re-runs) · ↵ applies changes"));
+    assert!(row(buf, 2).contains("SEARCH · pending changes · Enter re-runs network search"));
     assert!(row(buf, 3).contains("categories │movies"));
     assert!(row(buf, 3).contains("indexer │all indexers"));
-    assert!(row(buf, 4).contains("REFINE (live)"));
+    assert!(row(buf, 4).contains("REFINE · live on current results"));
     let grid = row(buf, 5);
-    assert!(grid.contains("protocol │torrent wit… ▼│"), "{grid}");
+    assert!(grid.contains("protocol │torrent wi… ▼│"), "{grid}");
     assert!(grid.contains("sort │quality"), "{grid}");
     assert!(row(buf, 6).contains("seed ≥ │5a界"));
     assert!(row(buf, 6).contains("size ≤ │none"));
@@ -436,8 +436,18 @@ fn filter_grid_focus_and_dropdown_are_drawn_without_text_overlap() {
     assert!(row(buf, 7).contains("[x] hide owned"));
     assert!(row(buf, 7).contains("[x] English"));
     assert!(row(buf, 7).contains("[x] hide suspect"));
+    // The three value columns line up across rows. The marker is visible
+    // even without color and with part of the invalid input selected.
+    let edges = |y: u16| {
+        (0..buf.area.width)
+            .filter(|&x| buf[(x, y)].symbol() == "│")
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(edges(5), edges(6));
     let seed_row = row(buf, 6);
     let seed_x = crate::formatting::cell_len(&seed_row[..seed_row.find("5a").unwrap()]) as u16;
+    let label_x = crate::formatting::cell_len(&seed_row[..seed_row.find("seed ≥").unwrap()]) as u16;
+    assert!(buf[(label_x, 6)].modifier.contains(Modifier::REVERSED));
     assert!(
         buf[(seed_x, 6)]
             .modifier

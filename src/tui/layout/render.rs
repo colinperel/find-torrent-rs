@@ -7,8 +7,8 @@ use crate::formatting::{cell_len, cell_spans, printable, terminal_text};
 use crate::tui::{
     footer::{Hint, fit},
     presentation::{
-        ACCENT, BOLD, ERROR, MUTED, REVERSED, color_style, draw_line, ellipsize_line, line_width,
-        scrollbar, wrap_text,
+        ACCENT, BOLD, ERROR, MUTED, REVERSED, TuiWidth, color_style, draw_line, ellipsize_line,
+        line_width, scrollbar, wrap_text,
     },
     table_view::PreparedTable,
 };
@@ -71,8 +71,10 @@ impl ControlId {
         }
     }
 
-    fn label(self) -> &'static str {
+    fn label(self, compact: bool) -> &'static str {
         match self {
+            Self::Categories if compact => "cats ",
+            Self::Protocol if compact => "proto ",
             Self::Categories => "categories ",
             Self::Indexer => "indexer ",
             Self::Protocol => "protocol ",
@@ -283,50 +285,41 @@ fn controls_scroll(area_height: u16, focus: Focus) -> u16 {
     }
 }
 
-fn split_row(area: Rect, row: u16, scroll: u16, col: usize, weights: &[u32]) -> Rect {
-    let area = inset(area, 1, 1);
-    let Some(visual_row) = row.checked_sub(scroll) else {
+fn control_rect(area: Rect, id: ControlId, scroll: u16) -> Rect {
+    use ControlId::*;
+    let Some(row) = id
+        .row()
+        .checked_sub(scroll)
+        .filter(|&row| row < area.height)
+    else {
         return Rect::default();
     };
-    if visual_row >= area.height || weights.is_empty() || col >= weights.len() {
-        return Rect::default();
-    }
-    let count = weights.len();
-    let gutters = area.width.min((count - 1) as u16);
-    let avail = u32::from(area.width - gutters);
-    let total: u32 = weights.iter().sum();
-    let start_weight: u32 = weights[..col].iter().sum();
-    let end_weight: u32 = start_weight + weights[col];
-    let x0 = (avail * start_weight / total) as u16;
-    let x1 = if col + 1 == count {
-        avail as u16
-    } else {
-        (avail * end_weight / total) as u16
+    // Share column boundaries across rows, including the one-cell gutters.
+    // Below the floor, give the checkboxes more of the title row.
+    let compact = usize::from(area.width) < TuiWidth::FLOOR;
+    let (start, end) = match id {
+        Categories => (0, 50),
+        Indexer => (50, 100),
+        Protocol | Resolution => (0, 35),
+        Sort | MinSeeders => (35, 67),
+        Kind | MaxSize => (67, 100),
+        TitleContains if compact => (0, 25),
+        HideLibrary if compact => (25, 51),
+        EnglishOnly if compact => (51, 72),
+        HideSuspect if compact => (72, 100),
+        TitleContains => (0, 35),
+        HideLibrary => (35, 57),
+        EnglishOnly => (57, 75),
+        HideSuspect => (75, 100),
     };
+    let edge = |pct: u32| (u32::from(area.width.saturating_sub(1)) * pct / 100) as u16;
+    let (left, right) = (edge(start), edge(end));
     Rect::new(
-        area.x + x0 + (col as u16).min(gutters),
-        area.y + visual_row,
-        x1.saturating_sub(x0),
+        area.x + left + 1,
+        area.y + row,
+        right.saturating_sub(left + 1),
         1,
     )
-}
-
-fn control_rect(area: Rect, id: ControlId, scroll: u16) -> Rect {
-    let row = id.row();
-    match id {
-        ControlId::Categories => split_row(area, row, scroll, 0, &[1, 1]),
-        ControlId::Indexer => split_row(area, row, scroll, 1, &[1, 1]),
-        ControlId::Protocol => split_row(area, row, scroll, 0, &[1, 1, 1]),
-        ControlId::Sort => split_row(area, row, scroll, 1, &[1, 1, 1]),
-        ControlId::Kind => split_row(area, row, scroll, 2, &[1, 1, 1]),
-        ControlId::Resolution => split_row(area, row, scroll, 0, &[1, 1, 1]),
-        ControlId::MinSeeders => split_row(area, row, scroll, 1, &[1, 1, 1]),
-        ControlId::MaxSize => split_row(area, row, scroll, 2, &[1, 1, 1]),
-        ControlId::TitleContains => split_row(area, row, scroll, 0, &[34, 22, 18, 26]),
-        ControlId::HideLibrary => split_row(area, row, scroll, 1, &[34, 22, 18, 26]),
-        ControlId::EnglishOnly => split_row(area, row, scroll, 2, &[34, 22, 18, 26]),
-        ControlId::HideSuspect => split_row(area, row, scroll, 3, &[34, 22, 18, 26]),
-    }
 }
 
 fn one(buf: &mut Buffer, area: Rect, text: impl Into<Line<'static>>, no_color: bool) {
@@ -415,17 +408,16 @@ fn controls(
             Rect::default()
         }
     };
-    let mut search_header = Line::from(vec![
-        Span::styled("SEARCH", BOLD),
-        Span::styled(" (↵ re-runs)", MUTED),
-    ]);
+    let compact = usize::from(area.width) < TuiWidth::FLOOR;
+    let mut search_header = Line::from(Span::styled("SEARCH", BOLD));
     if controls.network_hint {
-        search_header.push_span(Span::styled(" · ↵ applies changes", ACCENT));
+        search_header.push_span(Span::styled(" · pending changes", ACCENT.patch(BOLD)));
     }
+    search_header.push_span(Span::styled(" · Enter re-runs network search", MUTED));
     one(buf, header_area(0), search_header, no_color);
     let refine_header = Line::from(vec![
         Span::styled("REFINE", BOLD),
-        Span::styled(" (live)", MUTED),
+        Span::styled(" · live on current results", MUTED),
     ]);
     one(buf, header_area(2), refine_header, no_color);
 
@@ -440,22 +432,24 @@ fn controls(
         if let Control::Checkbox { checked, label } = *field {
             let bar = if focused { ACCENT } else { MUTED };
             let mark = if checked { "[x] " } else { "[ ] " };
-            let mark_style = if focused && no_color {
+            let text_style = if focused {
                 BOLD.patch(REVERSED)
+            } else {
+                Style::default()
+            };
+            let mark_style = if focused {
+                text_style
             } else if checked {
                 ACCENT.patch(BOLD)
             } else {
                 MUTED
             };
-            let text_style = if focused && no_color {
-                BOLD.patch(REVERSED)
-            } else if focused {
-                BOLD
+            let inner = if compact {
+                cell
             } else {
-                Style::default()
+                one(buf, cell, Line::styled("│", bar), no_color);
+                inset(cell, 1, 0)
             };
-            one(buf, cell, Line::styled("│", bar), no_color);
-            let inner = inset(cell, 1, 0);
             if !inner.is_empty() {
                 let line = Line::from(vec![
                     Span::styled(mark, mark_style),
@@ -467,9 +461,30 @@ fn controls(
             continue;
         }
 
-        let label = id.label();
-        one(buf, cell, Line::styled(label, MUTED), no_color);
-        let box_area = inset(cell, cell_len(label) as u16, 0);
+        let label = id.label(compact);
+        let label_width = cell_len(label) as u16;
+        // Right-align the labels to the widest label in each column.
+        let anchor = match id {
+            ControlId::Protocol | ControlId::Resolution | ControlId::TitleContains => {
+                ControlId::Categories
+            }
+            ControlId::Sort => ControlId::MinSeeders,
+            ControlId::Kind => ControlId::MaxSize,
+            _ => id,
+        };
+        let pad = if compact {
+            0
+        } else {
+            (cell_len(anchor.label(false)) as u16).saturating_sub(label_width)
+        };
+        let label_style = if focused { BOLD.patch(REVERSED) } else { MUTED };
+        one(
+            buf,
+            inset(cell, pad, 0),
+            Line::styled(label, label_style),
+            no_color,
+        );
+        let box_area = inset(cell, pad + label_width, 0);
         if box_area.width < 2 {
             continue;
         }
@@ -507,6 +522,11 @@ fn controls(
         match field {
             Control::Input(input) => {
                 let (line, caret) = super::input_line(inner, *input, focused, style);
+                let line = if focused {
+                    line
+                } else {
+                    ellipsize_line(&line, usize::from(inner.width))
+                };
                 draw_line(buf, inner, &line, no_color);
                 cursor = cursor.or(caret);
             }

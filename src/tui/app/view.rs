@@ -4,7 +4,7 @@ use crate::{
     tui::{
         controls::Viewport,
         dialogs::Modal,
-        footer::{Action as HintAction, Hint},
+        footer::{Action as HintAction, BACK_KEYS, Hint},
         layout::{self, Body, View},
         lines,
         presentation::{ACCENT, SPINNER_FRAMES, TuiWidth, WARNING, wrap_text},
@@ -393,7 +393,7 @@ impl App {
         let hints = if covered {
             vec![Hint {
                 action: HintAction::Back,
-                key: "esc",
+                key: BACK_KEYS,
                 label: "back",
             }]
         } else {

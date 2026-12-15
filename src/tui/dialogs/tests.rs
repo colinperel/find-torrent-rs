@@ -760,7 +760,7 @@ async fn history_keeps_its_scroll_row_across_a_resize() {
     assert_eq!(history_view(&mut h), (Some(12), 15));
 }
 
-/// The oracle's `help_keymap()` rendered by Rich at 92 columns.
+/// Rich layout at 92 columns, with the fullscreen Ctrl+G shortcut.
 const ORACLE_HELP_92: &[&str] = &[
     "Search & browse                                  Filter & sort",
     "/       Focus query; Enter searches              f       Open or close filters",
@@ -778,7 +778,7 @@ const ORACLE_HELP_92: &[&str] = &[
     "+ = · - _      Show more / fewer rows",
     "z              Toggle encodes                    General",
     "Enter          Full title and details            ?              Show help",
-    "c              Copy download link                Esc            Back out one level",
+    "c              Copy download link                Ctrl+G / Esc   Back (Ctrl+G is immediate)",
     "o              Open page (SSH: copy)             q              Quit from results",
     "Tab            Next field or scrollable pane     Ctrl+Q Ctrl+C  Quit, including while typing",
     "",
@@ -791,7 +791,7 @@ const ORACLE_HELP_92: &[&str] = &[
     "",
 ];
 
-/// The oracle's `help_keymap()` rendered by Rich at 60 columns.
+/// Rich layout at 60 columns, with the fullscreen Ctrl+G shortcut.
 const ORACLE_HELP_60: &[&str] = &[
     "Search & browse",
     "/       Focus query; Enter searches",
@@ -836,7 +836,7 @@ const ORACLE_HELP_60: &[&str] = &[
     "",
     "General",
     "?              Show help",
-    "Esc            Back out one level",
+    "Ctrl+G / Esc   Back (Ctrl+G is immediate)",
     "q              Quit from results",
     "Ctrl+Q Ctrl+C  Quit, including while typing",
     "",

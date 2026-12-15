@@ -1033,6 +1033,81 @@ async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
 }
 
 #[tokio::test]
+async fn compact_results_and_filters_advertise_the_current_focus() {
+    use find_torrent::tui::links::LinkSession;
+
+    let fake = FakeProwlarr::start().await;
+    for no_color in [false, true] {
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query("rich")
+            .links(LinkSession {
+                ssh: true,
+                tmux: false,
+            })
+            .no_color(no_color)
+            .size(80, 16)
+            .build();
+        driver.wait_loaded().await;
+        let before = fake.raw_search_calls();
+        for width in [80, 100, 120, 160] {
+            driver.resize(width, 16);
+            let results = driver.footer();
+            assert_shows(
+                &results,
+                &[
+                    "↑↓ move",
+                    "↵ details",
+                    "space pick",
+                    "d grab",
+                    "f filters",
+                    "/ search",
+                    "? help",
+                    "q quit",
+                ],
+            );
+        }
+        driver.press_char('f');
+        assert!(!driver.paint().contains("pending changes"));
+        driver.paste("movies");
+        for width in [60, 80, 100, 120, 160] {
+            driver.resize(width, 16);
+            let panel = driver.paint();
+            assert_shows(
+                &panel,
+                &[
+                    "SEARCH · pending changes",
+                    "Enter re-runs network search",
+                    "movies",
+                    "REFINE · live on current results",
+                    "[ ] hide owned",
+                    "[x] English",
+                    "[x] hide suspect",
+                ],
+            );
+            assert_shows(
+                &driver.footer(),
+                &["Ctrl+G/esc close filters", "tab next", "^q quit"],
+            );
+        }
+        driver.resize(80, 16);
+        driver.press(Down);
+        let menu = driver.footer();
+        assert_shows(
+            &menu,
+            &["enter pick", "↑↓ highlight", "Ctrl+G/esc close dropdown"],
+        );
+        assert!(!menu.contains("enter search"));
+        driver.press_ctrl('g');
+        driver.press_ctrl('u');
+        assert!(!driver.paint().contains("pending changes"));
+        driver.press_ctrl('g');
+        driver.press_char('?');
+        assert_eq!(driver.footer().trim(), "Ctrl+G/esc back");
+        assert_eq!(fake.raw_search_calls(), before);
+    }
+}
+
+#[tokio::test]
 async fn category_picker_and_checkboxes_work_end_to_end() {
     let fake = FakeProwlarr::start().await;
     let temp = tempfile::tempdir().unwrap();
@@ -1048,7 +1123,12 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
     driver.press_char('b');
     assert_shows(
         &driver.paint(),
-        &["SEARCH (↵ re-runs)", "REFINE (live)", "size ≤ │none"],
+        &[
+            "SEARCH · Enter re-runs network search",
+            "REFINE · live on current results",
+            "size ≤ │none",
+            "enter browse",
+        ],
     );
     driver.press(Down);
     let picker = driver.paint();
