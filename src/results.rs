@@ -4,7 +4,6 @@ use crate::airdates::ShowSchedule;
 use crate::models::{Magnitude, ProtocolFilter, Release, ReleaseProtocol, SortOrder};
 use crate::titles::{self, KindFilter};
 use chrono::{DateTime, NaiveDate};
-use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -39,19 +38,37 @@ pub fn suspicion(
 
 /// Only immutable listing facts belong here. Suspicions, library matches,
 /// selection and ordering depend on the current view and must be recomputed.
-#[derive(Default)]
+#[derive(Debug)]
 pub(crate) struct ListingFacts {
-    quality: OnceCell<QualityFacts>,
-    foreign: OnceCell<bool>,
-    pub(crate) identity: OnceCell<Option<titles::EncodeIdentity>>,
-    pub(crate) kind: OnceCell<titles::Kind>,
+    quality: QualityFacts,
+    foreign: bool,
+    seasons: titles::SeasonEvidence,
+    pub(crate) identity: Option<titles::EncodeIdentity>,
+    pub(crate) kind: titles::Kind,
 }
 
+impl ListingFacts {
+    pub(crate) fn analyze(title: &str, tokens: &[titles::QualityToken]) -> Self {
+        Self {
+            quality: QualityFacts::parse(title),
+            foreign: titles::language_evidence(title).foreign_audio(),
+            seasons: titles::SeasonEvidence::parse(title),
+            identity: titles::encode_from_tokens(title, tokens),
+            kind: titles::release_kind(title),
+        }
+    }
+
+    pub(crate) fn labels(&self) -> &titles::QualityLabels {
+        &self.quality.labels
+    }
+}
+
+#[derive(Debug)]
 struct QualityFacts {
     labels: titles::QualityLabels,
     upscaled: bool,
     yts: bool,
-    episode: OnceCell<bool>,
+    episode: bool,
 }
 
 impl QualityFacts {
@@ -62,7 +79,7 @@ impl QualityFacts {
             yts: titles::title_tokens(title)
                 .iter()
                 .any(|t| t == "yts" || t == "yify"),
-            episode: OnceCell::new(),
+            episode: titles::has_episode_marker(title),
         }
     }
 
@@ -80,10 +97,8 @@ impl QualityFacts {
                         |i| usize::from(u8::MAX) + 1 + i,
                     )
             };
-        let small = prefs.below_movie_floor(label("resolution"), r.size_bytes.as_ref())
-            && !self
-                .episode
-                .get_or_init(|| titles::has_episode_marker(&r.title));
+        let small =
+            prefs.below_movie_floor(label("resolution"), r.size_bytes.as_ref()) && !self.episode;
         [
             usize::from(label("source") != "CAM/TS"),
             preferred(
@@ -107,7 +122,7 @@ fn rank(
     indices: &mut [usize],
     releases: &[&Release],
     filters: &Filters,
-    facts: Option<&[ListingFacts]>,
+    facts: Option<&[&ListingFacts]>,
 ) {
     match filters.sort_order {
         SortOrder::Prowlarr => (),
@@ -116,12 +131,7 @@ fn rank(
             Reverse((
                 facts.map_or_else(
                     || QualityFacts::parse(&r.title).rank(r, &filters.ranking),
-                    |facts| {
-                        facts[i]
-                            .quality
-                            .get_or_init(|| QualityFacts::parse(&r.title))
-                            .rank(r, &filters.ranking)
-                    },
+                    |facts| facts[i].quality.rank(r, &filters.ranking),
                 ),
                 r.seeders.as_ref(),
                 r.published.unwrap_or(DateTime::UNIX_EPOCH),
@@ -413,12 +423,12 @@ pub fn filter_listings(
     filter_with_facts(releases, f, overlays, None)
 }
 
-/// The caller keeps one facts slot per immutable listing, in response order.
+/// Streaming callers supply the immutable facts in the same order as the releases.
 pub(crate) fn filter_with_facts(
     releases: &[&Release],
     f: &Filters,
     overlays: Overlays<'_>,
-    facts: Option<&[ListingFacts]>,
+    facts: Option<&[&ListingFacts]>,
 ) -> FilteredResults {
     use ExclusionReason::*;
     let mut c = Candidates {
@@ -448,8 +458,12 @@ pub(crate) fn filter_with_facts(
         !needle.is_empty() && !titles::casefold(&releases[i].title).contains(&needle)
     });
     c.exclude(Season, |i| {
-        f.season
-            .is_some_and(|s| !titles::keeps_season(&releases[i].title, s))
+        f.season.is_some_and(|s| {
+            !facts.map_or_else(
+                || titles::keeps_season(&releases[i].title, s),
+                |facts| facts[i].seasons.keeps(s),
+            )
+        })
     });
     let mut flags = vec![None; releases.len()];
     for &i in &c.rows {
@@ -466,9 +480,7 @@ pub(crate) fn filter_with_facts(
     let mut foreign = HashSet::new();
     for &i in &c.rows {
         let foreign_audio = || titles::language_evidence(&releases[i].title).foreign_audio();
-        if facts.map_or_else(foreign_audio, |facts| {
-            *facts[i].foreign.get_or_init(foreign_audio)
-        }) {
+        if facts.map_or_else(foreign_audio, |facts| facts[i].foreign) {
             foreign.insert(i);
         }
     }
@@ -478,12 +490,24 @@ pub(crate) fn filter_with_facts(
         .collect::<HashSet<_>>()
         .len();
     c.exclude(English, |i| f.english_only && foreign.contains(&i));
-    c.exclude(Kind, |i| !titles::keeps_kind(&releases[i].title, f.kind));
+    c.exclude(Kind, |i| {
+        !facts.map_or_else(
+            || titles::keeps_kind(&releases[i].title, f.kind),
+            |facts| f.kind.keeps(facts[i].kind),
+        )
+    });
     c.exclude(Resolution, |i| {
         !f.resolution.is_empty()
-            && titles::quality_labels(&releases[i].title)
-                .get("resolution")
-                .is_none_or(|r| !f.resolution.contains(*r))
+            && facts
+                .map_or_else(
+                    || {
+                        titles::quality_labels(&releases[i].title)
+                            .get("resolution")
+                            .copied()
+                    },
+                    |facts| facts[i].quality.labels.get("resolution").copied(),
+                )
+                .is_none_or(|r| !f.resolution.contains(r))
     });
     rank(&mut c.rows, releases, f, facts);
     if f.prefer_english && f.ranking.prefer_english {

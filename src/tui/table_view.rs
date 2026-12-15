@@ -1,11 +1,12 @@
 //! The aligned results table. The controller owns identities, cursor and picks.
 
 use super::presentation::{
-    ACCENT, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH,
-    REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING, color_style, draw_line,
-    ellipsize_line, line_width, protocol_text, quality_cell, release_quality, resolution,
-    seed_style, shared_title_prefix, sort_header, title_cell,
+    ACCENT, AnalyzedTitle, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED,
+    NOT_GRABBABLE_GLYPH, REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING,
+    color_style, draw_line, ellipsize_line, line_width, protocol_text, quality_from_labels,
+    seed_style, sort_header,
 };
+use super::state::ResultRow;
 use crate::{
     formatting::{cell_len, compact_size, ellipsize, grouped, human_age, terminal_text},
     models::{Release, ReleaseProtocol, SortOrder},
@@ -21,6 +22,7 @@ use ratatui::{
 #[derive(Clone, Copy)]
 pub struct TableRow<'a> {
     pub release: &'a Release,
+    pub title: &'a AnalyzedTitle,
     pub position: usize,
     pub picked: bool,
     pub grabbed: bool,
@@ -39,6 +41,22 @@ pub enum GroupBadge {
         expanded: bool,
         folded_picks: usize,
     },
+}
+
+impl From<&ResultRow> for GroupBadge {
+    fn from(row: &ResultRow) -> Self {
+        if row.group.is_none() {
+            Self::None
+        } else if row.alternate_number > 0 {
+            Self::Alternate
+        } else {
+            Self::Head {
+                size: row.group_size,
+                expanded: row.expanded,
+                folded_picks: row.folded_picks,
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +96,9 @@ impl TableView<'_> {
                 let measured = self
                     .rows
                     .iter()
-                    .map(|row| line_width(&release_quality(&row.release.title)))
+                    .map(|row| {
+                        line_width(&quality_from_labels(row.title.facts.labels(), usize::MAX))
+                    })
                     .max()
                     .unwrap_or_default();
                 let extra = measured
@@ -140,8 +160,7 @@ fn row_title(row: &TableRow<'_>, prefix: &str, columns: Columns) -> Line<'static
     } else {
         Style::default()
     };
-    let mut text = title_cell(
-        &row.release.title,
+    let mut text = row.title.cell(
         prefix,
         columns.layout.title.saturating_sub(cell_len(&badge)).max(1),
         style,
@@ -310,14 +329,14 @@ impl TableColumns {
         }
         Cell::left(title, self.title_width).add_to(&mut line);
         let quality = if layout.show_quality {
-            let mut quality = quality_cell(&release.title, self.columns.quality);
+            let mut quality = quality_from_labels(data.title.facts.labels(), self.columns.quality);
             if !grabbable {
                 for span in &mut quality.spans {
                     span.style = MUTED;
                 }
             }
             quality
-        } else if let Some(label) = resolution(&release.title) {
+        } else if let Some(label) = data.title.resolution.clone() {
             let style = if !grabbable {
                 MUTED
             } else if label == "CAM" {
@@ -437,7 +456,7 @@ pub struct PreparedTable {
 impl TableView<'_> {
     pub fn prepare(self, width: usize) -> PreparedTable {
         let columns = self.columns(width);
-        let prefix = shared_title_prefix(self.rows.iter().map(|row| row.release.title.as_str()));
+        let prefix = AnalyzedTitle::shared_prefix(self.rows.iter().map(|row| row.title));
         let titles: Vec<_> = self
             .rows
             .iter()

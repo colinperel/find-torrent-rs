@@ -47,8 +47,18 @@ pub fn encode_identity(title: &str) -> Option<EncodeIdentity> {
     if parsed_title(title).len() != title.len() {
         return None;
     }
-    let video_starts: BTreeSet<_> = quality_tokens(title)
-        .into_iter()
+    encode_from_tokens(title, &quality_tokens(title))
+}
+
+pub(crate) fn encode_from_tokens(
+    title: &str,
+    tokens: &[super::QualityToken],
+) -> Option<EncodeIdentity> {
+    if parsed_title(title).len() != title.len() {
+        return None;
+    }
+    let video_starts: BTreeSet<_> = tokens
+        .iter()
         .filter(|tag| matches!(tag.role, "resolution" | "source" | "codec"))
         .map(|tag| tag.start)
         .collect();

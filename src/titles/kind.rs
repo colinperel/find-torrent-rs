@@ -286,13 +286,16 @@ pub fn leading_kind_token(title: &str) -> Option<&str> {
 
 /// Rejects only a known kind excluded by the filter; unknowns pass.
 pub fn keeps_kind(title: &str, kind: KindFilter) -> bool {
-    let expected = match kind {
-        KindFilter::All => return true,
-        KindFilter::Packs => Kind::Pack,
-        KindFilter::Episodes => Kind::Episode,
-    };
-    let found = release_kind(title);
-    found == Kind::Unknown || found == expected
+    kind == KindFilter::All || kind.keeps(release_kind(title))
+}
+
+impl KindFilter {
+    pub(crate) fn keeps(self, found: Kind) -> bool {
+        !matches!(
+            (self, found),
+            (Self::Packs, Kind::Episode) | (Self::Episodes, Kind::Pack)
+        )
+    }
 }
 
 /// Defaults to packs for a query with one clear season and no episode clue;

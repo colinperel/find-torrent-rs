@@ -1,4 +1,6 @@
-//! Offline timings for the same row derivation used by the fullscreen UI.
+//! Offline CPU timings, not end-to-end latency. Time worker analysis,
+//! foreground snapshot and row derivation, and settled table preparation
+//! separately. No scheduling, network, library lookups or terminal I/O.
 use std::time::Instant;
 
 use find_torrent::{
@@ -6,7 +8,10 @@ use find_torrent::{
     models::{IndexerRef, ProtocolFilter, Release, SortOrder},
     tui::{
         rows::RowModel,
-        state::{SearchPhase, SearchRequest, Searching, StreamedSearch, TuiFilters},
+        state::{
+            AnalyzedAnswer, SearchPhase, SearchRequest, Searching, StreamedSearch, TuiFilters,
+        },
+        table_view::{GroupBadge, TableRow, TableView},
     },
 };
 use serde_json::json;
@@ -53,13 +58,33 @@ fn main() {
             .unwrap();
             releases.push(release);
         }
-        searching.merged.as_mut().unwrap().add(IndexerAnswer {
+        let answer = IndexerAnswer {
             indexer: target,
             releases,
             error: None,
             skipped: 0,
-        });
+        };
+        let added = answer.releases.len();
+        let start = Instant::now();
+        let reply = AnalyzedAnswer::prepare(answer, None, Some(&searching.request.query), || false)
+            .unwrap();
+        let label = if indexer == 1 {
+            "cold analysis"
+        } else {
+            "analysis"
+        };
+        println!(
+            "{label:16} {added:4} new listings in {:.1?}",
+            start.elapsed()
+        );
+        let start = Instant::now();
+        searching.merged.as_mut().unwrap().add(reply);
         let snapshot = searching.outcome().unwrap();
+        println!(
+            "merge/snapshot   {:4} listings in {:.1?}",
+            snapshot.len(),
+            start.elapsed()
+        );
         let mut measure = |label: &str, filters: &TuiFilters| {
             let start = Instant::now();
             rows.derive(Some(snapshot.clone()), filters);
@@ -71,14 +96,7 @@ fn main() {
                 rows.len()
             );
         };
-        measure(
-            if searching.answered() == 1 {
-                "cold"
-            } else {
-                "larger snapshot"
-            },
-            &filters,
-        );
+        measure("derive", &filters);
         filters.title_contains = "film".into();
         measure("refine", &filters);
         filters.title_contains.clear();
@@ -88,5 +106,38 @@ fn main() {
         filters.sort_explicit = false;
         filters.sort_order = SortOrder::Quality;
         measure("restore", &filters);
+
+        let table_rows: Vec<_> = rows
+            .rows()
+            .map(|row| TableRow {
+                release: &row.release,
+                title: &row.title,
+                position: row.position,
+                picked: row.selected,
+                grabbed: false,
+                suspect: row.suspect.is_some(),
+                in_library: false,
+                group: GroupBadge::from(row),
+            })
+            .collect();
+        let table = TableView {
+            rows: &table_rows,
+            now: chrono::Utc::now(),
+            show_protocol: false,
+            show_library: false,
+            library_pending: false,
+            settled: true,
+            skeleton: false,
+            sort_order: filters.sort_order,
+        };
+        for width in [80, 100, 160] {
+            let start = Instant::now();
+            let _prepared = std::hint::black_box(table.prepare(width));
+            println!(
+                "prepare {width} cols {:4} visible in {:.1?}",
+                rows.len(),
+                start.elapsed()
+            );
+        }
     }
 }

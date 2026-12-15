@@ -107,10 +107,27 @@ pub fn query_show(query: &str) -> Option<String> {
 /// Keeps releases with no season evidence, an explicit match, or a range
 /// covering the requested season. Rejects only known nonmatches.
 pub fn keeps_season(title: &str, season: u32) -> bool {
-    let (marked, ranges) = season_markers(title);
-    marked.contains(&season)
-        || ranges
-            .iter()
-            .any(|&(low, high)| (low..=high).contains(&season))
-        || (marked.is_empty() && ranges.is_empty())
+    SeasonEvidence::parse(title).keeps(season)
+}
+
+#[derive(Debug)]
+pub(crate) struct SeasonEvidence {
+    marked: BTreeSet<u32>,
+    ranges: Vec<(u32, u32)>,
+}
+
+impl SeasonEvidence {
+    pub(crate) fn parse(title: &str) -> Self {
+        let (marked, ranges) = season_markers(title);
+        Self { marked, ranges }
+    }
+
+    pub(crate) fn keeps(&self, season: u32) -> bool {
+        self.marked.contains(&season)
+            || self
+                .ranges
+                .iter()
+                .any(|&(low, high)| (low..=high).contains(&season))
+            || (self.marked.is_empty() && self.ranges.is_empty())
+    }
 }

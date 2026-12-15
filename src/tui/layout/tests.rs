@@ -5,7 +5,7 @@ use crate::{
     tui::{
         footer::{Action, Hint},
         lines::{self, Summary},
-        presentation::{ERROR, MUTED, wrap_text},
+        presentation::{AnalyzedTitle, ERROR, MUTED, wrap_text},
         rows::RowModel,
         state::{SearchOutcome, SearchRequest, TuiFilters},
         table_view::{GroupBadge, TableRow, TableView},
@@ -131,10 +131,12 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
         vec![fixture_release()],
         None,
     );
-    let release = outcome.listings().next().unwrap().release.as_ref();
+    let listing = outcome.listings().next().unwrap();
+    let release = listing.release.as_ref();
     let now = Utc.with_ymd_and_hms(2026, 10, 17, 12, 0, 0).unwrap();
     let rows = [TableRow {
         release,
+        title: &listing.title,
         position: 1,
         picked: true,
         grabbed: false,
@@ -270,6 +272,7 @@ fn full_width_numbers_fill_their_table_cells() {
     release.leechers = Some(23_456.into());
     let rows = [TableRow {
         release: &release,
+        title: &AnalyzedTitle::new(&release.title),
         position: 1234,
         picked: true,
         grabbed: false,
@@ -553,6 +556,7 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
     let table_rows = [
         TableRow {
             release: &strong,
+            title: &AnalyzedTitle::new(&strong.title),
             position: 1,
             picked: false,
             grabbed: false,
@@ -562,6 +566,7 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
         },
         TableRow {
             release: &cam,
+            title: &AnalyzedTitle::new(&cam.title),
             position: 2,
             picked: false,
             grabbed: false,

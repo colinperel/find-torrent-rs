@@ -2,7 +2,7 @@
 
 mod title;
 
-pub use title::{resolution, shared_title_prefix, title_cell};
+pub use title::{AnalyzedTitle, resolution, shared_title_prefix, title_cell};
 
 use crate::formatting::{
     SeedTier, cell_len, cell_spans, grouped, human_size, seed_tier, seeders_span, size,
@@ -10,7 +10,7 @@ use crate::formatting::{
 };
 use crate::models::{Magnitude, Release, ReleaseProtocol, SortOrder};
 use crate::results::Suspicion;
-use crate::titles::{QUALITY_ROLES, quality_labels};
+use crate::titles::{QUALITY_ROLES, QualityLabels, quality_labels};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -387,11 +387,10 @@ pub fn dialog_width(screen: usize) -> usize {
     }
 }
 
-pub(super) fn shown_quality(
-    title: &str,
+fn shown_quality(
+    labels: &QualityLabels,
     width: usize,
 ) -> (Vec<(&'static str, &'static str)>, bool) {
-    let labels = quality_labels(title);
     let mut labels: Vec<_> = QUALITY_ROLES
         .into_iter()
         .filter_map(|role| labels.get(role).map(|&label| (role, label)))
@@ -501,7 +500,11 @@ pub fn release_quality(title: &str) -> Line<'static> {
 }
 
 pub fn quality_cell(title: &str, width: usize) -> Line<'static> {
-    let (labels, cut) = shown_quality(title, width);
+    quality_from_labels(&quality_labels(title), width)
+}
+
+pub(super) fn quality_from_labels(labels: &QualityLabels, width: usize) -> Line<'static> {
+    let (labels, cut) = shown_quality(labels, width);
     let mut line = Line::default();
     for (_, label) in labels {
         if !line.spans.is_empty() {

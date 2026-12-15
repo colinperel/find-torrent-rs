@@ -227,6 +227,7 @@ impl App {
             .rows()
             .map(|row| TableRow {
                 release: &row.release,
+                title: &row.title,
                 position: row.position,
                 picked: row.selected,
                 grabbed: row
@@ -235,17 +236,7 @@ impl App {
                     .is_some_and(|k| self.workflows.grabs().grabbed_keys().contains(&k)),
                 suspect: row.suspect.is_some(),
                 in_library: self.rows.library_match(&row.release).is_some(),
-                group: if row.group.is_none() {
-                    GroupBadge::None
-                } else if row.alternate_number > 0 {
-                    GroupBadge::Alternate
-                } else {
-                    GroupBadge::Head {
-                        size: row.group_size,
-                        expanded: row.expanded,
-                        folded_picks: row.folded_picks,
-                    }
-                },
+                group: GroupBadge::from(row),
             })
             .collect();
         let s = self.session.searching();

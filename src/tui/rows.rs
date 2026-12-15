@@ -15,9 +15,7 @@ use crate::models::{ContentKey, Magnitude, Release};
 use crate::results::{
     ExclusionReason, Filters, ListingFacts, Overlays, Suspicion, filter_with_facts, suspicion,
 };
-use crate::titles::{
-    EncodeIdentity, Kind, KindFilter, casefold, encode_identity, query_season, release_kind,
-};
+use crate::titles::{EncodeIdentity, Kind, KindFilter, casefold, query_season};
 use crate::tui::state::{
     Listing, ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key,
 };
@@ -62,10 +60,7 @@ impl CursorAnchor {
         Self {
             id: row.id,
             listing: listing_key(&row.release),
-            group: row
-                .group
-                .clone()
-                .or_else(|| encode_identity(&row.release.title)),
+            group: row.title.facts.identity.clone(),
             content: row.release.content_key(),
             selected: row.selected,
         }
@@ -126,7 +121,6 @@ pub struct RowModel {
     pub resolution_hidden: usize,
     pub season_hidden: usize,
     outcome: Option<SearchOutcome>,
-    facts: Vec<ListingFacts>,
     prepared: Option<PreparedCounts>,
     /// Kept rows before the row cap (used to check whether library_hidden dominates).
     kept_count: usize,
@@ -165,7 +159,6 @@ impl RowModel {
             resolution_hidden: 0,
             season_hidden: 0,
             outcome: None,
-            facts: Vec::new(),
             prepared: None,
             kept_count: 0,
             unhidden: 0,
@@ -323,20 +316,6 @@ impl RowModel {
         };
         if !same {
             *self.matches.get_mut() = None;
-            // Streamed replies can insert before earlier batches. Follow the
-            // listing, not its position, and drop facts for departed rows.
-            let mut previous: HashMap<_, _> = self
-                .outcome
-                .iter()
-                .flat_map(SearchOutcome::listings)
-                .map(|listing| listing.id)
-                .zip(self.facts.drain(..))
-                .collect();
-            self.facts = outcome
-                .iter()
-                .flat_map(SearchOutcome::listings)
-                .map(|listing| previous.remove(&listing.id).unwrap_or_default())
-                .collect();
         }
         self.outcome = outcome;
         self.hidden_reasons.clear();
@@ -360,8 +339,8 @@ impl RowModel {
             return;
         };
         let (mut packs, mut episodes) = (false, false);
-        for (release, facts) in outcome.releases().zip(&self.facts) {
-            match *facts.kind.get_or_init(|| release_kind(&release.title)) {
+        for listing in outcome.listings() {
+            match listing.title.facts.kind {
                 Kind::Pack => packs = true,
                 Kind::Episode => episodes = true,
                 _ => {}
@@ -376,6 +355,7 @@ impl RowModel {
         }
         let listings: Vec<&Listing> = outcome.listings().collect();
         let releases: Vec<&Release> = listings.iter().map(|l| &*l.release).collect();
+        let facts: Vec<_> = listings.iter().map(|l| &l.title.facts).collect();
         let releases = &releases[..];
         let hide = filters.hide_in_library && self.library_check_active();
         let filtered = {
@@ -406,7 +386,7 @@ impl RowModel {
                     prefer_listing: (!self.selected_keys.is_empty())
                         .then_some(&marked as &dyn Fn(&Release) -> bool),
                 },
-                Some(&self.facts),
+                Some(&facts),
             )
         };
         use ExclusionReason as Reason;
@@ -471,7 +451,7 @@ impl RowModel {
                 format!("{} not exact episode", grouped(outcome.other_episodes)),
             );
         }
-        let groups = encode_groups(releases, &filtered.kept, &self.facts);
+        let groups = encode_groups(releases, &filtered.kept, &facts);
         let show = self.show_limit;
         let over = groups.len().saturating_sub(show);
         if over > 0 {
@@ -489,6 +469,7 @@ impl RowModel {
                     .map(|(member, &i)| ResultRow {
                         position: 0,
                         release: listings[i].release.clone(),
+                        title: listings[i].title.clone(),
                         id: listings[i].id,
                         selected: self.is_marked(releases[i]),
                         suspect: filtered.flags[i].clone(),
@@ -757,15 +738,11 @@ type Group = (Option<EncodeIdentity>, Vec<usize>);
 
 /// Group ranked releases (indices into `releases`, in rank order) without
 /// treating ambiguous listings as encodes.
-fn encode_groups(releases: &[&Release], ranked: &[usize], facts: &[ListingFacts]) -> Vec<Group> {
+fn encode_groups(releases: &[&Release], ranked: &[usize], facts: &[&ListingFacts]) -> Vec<Group> {
     let mut groups: Vec<Group> = Vec::new();
     let mut by_media: HashMap<EncodeIdentity, usize> = HashMap::new();
     for &i in ranked {
-        match facts[i]
-            .identity
-            .get_or_init(|| encode_identity(&releases[i].title))
-            .clone()
-        {
+        match facts[i].identity.clone() {
             None => groups.push((None, vec![i])),
             Some(media) => match by_media.get(&media) {
                 Some(&at) => groups[at].1.push(i),
@@ -818,7 +795,9 @@ mod tests {
 
     use crate::client::IndexerAnswer;
     use crate::models::{IndexerRef, ProtocolFilter, ReleaseProtocol, SortOrder};
-    use crate::tui::state::{SearchPhase, SearchRequest, Searching, StreamedSearch};
+    use crate::tui::state::{
+        AnalyzedAnswer, SearchPhase, SearchRequest, Searching, StreamedSearch,
+    };
 
     fn release(title: &str, guid: &str, seeders: u64, hash: Option<String>) -> Release {
         let mut payload = serde_json::json!({
@@ -877,7 +856,7 @@ mod tests {
                 skipped: 0,
             };
             if let Some(merged) = searching.merged.as_mut() {
-                merged.add(answer);
+                merged.add(AnalyzedAnswer::prepare(answer, None, None, || false).unwrap());
             }
             searching.outcome().unwrap_or_else(|| unreachable!())
         })

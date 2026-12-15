@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::airdates::ShowSchedule;
+use crate::airdates::{ShowSchedule, lookup_show};
 use crate::client::{IndexerAnswer, MergedSearch};
 use crate::formatting::{ellipsize, terminal_text};
 use crate::models::{
@@ -17,6 +17,7 @@ use crate::models::{
 use crate::python::python_strip;
 use crate::results::{LaunchFilters, Suspicion};
 use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, query_kind};
+use crate::tui::presentation::AnalyzedTitle;
 
 pub const SORT_CYCLE: [SortOrder; 4] = [
     SortOrder::Quality,
@@ -301,21 +302,63 @@ impl ReleaseId {
 pub struct Listing {
     pub id: ReleaseId,
     pub release: Arc<Release>,
+    pub title: Arc<AnalyzedTitle>,
 }
 
 /// One reply's listings, in reply order.
 pub type Batch = Arc<[Listing]>;
 
-fn batch(releases: Vec<Release>) -> Batch {
+fn batch(releases: Vec<Release>, cancelled: impl Fn() -> bool) -> Option<Batch> {
     let ids = ReleaseId::fresh(releases.len());
     releases
         .into_iter()
         .zip(ids)
-        .map(|(release, id)| Listing {
-            id,
-            release: Arc::new(release),
+        .map(|(release, id)| {
+            (!cancelled()).then(|| Listing {
+                id,
+                title: Arc::new(AnalyzedTitle::new(&release.title)),
+                release: Arc::new(release),
+            })
         })
         .collect()
+}
+
+/// One reply ready for the foreground merge. The client answer retains only
+/// metadata; each retained release and its analysis live together in `batch`.
+pub struct AnalyzedAnswer {
+    pub(super) metadata: IndexerAnswer,
+    pub(super) batch: Batch,
+    pub(super) other_episodes: usize,
+    pub(super) show: Option<String>,
+}
+
+impl AnalyzedAnswer {
+    /// Synchronous CPU work. Stop between listings and never publish part of a reply.
+    pub fn prepare(
+        mut answer: IndexerAnswer,
+        target: Option<&EpisodeTarget>,
+        lookup_query: Option<&str>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Self> {
+        let received = answer.releases.len();
+        if let Some(target) = target {
+            answer
+                .releases
+                .retain(|release| !cancelled() && target.matches(&release.title));
+        }
+        if cancelled() {
+            return None;
+        }
+        let other_episodes = received - answer.releases.len();
+        let show = lookup_query.and_then(|query| lookup_show(query, &answer.releases));
+        let batch = batch(std::mem::take(&mut answer.releases), cancelled)?;
+        Some(Self {
+            metadata: answer,
+            batch,
+            other_episodes,
+            show,
+        })
+    }
 }
 
 /// A search's response: cheap to clone, so a paint can snapshot it.
@@ -347,7 +390,7 @@ impl SearchOutcome {
         let batches = if releases.is_empty() {
             Arc::from([])
         } else {
-            Arc::from([batch(releases)])
+            Arc::from([batch(releases, || false).expect("not cancellable")])
         };
         Self {
             request,
@@ -466,21 +509,20 @@ impl StreamedSearch {
     }
 
     /// Insert `answer` at its target-order position.
-    pub fn add(&mut self, mut answer: IndexerAnswer) {
-        let releases = std::mem::take(&mut answer.releases);
-        let failed = answer.error.is_some();
-        let at = self.merged.add(answer);
-        self.listed.insert(at, !releases.is_empty());
+    pub fn add(&mut self, answer: AnalyzedAnswer) {
+        let failed = answer.metadata.error.is_some();
+        let at = self.merged.add(answer.metadata);
+        self.listed.insert(at, !answer.batch.is_empty());
         if failed {
             self.failures = self.merged.failures().cloned().collect();
         }
-        if releases.is_empty() {
+        if answer.batch.is_empty() {
             return;
         }
         let at = self.listed[..at].iter().filter(|&&listed| listed).count();
         let mut batches = Vec::with_capacity(self.batches.len() + 1);
         batches.extend_from_slice(&self.batches[..at]);
-        batches.push(batch(releases));
+        batches.push(answer.batch);
         batches.extend_from_slice(&self.batches[at..]);
         self.batches = batches.into();
     }
@@ -677,6 +719,7 @@ pub struct ResultRow {
     /// The 1-based table number; folded alternates share their head's.
     pub position: usize,
     pub release: Arc<Release>,
+    pub title: Arc<AnalyzedTitle>,
     pub id: ReleaseId,
     pub selected: bool,
     /// Why the release looks fake; only shown rows (`x`) can carry one.
@@ -695,6 +738,7 @@ impl ResultRow {
     pub fn new(position: usize, release: Release) -> Self {
         Self {
             position,
+            title: Arc::new(AnalyzedTitle::new(&release.title)),
             release: Arc::new(release),
             id: ReleaseId::fresh(1).next().unwrap_or(ReleaseId(0)),
             selected: false,
@@ -831,19 +875,20 @@ mod tests {
             error: None,
             skipped: 1,
         };
+        let analyze = |reply| AnalyzedAnswer::prepare(reply, None, None, || false).unwrap();
         let mut merged = StreamedSearch::new(indexers.clone());
-        merged.add(answer(3, &["D1"]));
+        merged.add(analyze(answer(3, &["D1"])));
         let d = merged.batches()[0].clone();
-        merged.add(answer(0, &["A1", "A2"]));
+        merged.add(analyze(answer(0, &["A1", "A2"])));
         let a = merged.batches()[0].clone();
         let landed = merged.batches().clone();
         // An empty or failed reply leaves the snapshot itself untouched.
         let mut failed = answer(1, &[]);
         failed.error = Some("boom".into());
-        merged.add(failed);
+        merged.add(analyze(failed));
         assert!(Arc::ptr_eq(merged.batches(), &landed));
         // A reply landing between others shares, never copies, both sides.
-        merged.add(answer(2, &["C1"]));
+        merged.add(analyze(answer(2, &["C1"])));
         let batches = merged.batches();
         assert!(Arc::ptr_eq(&batches[0], &a) && Arc::ptr_eq(&batches[2], &d));
         let outcome = |merged: &StreamedSearch| SearchOutcome {

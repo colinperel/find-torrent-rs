@@ -3,9 +3,10 @@
 use super::{BOLD, shown_quality};
 use crate::{
     formatting::{cell_len, ellipsize, ellipsize_middle, terminal_text},
+    results::ListingFacts,
     titles::{
-        QUALITY_GROUPS, QualityToken, kind_marker, leading_kind_token, parsed_title,
-        quality_labels, quality_tokens, release_token_spans,
+        QualityLabels, QualitySpans, QualityToken, kind_marker, leading_kind_token, parsed_title,
+        quality_labels, quality_tokens, spans_from_tokens,
     },
 };
 use ratatui::{
@@ -19,12 +20,12 @@ const SEP: [char; 4] = [' ', '.', '-', '_'];
 const OPEN: [char; 3] = ['(', '[', '{'];
 const CLOSE: [char; 3] = [')', ']', '}'];
 
-fn title_source(raw: &str) -> (String, bool) {
+fn title_source(raw: &str, tokens: &[QualityToken]) -> (String, bool) {
     let bounded = parsed_title(raw);
     if bounded.len() == raw.len() {
         return (terminal_text(raw), false);
     }
-    let spans = release_token_spans(bounded);
+    let spans = spans_from_tokens(bounded, tokens);
     let head = spans
         .iter()
         .rev()
@@ -33,75 +34,110 @@ fn title_source(raw: &str) -> (String, bool) {
     (terminal_text(head), true)
 }
 
-pub fn shared_title_prefix<'a>(titles: impl IntoIterator<Item = &'a str>) -> String {
-    let titles: Vec<_> = titles
-        .into_iter()
-        .map(|title| title_source(title).0)
-        .collect();
-    let [first, rest @ ..] = titles.as_slice() else {
-        return String::new();
-    };
-    if rest.is_empty() {
-        return String::new();
-    }
-    let mut shared = first.as_str();
-    for title in rest {
-        let count: usize = shared
-            .chars()
-            .zip(title.chars())
-            .take_while(|(a, b)| a == b)
-            .map(|(c, _)| c.len_utf8())
-            .sum();
-        shared = &shared[..count];
-        if shared.is_empty() {
-            return String::new();
+/// Immutable evidence for one listing, before any width, prefix or filter
+/// is chosen. Raw quality labels and resolution refer to the original title;
+/// byte offsets for title elision must refer to the sanitized text instead.
+#[derive(Debug)]
+pub struct AnalyzedTitle {
+    pub(crate) facts: ListingFacts,
+    text: String,
+    capped: bool,
+    spans: QualitySpans,
+    marker: String,
+    balanced: bool,
+    pub(in crate::tui) resolution: Option<String>,
+}
+
+impl AnalyzedTitle {
+    pub fn new(raw: &str) -> Self {
+        let spans = QualitySpans::parse(raw);
+        let facts = ListingFacts::analyze(raw, &spans.tokens);
+        let resolution = resolution_label(raw, facts.labels(), &spans.tokens);
+        let (text, capped) = title_source(raw, &spans.tokens);
+        let spans = if text == raw {
+            spans
+        } else {
+            QualitySpans::parse(&text)
+        };
+        Self {
+            facts,
+            text,
+            capped,
+            spans,
+            marker: kind_marker(raw, false),
+            balanced: balanced(raw),
+            resolution,
         }
     }
-    // A quality token that straddles the shared prefix must remain whole.
-    let quality_start = titles
-        .iter()
-        .filter_map(|title| {
-            let probe = parsed_title(title).replace('_', " ");
-            QUALITY_GROUPS
-                .iter()
-                .flatten()
-                .filter_map(|(pattern, _)| {
-                    pattern
-                        .find(&probe)
-                        .ok()
-                        .flatten()
-                        .map(|found| found.start())
-                })
-                .min()
-        })
-        .min()
-        .unwrap_or(shared.len());
-    // The earliest pattern matched on another row can only cut inside the
-    // common prefix if it is also a UTF-8 boundary on the first row.
-    let head = &shared[..quality_start.min(shared.len())];
-    let Some(cut) = head.rfind(SEP) else {
-        return String::new();
-    };
-    let prefix = &shared[..cut + 1];
-    if cell_len(prefix.trim()) < 8
-        || titles.iter().any(|title| {
-            let rest = title[prefix.len()..].trim();
-            rest.is_empty() || shared.contains(rest)
-        })
-    {
-        return String::new();
+}
+
+pub fn shared_title_prefix<'a>(titles: impl IntoIterator<Item = &'a str>) -> String {
+    let titles: Vec<_> = titles.into_iter().map(AnalyzedTitle::new).collect();
+    AnalyzedTitle::shared_prefix(&titles)
+}
+
+impl AnalyzedTitle {
+    pub(in crate::tui) fn shared_prefix<'a>(titles: impl IntoIterator<Item = &'a Self>) -> String {
+        let titles: Vec<_> = titles.into_iter().collect();
+        let [first, rest @ ..] = titles.as_slice() else {
+            return String::new();
+        };
+        if rest.is_empty() {
+            return String::new();
+        }
+        let mut shared = first.text.as_str();
+        for title in rest {
+            let count: usize = shared
+                .chars()
+                .zip(title.text.chars())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum();
+            shared = &shared[..count];
+            if shared.is_empty() {
+                return String::new();
+            }
+        }
+        // A quality token that straddles the shared prefix must remain whole.
+        let quality_start = titles
+            .iter()
+            .filter_map(|title| title.spans.first_match)
+            .min()
+            .unwrap_or(shared.len());
+        // The earliest pattern matched on another row can only cut inside the
+        // common prefix if it is also a UTF-8 boundary on the first row.
+        let head = &shared[..quality_start.min(shared.len())];
+        let Some(cut) = head.rfind(SEP) else {
+            return String::new();
+        };
+        let prefix = &shared[..cut + 1];
+        if cell_len(prefix.trim()) < 8
+            || titles.iter().any(|title| {
+                let rest = title.text[prefix.len()..].trim();
+                rest.is_empty() || shared.contains(rest)
+            })
+        {
+            return String::new();
+        }
+        prefix.to_owned()
     }
-    prefix.to_owned()
 }
 
 pub fn resolution(title: &str) -> Option<String> {
-    let labels = quality_labels(title);
+    resolution_label(title, &quality_labels(title), &quality_tokens(title))
+}
+
+fn resolution_label(
+    title: &str,
+    labels: &QualityLabels,
+    tokens: &[QualityToken],
+) -> Option<String> {
     if labels.get("source") == Some(&"CAM/TS") {
         return Some("CAM".to_owned());
     }
     match *labels.get("resolution")? {
-        "SD" => quality_tokens(title)
-            .into_iter()
+        "SD" => tokens
+            .iter()
             .find(|token| token.label == "SD")
             .map(|token| title[token.start..token.end].to_lowercase()),
         label => Some(label.to_owned()),
@@ -126,8 +162,9 @@ fn group_start(title: &str, tokens: &[QualityToken]) -> usize {
 }
 
 fn title_spans(title: &str) -> Vec<(usize, usize)> {
-    let group = group_start(title, &quality_tokens(title));
-    let mut spans = release_token_spans(title);
+    let tokens = quality_tokens(title);
+    let group = group_start(title, &tokens);
+    let mut spans = spans_from_tokens(title, &tokens);
     spans.retain(|&(_, end)| end <= group);
     if group < title.len() {
         spans.push((group, title.len()));
@@ -322,18 +359,24 @@ fn shorten_before_year(text: &str, limit: usize) -> Option<String> {
     Some(fitted + suffix)
 }
 
-fn fit_title(title: &str, prefix: &str, limit: usize, quality_limit: Option<usize>) -> String {
-    let (text, capped) = title_source(title);
-    let body = text.strip_prefix(prefix).unwrap_or(&text);
+fn fit_title(
+    title: &AnalyzedTitle,
+    prefix: &str,
+    limit: usize,
+    quality_limit: Option<usize>,
+) -> String {
+    let text = &title.text;
+    let capped = title.capped;
+    let body = text.strip_prefix(prefix).unwrap_or(text);
     let offset = text.len() - body.len();
-    let found = quality_tokens(&text);
-    let group = group_start(&text, &found);
+    let found = &title.spans.tokens;
+    let group = group_start(text, found);
     let tokens: Vec<_> = found
-        .into_iter()
+        .iter()
         .filter(|token| token.start >= offset && token.end <= group)
         .collect();
-    let represented = quality_limit.map(|width| shown_quality(title, width).0);
-    let cam = represented.is_none() && resolution(title).as_deref() == Some("CAM");
+    let represented = quality_limit.map(|width| shown_quality(title.facts.labels(), width).0);
+    let cam = represented.is_none() && title.resolution.as_deref() == Some("CAM");
     let mut drops: Vec<_> = tokens
         .iter()
         .filter(|token| match &represented {
@@ -418,9 +461,14 @@ fn balanced(title: &str) -> bool {
     stack.is_empty()
 }
 
-fn display_title(title: &str, prefix: &str, limit: usize, quality_limit: Option<usize>) -> String {
+fn display_title(
+    title: &AnalyzedTitle,
+    prefix: &str,
+    limit: usize,
+    quality_limit: Option<usize>,
+) -> String {
     let mut fitted = fit_title(title, prefix, limit, quality_limit);
-    if fitted.bytes().any(|b| b"()[]{}".contains(&b)) && balanced(title) {
+    if fitted.bytes().any(|b| b"()[]{}".contains(&b)) && title.balanced {
         fitted = drop_unpaired(&fitted);
     }
     if fitted.is_empty() && limit > 0 {
@@ -439,46 +487,57 @@ pub fn title_cell(
     quality_limit: Option<usize>,
     show_kind: bool,
 ) -> Line<'static> {
-    static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:web-?dl|webrip|bluray|telesync)\b").expect("static source pattern")
-    });
-    let marker = if show_kind {
-        kind_marker(title, false)
-    } else {
-        String::new()
-    };
-    let mut display = display_title(title, prefix, limit, quality_limit);
-    if !marker.is_empty()
-        && !leading_kind_token(&display).is_some_and(|token| kind_marker(token, false) == marker)
-    {
-        let lead = format!("{marker} ");
-        display = display_title(
-            title,
-            prefix,
-            limit.saturating_sub(cell_len(&lead)).max(1),
-            quality_limit,
-        );
-        display.insert_str(0, &lead);
+    AnalyzedTitle::new(title).cell(prefix, limit, style, quality_limit, show_kind)
+}
+
+impl AnalyzedTitle {
+    pub(in crate::tui) fn cell(
+        &self,
+        prefix: &str,
+        limit: usize,
+        style: Style,
+        quality_limit: Option<usize>,
+        show_kind: bool,
+    ) -> Line<'static> {
+        static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)\b(?:web-?dl|webrip|bluray|telesync)\b")
+                .expect("static source pattern")
+        });
+        let marker = if show_kind { self.marker.as_str() } else { "" };
+        let mut display = display_title(self, prefix, limit, quality_limit);
+        if !marker.is_empty()
+            && !leading_kind_token(&display)
+                .is_some_and(|token| kind_marker(token, false) == marker)
+        {
+            let lead = format!("{marker} ");
+            display = display_title(
+                self,
+                prefix,
+                limit.saturating_sub(cell_len(&lead)).max(1),
+                quality_limit,
+            );
+            display.insert_str(0, &lead);
+        }
+        let mut line = Line::default().style(style);
+        if quality_limit.is_none()
+            && let Some(found) = SOURCE.find(&display)
+        {
+            line.push_span(display[..found.start()].to_owned());
+            line.push_span(Span::styled(
+                found.as_str().to_owned(),
+                BOLD.fg(Color::Cyan),
+            ));
+            line.push_span(display[found.end()..].to_owned());
+        } else {
+            line.push_span(display);
+        }
+        line
     }
-    let mut line = Line::default().style(style);
-    if quality_limit.is_none()
-        && let Some(found) = SOURCE.find(&display)
-    {
-        line.push_span(display[..found.start()].to_owned());
-        line.push_span(Span::styled(
-            found.as_str().to_owned(),
-            BOLD.fg(Color::Cyan),
-        ));
-        line.push_span(display[found.end()..].to_owned());
-    } else {
-        line.push_span(display);
-    }
-    line
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{display_title, drop_unpaired, shared_title_prefix};
+    use super::{AnalyzedTitle, display_title, drop_unpaired, shared_title_prefix};
     use crate::formatting::cell_len;
 
     #[test]
@@ -491,6 +550,20 @@ mod tests {
         ] {
             assert_eq!(drop_unpaired(title), expected, "{title}");
         }
+    }
+
+    #[test]
+    fn analyzed_titles_keep_context_boundaries_and_use_display_offsets_for_cuts() {
+        // The contextual CAM match starts at the year, not at the CAM token.
+        let cam = AnalyzedTitle::new("Fixture.Movie.2024.CAM-A");
+        let hd = AnalyzedTitle::new("Fixture.Movie.2024.1080p-B");
+        assert_eq!(AnalyzedTitle::shared_prefix([&cam, &hd]), "Fixture.Movie.");
+        // A removed leading control changes the byte offsets, and the raw
+        // resolution must still drive the narrow column after normalization.
+        let film = AnalyzedTitle::new("\u{200b}架空.2024.480p.WEB-DL-GRP");
+        assert_eq!(film.resolution.as_deref(), Some("480p"));
+        assert_eq!(display_title(&film, "", 48, None), "架空.2024.WEB-DL-GRP");
+        assert_eq!(display_title(&film, "", 48, Some(30)), "架空.2024-GRP");
     }
 
     #[test]
@@ -534,7 +607,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                display_title(title, "", width, quality),
+                display_title(&AnalyzedTitle::new(title), "", width, quality),
                 expected,
                 "{title}"
             );
@@ -545,7 +618,7 @@ mod tests {
         ]);
         assert_eq!(prefix, "架空架空架空.Show.2024.");
         let long = "Movie.DV.".repeat(10_000);
-        let fitted = display_title(&long, "", 40, None);
+        let fitted = display_title(&AnalyzedTitle::new(&long), "", 40, None);
         assert!(fitted.ends_with('…') && cell_len(&fitted) <= 40);
     }
 }

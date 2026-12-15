@@ -11,6 +11,7 @@ mod quality;
 mod seasons;
 mod tokens;
 
+pub(crate) use encode_identity::encode_from_tokens;
 pub use encode_identity::{EncodeIdentity, MediaKind, duplicate_media_counts, encode_identity};
 pub use episodes::{
     EPISODE_PATTERN, EPISODE_TRAILING_AMBIGUITY, EpisodeTarget, ReleaseEpisodes, episode_span,
@@ -26,6 +27,8 @@ pub use quality::{
     QualityToken, RESOLUTION_RANK, Ranking, SOURCE_RANK, hdr_rank, implausible_movie_size,
     quality_labels, quality_tokens, release_token_spans, upscaled,
 };
+pub(crate) use quality::{QualitySpans, spans_from_tokens};
+pub(crate) use seasons::SeasonEvidence;
 pub use seasons::{keeps_season, query_season, query_show, season_markers};
 pub use tokens::{
     ARCHIVE_TOKENS, TITLE_PARSE_CHARS, archive_token, casefold, parsed_title, title_tokens,

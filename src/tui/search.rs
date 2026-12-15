@@ -16,13 +16,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::sync::{Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::airdates::{ShowSchedule, fetch_optional_schedule, lookup_show};
 use crate::client::{self, IndexerAnswer, ProwlarrClient, search_each, search_targets};
 use crate::models::{IndexerRef, Magnitude, ParsedRows, invalid_rows_note};
 use crate::tui::state::{
-    Failed, Idle, Loaded, SearchOutcome, SearchPhase, SearchRequest, Searching, SessionState,
+    AnalyzedAnswer, Failed, Idle, Loaded, SearchOutcome, SearchPhase, SearchRequest, Searching,
+    SessionState,
 };
 
 /// Discovery is one small listing: five seconds caps every wait.
@@ -39,7 +41,7 @@ pub enum SearchMessage {
     },
     Answered {
         generation: u64,
-        answer: IndexerAnswer,
+        answer: AnalyzedAnswer,
     },
     Completed {
         generation: u64,
@@ -75,8 +77,8 @@ impl fmt::Debug for SearchMessage {
             Self::Answered { generation, answer } => f
                 .debug_struct("Answered")
                 .field("generation", generation)
-                .field("indexer", &answer.indexer.name)
-                .field("releases", &answer.releases.len())
+                .field("indexer", &answer.metadata.indexer.name)
+                .field("releases", &answer.batch.len())
                 .finish(),
             Self::Completed { generation } => f
                 .debug_struct("Completed")
@@ -144,6 +146,7 @@ pub struct SearchController {
     limit: Magnitude,
     spawn: Spawn,
     post: Post,
+    analyze: Analyze,
     airdates_url: Option<String>,
     generation: u64,
     cancelled: CancellationToken,
@@ -169,11 +172,20 @@ impl SearchController {
         post: Post,
         airdates_url: Option<String>,
     ) -> Self {
+        let lookup = airdates_url.is_some();
         Self {
             prowlarr,
             limit,
             spawn,
             post,
+            analyze: Arc::new(move |answer, request, stop| {
+                AnalyzedAnswer::prepare(
+                    answer,
+                    request.episode_target.as_ref(),
+                    lookup.then_some(&request.query),
+                    || stop.is_cancelled(),
+                )
+            }),
             airdates_url,
             generation: 0,
             cancelled: CancellationToken::new(),
@@ -280,6 +292,7 @@ impl SearchController {
                 generation,
                 self.cancelled.clone(),
                 self.post.clone(),
+                self.analyze.clone(),
             ),
         );
         if self.wants_airdates(generation)
@@ -484,23 +497,15 @@ impl SearchController {
         }
     }
 
-    fn answered(&mut self, generation: u64, mut answer: IndexerAnswer) -> Option<SearchUpdate> {
-        let wants_airdates = self.wants_airdates(generation);
+    fn answered(&mut self, generation: u64, mut answer: AnalyzedAnswer) -> Option<SearchUpdate> {
         let searching = self.current(generation)?;
         let merged = searching.merged.as_mut()?;
-        if let Some(target) = &searching.request.episode_target {
-            let received = answer.releases.len();
-            answer
-                .releases
-                .retain(|release| target.matches(&release.title));
-            searching.other_episodes += received - answer.releases.len();
-        }
-        // Decided on the borrowed reply before it moves into the merge.
-        let show = wants_airdates
-            .then(|| lookup_show(&searching.request.query, &answer.releases))
-            .flatten();
+        searching.other_episodes += answer.other_episodes;
+        let show = answer.show.take();
         merged.add(answer);
-        if let Some(show) = show {
+        if let Some(show) = show
+            && self.wants_airdates(generation)
+        {
             self.start_airdates(show, generation);
         }
         Some(SearchUpdate::Progressed)
@@ -599,6 +604,48 @@ fn takes_airdates(state: &SessionState, generation: u64) -> bool {
     }
 }
 
+type Analyze = Arc<
+    dyn Fn(IndexerAnswer, &SearchRequest, &CancellationToken) -> Option<AnalyzedAnswer>
+        + Send
+        + Sync,
+>;
+
+/// One reply at a time per search, bounded across cancelled generations and
+/// Up Next. A detached CPU thread (not spawn_blocking) cannot hold up Tokio
+/// shutdown. It keeps the permit until it observes cancellation between rows.
+async fn analyze_reply(
+    analyze: Analyze,
+    answer: IndexerAnswer,
+    request: Arc<SearchRequest>,
+    cancelled: &CancellationToken,
+) -> std::io::Result<Option<AnalyzedAnswer>> {
+    static SLOTS: Semaphore = Semaphore::const_new(2);
+    let permit = tokio::select! {
+        biased;
+        () = cancelled.cancelled() => return Ok(None),
+        permit = SLOTS.acquire() => permit.expect("analysis semaphore never closes"),
+    };
+    let stop = cancelled.clone();
+    let (tx, rx) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("release-analysis".into())
+        .spawn(move || {
+            let _permit = permit;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                analyze(answer, &request, &stop)
+            }));
+            let _ = tx.send(result);
+        })?;
+    tokio::select! {
+        biased;
+        () = cancelled.cancelled() => Ok(None),
+        result = rx => match result.expect("analysis thread sends its result") {
+            Ok(answer) => Ok(answer),
+            Err(panic) => std::panic::resume_unwind(panic),
+        },
+    }
+}
+
 async fn search_worker(
     prowlarr: ProwlarrClient,
     request: SearchRequest,
@@ -606,6 +653,7 @@ async fn search_worker(
     generation: u64,
     cancelled: CancellationToken,
     post: Post,
+    analyze: Analyze,
 ) {
     let lookup = search_targets(
         &prowlarr,
@@ -635,17 +683,25 @@ async fn search_worker(
         targets,
     });
     let fan_out = client::SearchRequest {
-        query: request.query,
+        query: request.query.clone(),
         limit,
-        categories: request.categories.unwrap_or_default(),
+        categories: request.categories.clone().unwrap_or_default(),
         timeout: None,
     };
     let mut answers = search_each(&prowlarr, &indexers, &fan_out, &cancelled);
+    let request = Arc::new(request);
     while let Some(answer) = answers.next().await {
-        if cancelled.is_cancelled() {
-            return;
+        match analyze_reply(analyze.clone(), answer, request.clone(), &cancelled).await {
+            Ok(Some(answer)) => post(SearchMessage::Answered { generation, answer }),
+            Ok(None) => return,
+            Err(_) => {
+                post(SearchMessage::LookupFailed {
+                    generation,
+                    message: "cannot start release analysis".into(),
+                });
+                return;
+            }
         }
-        post(SearchMessage::Answered { generation, answer });
     }
     if !cancelled.is_cancelled() {
         post(SearchMessage::Completed { generation });
@@ -716,7 +772,7 @@ mod tests {
         )
     }
 
-    fn answer(id: u64, titles: &[&str]) -> IndexerAnswer {
+    fn raw_answer(id: u64, titles: &[&str]) -> IndexerAnswer {
         IndexerAnswer {
             indexer: indexer(id),
             releases: titles.iter().map(|t| release(t, id)).collect(),
@@ -725,13 +781,19 @@ mod tests {
         }
     }
 
-    fn failure(id: u64, error: &str) -> IndexerAnswer {
-        IndexerAnswer {
+    fn answer(id: u64, titles: &[&str]) -> AnalyzedAnswer {
+        AnalyzedAnswer::prepare(raw_answer(id, titles), None, Some("Fixture Show"), || false)
+            .unwrap()
+    }
+
+    fn failure(id: u64, error: &str) -> AnalyzedAnswer {
+        let answer = IndexerAnswer {
             indexer: indexer(id),
             releases: Vec::new(),
             error: Some(error.into()),
             skipped: 0,
-        }
+        };
+        AnalyzedAnswer::prepare(answer, None, None, || false).unwrap()
     }
 
     fn targets_for(generation: u64, ids: &[u64], skipped: usize) -> SearchMessage {
@@ -1018,15 +1080,21 @@ mod tests {
         controller.handle(targets_for(generation, &[1], 0));
         controller.handle(SearchMessage::Answered {
             generation,
-            answer: answer(
-                1,
-                &[
-                    "Fixture.Show.S01E02.1080p",
-                    "Fixture.Show.S01E03.1080p",
-                    "Other.Show.S01E02.1080p",
-                    "Fixture.Show.S01.1080p",
-                ],
-            ),
+            answer: AnalyzedAnswer::prepare(
+                raw_answer(
+                    1,
+                    &[
+                        "Fixture.Show.S01E02.1080p",
+                        "Fixture.Show.S01E03.1080p",
+                        "Other.Show.S01E02.1080p",
+                        "Fixture.Show.S01.1080p",
+                    ],
+                ),
+                controller.request().episode_target.as_ref(),
+                None,
+                || false,
+            )
+            .unwrap(),
         });
         controller.handle(SearchMessage::Completed { generation });
         let outcome = controller.outcome().unwrap_or_else(|| unreachable!());
@@ -1411,6 +1479,52 @@ mod tests {
             Some("Fixture Show")
         );
         live.join_workers().await;
+    }
+
+    #[test]
+    fn foreground_can_cancel_and_finish_while_reply_analysis_is_held() {
+        // Only one runtime thread: putting CPU work on Tokio would also block
+        // this foreground task. spawn_blocking would block dropping the runtime.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (release, gate) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        runtime.block_on(async {
+            let fake = fake(1, |id| vec![release_payload("Held.2024", id)]).await;
+            let mut live = live(&fake, false, false);
+            let entered = Arc::new(Notify::new());
+            let signal = entered.clone();
+            let gate = Mutex::new(gate);
+            let analyze = live.controller.analyze.clone();
+            live.controller.analyze = Arc::new(move |answer, request, stop| {
+                signal.notify_one();
+                let released = gate.lock().unwrap().recv_timeout(PROMPT).is_ok();
+                let result = analyze(answer, request, stop);
+                let _ = done.send((released, result.is_none()));
+                result
+            });
+            live.controller
+                .start(SearchRequest::new("Held", false, None, None));
+            fake.open(1);
+            let (_, update) = live.step().await;
+            assert!(matches!(update, Some(SearchUpdate::Progressed)));
+            tokio::time::timeout(PROMPT, entered.notified())
+                .await
+                .unwrap();
+            assert!(live.controller.outcome().is_none());
+            assert!(matches!(
+                live.controller.cancel(),
+                Some(SessionState::Idle(_))
+            ));
+            live.controller.shutdown();
+            live.join_workers().await;
+            assert!(live.messages.try_recv().is_err());
+        });
+        drop(runtime);
+        release.send(()).unwrap();
+        assert_eq!(finished.recv_timeout(PROMPT).unwrap(), (true, true));
     }
 
     // Oracle: test_cancelling_a_search_never_starts_queued_indexers.

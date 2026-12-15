@@ -101,19 +101,34 @@ pub const QUALITY_ROLES: [&str; 6] = ["resolution", "source", "dv", "hdr", "code
 
 /// The first matching rule per group supplies the quality label. The spans
 /// API also returns matches from lower-priority rules in the same group.
-pub static QUALITY_GROUPS: LazyLock<[Vec<QualityRule>; 6]> = LazyLock::new(|| {
-    fn rules(source: &[(&str, &'static str)]) -> Vec<QualityRule> {
+pub static QUALITY_GROUPS: LazyLock<[Vec<QualityRule>; 6]> =
+    LazyLock::new(|| quality_groups(title_pattern));
+
+// On ASCII text native word boundaries agree with Python. Avoid the Unicode
+// lookarounds at every character, especially when fitting shortened titles.
+fn groups_for(text: &str) -> &'static [Vec<QualityRule>; 6] {
+    static ASCII: LazyLock<[Vec<QualityRule>; 6]> =
+        LazyLock::new(|| quality_groups(super::title_classes));
+    if text.is_ascii() {
+        &ASCII
+    } else {
+        &QUALITY_GROUPS
+    }
+}
+
+fn quality_groups(expand: fn(&str) -> String) -> [Vec<QualityRule>; 6] {
+    let rules = |source: &[(&str, &'static str)]| -> Vec<QualityRule> {
         source
             .iter()
             .map(|&(pattern, label)| {
                 (
-                    Regex::new(&title_pattern(&format!("(?i){pattern}")))
+                    Regex::new(&expand(&format!("(?i){pattern}")))
                         .unwrap_or_else(|err| panic!("invalid quality rule for {label}: {err}")),
                     label,
                 )
             })
             .collect()
-    }
+    };
     [
         // Explicit resolution beats 4K/UHD when both appear.
         rules(&[
@@ -238,7 +253,7 @@ pub static QUALITY_GROUPS: LazyLock<[Vec<QualityRule>; 6]> = LazyLock::new(|| {
             (bare_channels!(r"2\.0"), "2.0"),
         ]),
     ]
-});
+}
 
 /// Byte offsets into the original title (not Unicode scalar indices).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -266,24 +281,49 @@ fn token_span(found: &Captures<'_>) -> Option<(usize, usize)> {
 /// Returns every recognized quality span in byte order, including overlaps
 /// and lower-priority matches. Context read by a rule is not part of its token.
 pub fn quality_tokens(title: &str) -> Vec<QualityToken> {
-    let normalized = parsed_title(title).replace('_', " ");
-    let mut tokens = Vec::new();
-    for (role, group) in QUALITY_ROLES.into_iter().zip(QUALITY_GROUPS.iter()) {
-        for (pattern, label) in group {
-            for found in pattern.captures_iter(&normalized).map_while(Result::ok) {
-                if let Some((start, end)) = token_span(&found).filter(|(start, end)| end > start) {
-                    tokens.push(QualityToken {
-                        start,
-                        end,
-                        role,
-                        label,
-                    });
+    QualitySpans::parse(title).tokens
+}
+
+/// A contextual rule may start earlier than its token: e.g. a bare CAM
+/// needs a preceding resolution or year. Preserve both offsets for elision.
+#[derive(Debug)]
+pub(crate) struct QualitySpans {
+    pub(crate) tokens: Vec<QualityToken>,
+    pub(crate) first_match: Option<usize>,
+}
+
+impl QualitySpans {
+    pub(crate) fn parse(title: &str) -> Self {
+        let normalized = parsed_title(title).replace('_', " ");
+        let mut tokens = Vec::new();
+        let mut first_match = None;
+        for (role, group) in QUALITY_ROLES.into_iter().zip(groups_for(&normalized)) {
+            for (pattern, label) in group {
+                for found in pattern.captures_iter(&normalized).map_while(Result::ok) {
+                    if let Some(whole) = found.get(0) {
+                        first_match = Some(
+                            first_match.map_or(whole.start(), |at: usize| at.min(whole.start())),
+                        );
+                    }
+                    if let Some((start, end)) =
+                        token_span(&found).filter(|(start, end)| end > start)
+                    {
+                        tokens.push(QualityToken {
+                            start,
+                            end,
+                            role,
+                            label,
+                        });
+                    }
                 }
             }
         }
+        tokens.sort_unstable();
+        Self {
+            tokens,
+            first_match,
+        }
     }
-    tokens.sort_unstable();
-    tokens
 }
 
 pattern!(RELEASE_WORD_PATTERN: regex = r"[(\[{]*(?:[^\s._\-\u2026()\[\]{}]+[)\]}]*|[)\]}]+)|[(\[{]+");
@@ -293,11 +333,12 @@ pattern!(NUMBER_RUN: fancy_regex = r"(?<![\pL\pN_])\d{1,2}(?:[ .]\d{1,2}(?=(?:ch
 /// title, with exclusive ends. Separators split words except within a shared
 /// quality tag or short number run, which remain intact.
 pub fn release_token_spans(title: &str) -> Vec<(usize, usize)> {
+    spans_from_tokens(title, &quality_tokens(title))
+}
+
+pub(crate) fn spans_from_tokens(title: &str, tokens: &[QualityToken]) -> Vec<(usize, usize)> {
     let normalized = parsed_title(title).replace('_', " ");
-    let mut whole: Vec<_> = quality_tokens(title)
-        .into_iter()
-        .map(|tag| (tag.start, tag.end))
-        .collect();
+    let mut whole: Vec<_> = tokens.iter().map(|tag| (tag.start, tag.end)).collect();
     let mut masked = normalized.clone().into_bytes();
     for &(start, end) in &whole {
         masked[start..end].fill(0);
@@ -338,7 +379,7 @@ pub fn quality_labels(title: &str) -> QualityLabels {
     let normalized = parsed_title(title).replace('_', " ");
     QUALITY_ROLES
         .into_iter()
-        .zip(QUALITY_GROUPS.iter())
+        .zip(groups_for(&normalized))
         .filter_map(|(role, group)| quality_label(&normalized, group).map(|label| (role, label)))
         .collect()
 }
