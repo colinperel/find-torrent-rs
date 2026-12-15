@@ -185,7 +185,7 @@ impl App {
                         layout::Focus::Results | layout::Focus::Pane
                     )
                 {
-                    status.push_span(" · Esc cancels");
+                    status.push_span(format!(" · {BACK_KEYS} cancels"));
                 }
             } else if news {
                 if let Some(s) = &self.status {

@@ -242,6 +242,7 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
             assert!(painted.contains("search — Enter runs it"), "{case}");
             assert!(painted.contains("b browse a category"), "{case}");
             assert_eq!(painted.contains("Ctrl+G then b"), !failed, "{case}");
+            assert_eq!(painted.contains("? help"), failed, "{case}");
             assert!(painted.contains("Up Next off"), "{case}");
             if height >= 24 {
                 assert!(painted.contains("██████   ██████"), "{case}");

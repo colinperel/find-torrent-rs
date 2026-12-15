@@ -124,7 +124,7 @@ async fn held_search_animates_eight_inert_skeleton_rows_then_stops() {
             .unwrap(),
         glyph
     );
-    assert!(next.contains("180s timeout · Esc cancels"));
+    assert!(next.contains("180s timeout · Ctrl+G/Esc cancels"));
     driver.type_text(" ad");
     assert!(fake.posts().is_empty());
     assert!(!driver.paint().contains("Grab 1 release?"));

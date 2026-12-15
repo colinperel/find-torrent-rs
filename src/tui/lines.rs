@@ -789,9 +789,12 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
             browse.push_span(label(" then ".into()));
         }
         browse.push_span(key("b"));
-        browse.push_span(label(" browse a category · ".into()));
-        browse.push_span(key("?"));
-        browse.push_span(label(" help".into()));
+        browse.push_span(label(" browse a category".into()));
+        if splash.focus == Focus::Pane {
+            browse.push_span(label(" · ".into()));
+            browse.push_span(key("?"));
+            browse.push_span(label(" help".into()));
+        }
         lines.push(browse);
     }
     if !splash.recent.is_empty() {
