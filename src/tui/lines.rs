@@ -666,49 +666,115 @@ pub fn details_text(
     lines
 }
 
-pub fn splash_text(
-    probe_error: Option<&str>,
-    indexer_count: Option<usize>,
-    library: Option<&LibraryScan>,
-) -> Vec<Line<'static>> {
-    let accent = |text| Span::styled(text, ACCENT);
-    let mut lines = vec![
-        Line::from(accent("██████   ██████")),
-        Line::from(vec![
-            accent("██         ██      "),
-            Span::styled(APP_NAME, BOLD),
-        ]),
-        Line::from(vec![
-            accent("█████      ██      "),
-            Span::styled("search prowlarr · pick releases · hand them back", MUTED),
-        ]),
-        Line::from(accent("██         ██")),
-        Line::from(accent("██         ██")),
-        Line::default(),
-    ];
-    if let Some(err) = probe_error {
+/// What the splash says about Up Next: it offers Ctrl+N only when the
+/// dialog can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpNextCue {
+    /// Ctrl+N opens it; the ready count once a check has run.
+    Offer(Option<usize>),
+    /// It opens once the library scan lands.
+    AfterScan,
+    /// It cannot open, for this reason.
+    Off(&'static str),
+}
+
+pub struct Splash<'a> {
+    pub probe_error: Option<&'a str>,
+    pub indexer_count: Option<usize>,
+    pub library: Option<&'a LibraryScan>,
+    pub up_next: UpNextCue,
+    /// Session queries, oldest first; empty when history is off.
+    pub recent: &'a [String],
+    /// Cells the pane draws in.
+    pub width: usize,
+}
+
+const SPLASH_RECENT: usize = 3;
+
+/// The idle screen, most useful first: a short pane keeps status and keys
+/// and drops the recent queries and tagline.
+pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
+    let key = |text: &'static str| Span::styled(text, ACCENT.patch(BOLD));
+    let label = |text: String| Span::styled(text, MUTED);
+    let mut lines = Vec::new();
+    if let Some(err) = splash.probe_error {
         lines.push(Line::styled(
-            format!("✗ {}", ellipsize(&terminal_text(err), 100)),
+            format!("✗ prowlarr: {}", ellipsize(&terminal_text(err), 100)),
             ERROR,
         ));
     }
-    let mut context = if probe_error.is_some() {
-        "  r retries · / edit query anyway".to_owned()
-    } else if let Some(count) = indexer_count {
-        format!("prowlarr ok · {count} indexers")
+    let mut status = Line::default();
+    if splash.probe_error.is_some() {
+        status.push_span(key("r"));
+        status.push_span(label(" retries · ".into()));
+        status.push_span(key("/"));
+        status.push_span(label(" edit query anyway".into()));
+    } else if let Some(count) = splash.indexer_count {
+        status.push_span(Span::styled("✓ ", SUCCESS));
+        status.push_span(label(format!(
+            "prowlarr ok · {count} indexer{}",
+            if count == 1 { "" } else { "s" }
+        )));
     } else {
-        "prowlarr — checking…".to_owned()
-    };
-    if let Some(library) = library {
-        if let Some(description) = library.describe() {
-            let desc = description.strip_prefix("library ").unwrap_or(&description);
-            context.push_str(&format!(" · library index ready ({})", terminal_text(desc)));
-        } else {
-            context.push_str(" · library check off");
-        }
+        status.push_span(label("prowlarr — checking…".into()));
     }
-    lines.push(Line::styled(context, MUTED));
-    lines.push(Line::styled("Ctrl+N  Up Next — check running shows", MUTED));
+    status.push_span(label(match splash.library {
+        None => " · library scanning…".into(),
+        Some(library) => library.describe().map_or_else(
+            || " · library check off".into(),
+            |description| {
+                let counts = description.strip_prefix("library ").unwrap_or(&description);
+                format!(" · library index ready ({})", terminal_text(counts))
+            },
+        ),
+    }));
+    lines.push(status);
+    lines.push(Line::from(vec![
+        key("Enter"),
+        label(" search · ".into()),
+        key("Ctrl+R"),
+        label(" history · ".into()),
+        key("Esc"),
+        label("/".into()),
+        key("Ctrl+G"),
+        label(" back".into()),
+    ]));
+    lines.push(match splash.up_next {
+        UpNextCue::Offer(ready) => Line::from(vec![
+            key("Ctrl+N"),
+            label(ready.map_or_else(
+                || " Up Next — check running shows".into(),
+                |ready| format!(" Up Next — {} ready", grouped(ready)),
+            )),
+        ]),
+        UpNextCue::AfterScan => Line::styled("Up Next — opens after the library scan", MUTED),
+        UpNextCue::Off(reason) => Line::styled(format!("Up Next off — {reason}"), MUTED),
+    });
+    lines.push(Line::from(vec![
+        key("Esc"),
+        label(" then ".into()),
+        key("b"),
+        label(" browse a category · ".into()),
+        key("?"),
+        label(" help".into()),
+    ]));
+    if !splash.recent.is_empty() {
+        lines.push(Line::styled("recent", MUTED));
+        let room = splash.width.saturating_sub(2).max(1);
+        lines.extend(
+            splash
+                .recent
+                .iter()
+                .rev()
+                .take(SPLASH_RECENT)
+                .map(|query| Line::raw(format!("  {}", ellipsize(&terminal_text(query), room)))),
+        );
+    }
+    lines.push(Line::default());
+    lines.push(Line::styled(
+        format!("{APP_NAME} — search prowlarr · pick releases · hand them back"),
+        MUTED,
+    ));
     lines
 }
 

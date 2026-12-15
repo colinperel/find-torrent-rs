@@ -111,7 +111,14 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
         },
     ];
     let mut term = Terminal::new(TestBackend::new(80, 25)).unwrap();
-    let splash_pane = lines::splash_text(None, Some(2), None);
+    let splash_pane = lines::splash_text(&lines::Splash {
+        probe_error: None,
+        indexer_count: Some(2),
+        library: None,
+        up_next: lines::UpNextCue::Off("TVmaze is disabled"),
+        recent: &[],
+        width: 78,
+    });
     let mut splash = view(Body::Pane(&splash_pane), &[]);
     splash.splash = true;
     splash.focus = Focus::Query;
@@ -122,9 +129,12 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     .unwrap();
     assert!(row(term.backend().buffer(), 1).contains("/  search — Enter runs it"));
     assert_eq!(
-        row(term.backend().buffer(), 3).trim_start().trim_end(),
-        "██████   ██████"
+        row(term.backend().buffer(), 3).trim(),
+        "✓ prowlarr ok · 2 indexers · library scanning…"
     );
+    // TestBackend skips the cell a wide glyph covers, so a stale splash
+    // colour would survive under the results' wide title.
+    term.clear().unwrap();
 
     let outcome = SearchOutcome::new(
         SearchRequest::new("Movie", false, None, None),

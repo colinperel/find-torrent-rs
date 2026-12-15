@@ -8,6 +8,8 @@ mod resize;
 mod results_pointer;
 #[path = "support/server.rs"]
 mod server;
+#[path = "tui_launch/splash.rs"]
+mod splash;
 #[path = "tui_launch/up_next.rs"]
 mod up_next;
 
