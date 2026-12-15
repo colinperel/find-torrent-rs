@@ -62,6 +62,11 @@ impl TitleYear {
     }
 
     pub(crate) fn query(query: &str) -> Option<Self> {
+        // A bare number may be part of the title (Blade Runner 2049).
+        // Only a paired year consumes the closing delimiter in `split`.
+        if !query.ends_with([')', ']']) {
+            return None;
+        }
         let (key, suffix) = Self::split(query)?;
         if !suffix.is_empty()
             || !season_markers(query).0.is_empty()

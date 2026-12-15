@@ -994,20 +994,38 @@ mod tests {
         assert_eq!(titles(&view), order([5, 0, 1, 2, 3, 4]));
         assert!(view.row(4).unwrap().selected);
         filters.sort_explicit = false;
-        snapshot.request.query = "From 2023".into();
+        snapshot.request.query = "From [2023]".into();
         view.derive(Some(snapshot.clone()), &filters);
         assert_eq!(titles(&view), order([2, 0, 1, 3, 4, 5]));
         for query in [
             "From",
             "2022",
+            "From 2022",
             "From (2022) S01",
-            "From S01 2022",
-            "Unrelated 2022",
+            "From S01 (2022)",
+            "Unrelated (2022)",
         ] {
             snapshot.request.query = query.into();
             view.derive(Some(snapshot.clone()), &filters);
             assert_eq!(titles(&view), titles_by_quality, "{query}");
         }
+    }
+
+    #[test]
+    fn a_year_shaped_title_word_does_not_override_quality() {
+        let mut filters = filters();
+        filters.sort_order = SortOrder::Quality;
+        let titles_by_quality = ["Blade.Runner.2049.2017.2160p", "Blade.Runner.2049.720p"];
+        let mut view = model();
+        let snapshot = SearchOutcome::new(
+            SearchRequest::new("Blade Runner 2049", false, None, None),
+            titles_by_quality
+                .map(|title| release(title, title, 10, None))
+                .into(),
+            None,
+        );
+        view.derive(Some(snapshot), &filters);
+        assert_eq!(titles(&view), titles_by_quality);
     }
 
     #[test]
@@ -1022,15 +1040,21 @@ mod tests {
         for query in [
             "From",
             "2022",
-            "From S01 2022",
+            "Wonder Woman 1984",
+            "From S01 (2022)",
             "From (2022) S01",
-            "From.2022p",
-            "From 1899",
+            "From (2022p)",
+            "From [1899]",
+            "From (2022]",
+            "From 2022)",
         ] {
             request.query = query.into();
             assert!(filters.preferred_title(&request).is_none(), "{query}");
         }
-        request.query = format!("{} 2022x", "a".repeat(crate::titles::TITLE_PARSE_CHARS - 5));
+        request.query = format!(
+            "{} (2022)",
+            "a".repeat(crate::titles::TITLE_PARSE_CHARS - 6)
+        );
         assert!(filters.preferred_title(&request).is_none());
         request.query = "Café C++ (2022)".into();
         let mut view = model();
