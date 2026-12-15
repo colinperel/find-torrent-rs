@@ -136,6 +136,16 @@ async fn progressive_picks_post_the_exact_listing_for_each_hash_relationship() {
         if relationship == "same" {
             driver.resize(160, 40);
             assert!(row(&driver.paint(), "Film 2").contains('✓'));
+            driver.type_text("Gd");
+            let repeat = driver.paint();
+            assert!(
+                repeat
+                    .lines()
+                    .any(|line| line.contains('│') && line.contains("Film 2")),
+                "{repeat}"
+            );
+            assert!(repeat.contains("Already grabbed this session"), "{repeat}");
+            assert_eq!(fake.posts().len(), 1);
         }
     }
 }
@@ -191,7 +201,8 @@ async fn folded_and_expanded_alternate_picks_remain_distinct_from_the_group_head
     driver.press_char('z');
     let expanded = driver.paint();
     assert!(row(&expanded, "LOW").contains('✓') && !row(&expanded, "HIGH").contains('✓'));
-    driver.type_text("jdy");
+    driver.press_char('j');
+    driver.confirm_grab();
     driver
         .until("second success applied", |s| {
             s.contains("1 grabbed") && !s.contains("Grab complete")

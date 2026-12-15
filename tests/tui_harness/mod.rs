@@ -356,18 +356,26 @@ impl TuiDriver {
         self.send(Event::Resize(width, height));
     }
 
+    pub fn confirm_grab(&mut self) {
+        self.press_char('d');
+        let review = self.paint();
+        assert!(
+            review.contains("n cancel") && review.contains("y grab"),
+            "{review}"
+        );
+        self.press_char('y');
+    }
+
     pub fn paint(&mut self) -> String {
-        self.screen.draw(|frame| self.app.draw(frame)).unwrap();
-        buffer_text(self.screen.backend().buffer())
+        buffer_text(self.buffer())
     }
 
     pub fn lines(&mut self) -> Vec<String> {
-        self.screen.draw(|frame| self.app.draw(frame)).unwrap();
-        buffer_lines(self.screen.backend().buffer())
+        buffer_lines(self.buffer())
     }
 
     pub fn buffer(&mut self) -> &Buffer {
-        self.screen.draw(|frame| self.app.draw(frame)).unwrap();
+        self.app.paint(&mut self.screen).unwrap();
         self.screen.backend().buffer()
     }
 

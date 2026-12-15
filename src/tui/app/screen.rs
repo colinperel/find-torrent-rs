@@ -178,7 +178,7 @@ mod unix {
                     continue;
                 }
                 if dirty {
-                    terminal.draw(|f| app.draw(f))?;
+                    app.paint(terminal)?;
                     dirty = false;
                     continue;
                 }
@@ -276,7 +276,7 @@ pub(super) async fn run(app: &mut App) -> io::Result<()> {
     let mut dirty = true;
     while !app.exiting() {
         if dirty {
-            terminal.draw(|f| app.draw(f))?;
+            app.paint(&mut terminal)?;
         }
         tokio::select! {
             event = input.next() => {

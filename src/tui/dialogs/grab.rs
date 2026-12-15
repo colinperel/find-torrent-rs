@@ -22,7 +22,7 @@ use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
 use crate::titles::{MediaKind, duplicate_media_counts};
-use crate::tui::grabbing::{GrabBatch, failure_reason, grab_row_label};
+use crate::tui::grabbing::{GrabBatch, RepeatGrabs, failure_reason, grab_row_label};
 use crate::tui::presentation::{
     BOLD, ERROR, LIB_GLYPH, MUTED, REVERSED, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING,
     dialog_summary, dialog_width, hanging_indent, key_hints, line_width, release_meta,
@@ -120,16 +120,23 @@ enum ConfirmFocus {
     Confirm,
 }
 
-/// The one gate in front of a grab.
-///
-/// Two defences against a repeated keypress: the confirm key (`y`) differs
-/// from the opener (`d`), and focus starts on Cancel so a mashed Enter
-/// cancels.
+/// Building the buffer is not proof that the terminal received it.
+#[derive(PartialEq, Eq)]
+enum Review {
+    Hidden,
+    Rendered(Rect),
+    Painted(Rect),
+}
+
+/// The confirm key differs from the opener; focus starts on Cancel.
+/// Only a successful paint of this dialog enables an affirmative answer.
 pub struct ConfirmGrab {
     send: Vec<ResultRow>,
     shared: Vec<(ResultRow, ResultRow)>,
     matches: Vec<Option<String>>,
     duplicate_media: Vec<(MediaKind, usize)>,
+    repeats: RepeatGrabs,
+    review: Review,
     focus: ConfirmFocus,
     scroll: Scroll,
 }
@@ -141,10 +148,11 @@ pub(super) enum ConfirmReply {
 }
 
 impl ConfirmGrab {
-    pub(crate) fn new(
+    pub(in crate::tui) fn new(
         send: Vec<ResultRow>,
         shared: Vec<(ResultRow, ResultRow)>,
         matches: Vec<Option<String>>,
+        repeats: RepeatGrabs,
     ) -> Self {
         let duplicate_media = duplicate_media_counts(
             send.iter()
@@ -155,6 +163,8 @@ impl ConfirmGrab {
             shared,
             matches,
             duplicate_media,
+            repeats,
+            review: Review::Hidden,
             focus: ConfirmFocus::Cancel,
             scroll: Scroll::default(),
         }
@@ -172,6 +182,21 @@ impl ConfirmGrab {
     /// The body at `width` cells, as the oracle's `body()`.
     pub fn body(&self, width: usize) -> Vec<Line<'static>> {
         let mut body = Vec::new();
+        for (labels, message) in [
+            (&self.repeats.unknown, "Previous outcome unknown"),
+            (&self.repeats.grabbed, "Already grabbed this session"),
+        ] {
+            if !labels.is_empty() {
+                let note = format!("⚠ {message}: {}", labels.join(", "));
+                body.extend(wrap_text(&Line::styled(note, WARNING.patch(BOLD)), width));
+            }
+        }
+        if !self.repeats.unknown.is_empty() {
+            body.extend(wrap_text(
+                &Line::styled("Check Prowlarr history before retrying.", WARNING),
+                width,
+            ));
+        }
         push(&mut body, shared_notes(&self.shared, width));
         push(
             &mut body,
@@ -255,10 +280,30 @@ impl ConfirmGrab {
         Line::from(spans)
     }
 
-    pub(super) fn sheet(&self, screen: Rect) -> Sheet {
+    pub(super) fn sheet(&self, screen: Rect) -> (Sheet, bool) {
         let width = dialog_width(usize::from(screen.width)).saturating_sub(3);
         let title = Line::styled(self.title_text(), BOLD);
-        grab_spec(screen, title, vec![self.buttons(width)]).layout(screen, |w| self.body(w))
+        let buttons = self.buttons(width);
+        let fits = buttons.width() <= width && title.width() <= width;
+        let sheet = grab_spec(screen, title, vec![buttons]).layout(screen, |w| self.body(w));
+        let visible = fits && sheet.body_rows() > 0;
+        (sheet, visible)
+    }
+
+    pub(super) fn draw(&mut self, buf: &mut ratatui::buffer::Buffer, screen: Rect) {
+        let (sheet, visible) = self.sheet(screen);
+        sheet.draw(buf, &mut self.scroll);
+        self.review = if visible {
+            Review::Rendered(screen)
+        } else {
+            Review::Hidden
+        };
+    }
+
+    pub(super) fn painted(&mut self) {
+        if let Review::Rendered(screen) = self.review {
+            self.review = Review::Painted(screen);
+        }
     }
 
     /// An unmodified key (see [`super::plain`]). The body is a focus stop
@@ -267,7 +312,11 @@ impl ConfirmGrab {
     pub(super) fn key(&mut self, code: KeyCode, screen: Rect) -> ConfirmReply {
         use ConfirmFocus::{Body, Cancel, Confirm};
         match (code, self.focus) {
-            (KeyCode::Char('y'), _) | (KeyCode::Enter, Confirm) => ConfirmReply::Answer(true),
+            (KeyCode::Char('y'), _) | (KeyCode::Enter, Confirm)
+                if self.review == Review::Painted(screen) =>
+            {
+                ConfirmReply::Answer(true)
+            }
             (KeyCode::Char('n') | KeyCode::Esc, _) | (KeyCode::Enter, Cancel) => {
                 ConfirmReply::Answer(false)
             }
@@ -288,16 +337,12 @@ impl ConfirmGrab {
                 ConfirmReply::Stay
             }
             (code, Body) => {
-                let sheet = self.sheet(screen);
+                let (sheet, _) = self.sheet(screen);
                 self.scroll.key(code, sheet.body_rows(), sheet.body_len());
                 ConfirmReply::Stay
             }
             _ => ConfirmReply::Stay,
         }
-    }
-
-    pub(super) fn scroll_mut(&mut self) -> &mut Scroll {
-        &mut self.scroll
     }
 }
 

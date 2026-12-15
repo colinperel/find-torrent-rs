@@ -444,8 +444,7 @@ async fn shared_prefix_is_display_only_and_stable_through_mark_repaints() {
     assert_shows(&driver.paint(), &[full]);
     driver.press(Esc);
     assert!(fake.posts().is_empty());
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     let complete = driver
         .until("grab applied", |screen| {
             screen.contains("1 grabbed") && !screen.contains("Grab complete")

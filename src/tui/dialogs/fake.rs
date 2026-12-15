@@ -353,6 +353,11 @@ impl Harness {
         }
     }
 
+    pub fn confirm(&mut self) {
+        assert!(self.text().contains("y grab"));
+        self.press(&[ch('y')]);
+    }
+
     pub fn press(&mut self, keys: &[crossterm::event::KeyEvent]) {
         for key in keys {
             let effects = self
@@ -398,6 +403,7 @@ impl Harness {
         terminal
             .draw(|frame| self.workflows.render(frame, &cx))
             .expect("draw");
+        self.workflows.painted();
         terminal.backend().buffer().clone()
     }
 

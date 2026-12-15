@@ -140,6 +140,7 @@ async fn confirmation_keys_live_on_the_buttons_and_enter_cancels() {
     assert!(h.workflows.grabs().reports().is_empty());
     // Tab to the grab button, then Enter confirms.
     h.workflows.confirm_grab(&picks, &no_match);
+    assert!(h.text().contains("y grab 2"));
     h.press(&[key(KeyCode::Tab), key(KeyCode::Enter)]);
     h.until(finished).await;
     assert_eq!(fake.posts().len(), 2);
@@ -168,6 +169,7 @@ async fn decoded_confirmation_keys_cancel_or_grab_exactly_once() {
     let mut h = Harness::new(&fake, false, 80, 24);
     let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
     h.workflows.confirm_grab(&picks, &no_match);
+    assert!(h.text().contains("y grab 2"));
     // Shift+y, in every encoding, is not y.
     for shifted in [&b"Y"[..], b"\x1b[121;2u", b"\x1b[89;2u", b"\x1b[121:89;2u"] {
         type_bytes(&mut h, shifted);
@@ -179,6 +181,7 @@ async fn decoded_confirmation_keys_cancel_or_grab_exactly_once() {
     assert!(h.workflows.grabs().reports().is_empty() && fake.posts().is_empty());
     // A plain y grabs, once.
     h.workflows.confirm_grab(&picks, &no_match);
+    assert!(h.text().contains("y grab 2"));
     type_bytes(&mut h, b"y");
     h.until(finished).await;
     h.settle().await;
@@ -193,7 +196,7 @@ async fn progress_closes_itself_only_when_every_grab_succeeds() {
     let mut h = Harness::new(&fake, false, 80, 24);
     let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
     h.workflows.confirm_grab(&picks, &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     assert!(matches!(h.effects.last(), Some(Effect::GrabStarted)));
     h.until(finished).await;
     assert_eq!(top(&h), "main");
@@ -215,7 +218,7 @@ async fn progress_closes_itself_only_when_every_grab_succeeds() {
     let failing = rows(vec![release("Film C", "c", 1), release("Film D", "d", 1)]);
     h.effects.clear();
     h.workflows.confirm_grab(&failing, &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     h.until(finished).await;
     assert_eq!(top(&h), "progress");
     let shown = h.text();
@@ -244,7 +247,7 @@ async fn an_unknown_outcome_keeps_its_whole_reason_and_is_never_replayed() {
         release("Film B", "b", 2),
     ]);
     h.workflows.confirm_grab(&picks, &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     h.until(finished).await;
     assert_eq!(fake.posts().len(), 2, "the unknown POST is not replayed");
     let shown = h.screen();
@@ -295,7 +298,7 @@ async fn quit_now_lets_the_request_in_flight_finish_and_drops_the_queue() {
     let mut h = Harness::new(&fake, false, 80, 24);
     let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
     h.workflows.confirm_grab(&picks, &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     fake.wait_grabs(1).await;
     assert_eq!(top(&h), "progress");
     h.press(&[ch('q')]);
@@ -337,7 +340,7 @@ async fn keep_working_undoes_wait_then_quit() {
     let mut h = Harness::new(&fake, false, 80, 24);
     let picks = rows(vec![release("Film A", "a", 1)]);
     h.workflows.confirm_grab(&picks, &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     fake.wait_grabs(1).await;
     h.effects.extend(h.workflows.quit_guarded());
     h.press(&[key(KeyCode::Enter)]);
@@ -368,7 +371,7 @@ async fn progress_reopens_and_the_log_shows_every_batch() {
     fake.state().grab_status.insert("bad".into(), 409);
     h.workflows
         .confirm_grab(&rows(vec![release("Failing Film", "bad", 1)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     h.until(finished).await;
     h.press(&[key(KeyCode::Esc)]);
     fake.hold_grabs();
@@ -377,7 +380,7 @@ async fn progress_reopens_and_the_log_shows_every_batch() {
         &rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]),
         &no_match,
     );
-    h.press(&[ch('y')]);
+    h.confirm();
     fake.wait_grabs(2).await;
     h.until(|h| {
         h.workflows
@@ -485,7 +488,7 @@ async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
     let mut h = Harness::new(&fake, false, 80, 24);
     h.workflows
         .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     let a = h.workflows.grabs().batch().cloned().expect("batch A");
     fake.wait_grabs(1).await;
     fake.grab_permits.add_permits(1);
@@ -499,7 +502,7 @@ async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
     // A misrouted confirmation starts nothing while A runs.
     h.workflows
         .confirm_grab(&rows(vec![release("Film B", "b", 2)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     assert_eq!(h.workflows.grabs().reports().len(), 1);
     assert_eq!(top(&h), "progress");
 
@@ -516,7 +519,7 @@ async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
     h.effects.clear();
     h.workflows
         .confirm_grab(&rows(vec![release("Film B", "b", 2)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     let b = h.workflows.grabs().batch().cloned().expect("batch B");
     assert!(!Arc::ptr_eq(&a, &b));
     fake.wait_grabs(2).await;
@@ -561,13 +564,15 @@ async fn batch_retains_typed_unknown_and_rejected_grab_outcomes() {
         state.grab_status.insert("unknown-guid".into(), 502);
     }
     let mut h = Harness::new(&fake, false, 80, 24);
+    let mut uncertain = release("Film Unknown", "unknown-guid", 1);
+    uncertain.info_hash = Some("a".repeat(40));
     let picks = rows(vec![
         release("Film Ok", "ok-guid", 1),
         release("Film Rejected", "rejected-guid", 1),
-        release("Film Unknown", "unknown-guid", 1),
+        uncertain,
     ]);
     h.workflows.confirm_grab(&picks, &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     h.until(finished).await;
 
     let batch = h.workflows.grabs().batch().cloned().expect("batch");
@@ -605,6 +610,31 @@ async fn batch_retains_typed_unknown_and_rejected_grab_outcomes() {
         report.contains("Film Unknown") && report.contains("HTTP 502"),
         "{report}"
     );
+    h.press(&[key(KeyCode::Esc)]);
+    // Different titles, same POST targets. A definite rejection is not a repeat.
+    let mut mirror = release("Mirror", "another-guid", 2);
+    mirror.info_hash = Some("A".repeat(40));
+    let aliases = rows(vec![
+        release("Renamed One", "ok-guid", 1),
+        release("Renamed Two", "rejected-guid", 1),
+        release("Renamed Three", "unknown-guid", 1),
+        release("Different indexer", "ok-guid", 2),
+        mirror,
+    ]);
+    h.workflows.confirm_grab(&aliases, &no_match);
+    let review = h.text();
+    // The trailing spaces exclude additional labels in either warning.
+    assert!(
+        review.contains("⚠ Previous outcome unknown: 3, 5 "),
+        "{review}"
+    );
+    assert!(
+        review.contains("⚠ Already grabbed this session: 1 "),
+        "{review}"
+    );
+    assert!(review.contains("Check Prowlarr history"), "{review}");
+    assert!(!review.contains("-guid"));
+    assert_eq!(fake.posts().len(), 3);
 }
 
 // The guard answered after the batch finished under it quits at once.
@@ -615,7 +645,7 @@ async fn quit_now_after_the_batch_finished_under_the_guard_exits() {
     let mut h = Harness::new(&fake, false, 80, 24);
     h.workflows
         .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     fake.wait_grabs(1).await;
     h.effects.extend(h.workflows.quit_guarded());
     fake.grab_permits.add_permits(1);
@@ -637,7 +667,7 @@ async fn quitting_after_the_worker_finished_needs_no_guard() {
     let mut h = Harness::new(&fake, false, 80, 24);
     h.workflows
         .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     let a = h.workflows.grabs().batch().cloned().expect("batch A");
     fake.wait_grabs(1).await;
     fake.grab_permits.add_permits(1);
@@ -661,7 +691,7 @@ async fn quitting_after_the_worker_finished_needs_no_guard() {
     let mut h = Harness::new(&fake, false, 80, 24);
     h.workflows
         .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &no_match);
-    h.press(&[ch('y')]);
+    h.confirm();
     let a = h.workflows.grabs().batch().cloned().expect("batch A");
     fake.wait_grabs(1).await;
     assert!(h.workflows.quit_guarded().is_empty());
@@ -681,7 +711,7 @@ fn confirm_grab_warns_when_multiple_picks_are_the_same_film_or_episode() {
         release("Severance.S02E01.1080p.WEB-DL", "g4", 1),
         release("Other.Movie.2024.1080p.WEB-DL", "g5", 1),
     ]);
-    let confirm = ConfirmGrab::new(fake_rows, vec![], vec![None; 5]);
+    let confirm = ConfirmGrab::new(fake_rows, vec![], vec![None; 5], RepeatGrabs::default());
     let text: String = confirm
         .body(90)
         .into_iter()
@@ -695,7 +725,8 @@ fn confirm_grab_warns_when_multiple_picks_are_the_same_film_or_episode() {
         release("Dune.Part.Two.2024.2160p.WEB-DL", "g1", 1),
         release("Other.Movie.2024.1080p.WEB-DL", "g2", 1),
     ]);
-    let confirm_distinct = ConfirmGrab::new(distinct, vec![], vec![None; 2]);
+    let confirm_distinct =
+        ConfirmGrab::new(distinct, vec![], vec![None; 2], RepeatGrabs::default());
     let distinct_text: String = confirm_distinct
         .body(90)
         .into_iter()

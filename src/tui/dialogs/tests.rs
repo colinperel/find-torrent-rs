@@ -142,6 +142,7 @@ async fn a_paste_is_filter_text_never_shortcut_keys() {
     // In the grab confirmation a pasted "y" must not confirm.
     h.workflows
         .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &|_| None);
+    assert!(h.text().contains("y grab"));
     h.workflows.paste("y");
     assert!(matches!(
         h.workflows.modals().top(),
@@ -205,13 +206,7 @@ fn top_name(h: &Harness) -> &'static str {
 
 /// The confirmation's button row, with the focused button marked `[…]`.
 fn buttons(h: &mut Harness) -> String {
-    let backend = ratatui::backend::TestBackend::new(h.cx.width, h.cx.height);
-    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
-    let cx = h.cx;
-    terminal
-        .draw(|frame| h.workflows.render(frame, &cx))
-        .expect("draw");
-    let buffer = terminal.backend().buffer().clone();
+    let buffer = h.buffer();
     for y in 0..buffer.area.height {
         let row: String = (0..buffer.area.width)
             .map(|x| buffer[(x, y)].symbol())
@@ -247,7 +242,7 @@ async fn the_confirmation_body_is_a_focus_stop_even_when_it_fits() {
     let Some(Modal::ConfirmGrab(confirm)) = h.workflows.modals().top() else {
         panic!()
     };
-    let sheet = confirm.sheet(Rect::new(0, 0, 80, 24));
+    let (sheet, _) = confirm.sheet(Rect::new(0, 0, 80, 24));
     assert!(sheet.body_len() <= sheet.body_rows(), "the body fits");
     assert!(
         buttons(&mut h).contains("N CANCEL"),
@@ -327,7 +322,7 @@ async fn modified_keys_do_not_trigger_plain_bindings() {
     fake.hold_grabs();
     h.workflows
         .confirm_grab(&rows(vec![release("Film A", "a", 1)]), &|_| None);
-    h.press(&[ch('y')]);
+    h.confirm();
     fake.wait_grabs(1).await;
     h.effects.clear();
     h.press(&modified);
@@ -478,16 +473,16 @@ async fn every_dialog(fake: &Fake) -> Vec<(&'static str, Harness)> {
     fake.hold_grabs();
     let mut h = Harness::new(fake, false, 80, 24);
     h.workflows.confirm_grab(&picks, &|_| None);
-    h.press(&[ch('y')]);
+    h.confirm();
     out.push(("progress", h));
     let mut h = Harness::new(fake, false, 80, 24);
     h.workflows.confirm_grab(&picks, &|_| None);
-    h.press(&[ch('y')]);
+    h.confirm();
     h.workflows.quit_guarded();
     out.push(("guard", h));
     let mut h = Harness::new(fake, false, 80, 24);
     h.workflows.confirm_grab(&picks, &|_| None);
-    h.press(&[ch('y')]);
+    h.confirm();
     h.press(&[key(KeyCode::Esc)]);
     h.workflows.show_log();
     out.push(("log", h));

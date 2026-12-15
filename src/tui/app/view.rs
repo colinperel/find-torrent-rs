@@ -3,6 +3,8 @@ use crate::{
     models::ProtocolFilter,
     tui::{
         controls::Viewport,
+        dialogs::Modal,
+        footer::{Action as HintAction, Hint},
         layout::{self, Body, View},
         lines,
         presentation::{ACCENT, ColumnLayout, SPINNER_FRAMES, TuiWidth, WARNING, wrap_text},
@@ -12,7 +14,8 @@ use crate::{
 };
 use chrono::Utc;
 use ratatui::{
-    Frame,
+    Frame, Terminal,
+    backend::Backend,
     style::Color,
     text::Span,
     widgets::{Block, Borders, Clear, Paragraph},
@@ -358,7 +361,16 @@ impl App {
             },
             None => Body::Pane(&chrome.pane),
         };
-        let hints = self.controls.hints(&cx, &self.filters);
+        let covered = self.workflows.is_open();
+        let hints = if covered {
+            vec![Hint {
+                action: HintAction::Back,
+                key: "esc",
+                label: "back",
+            }]
+        } else {
+            self.controls.hints(&cx, &self.filters)
+        };
         let fields = self
             .controls
             .filter_bar_open()
@@ -368,7 +380,7 @@ impl App {
             query: self.controls.query(),
             controls: fields.as_ref(),
             dropdown: self.controls.dropdown(),
-            covered: self.workflows.is_open(),
+            covered,
             focus: self.controls.focus(),
             body,
             header: chrome.header.clone(),
@@ -386,6 +398,14 @@ impl App {
         };
         use_view(&view)
     }
+    /// Enable confirmation only after the backend has flushed its frame.
+    pub fn paint<B: Backend>(&mut self, terminal: &mut Terminal<B>) -> Result<(), B::Error> {
+        terminal.draw(|frame| self.draw(frame))?;
+        self.workflows.painted();
+        Ok(())
+    }
+
+    /// Render into a buffer. Only [`Self::paint`] enables a grab answer.
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         self.resize(frame.area());
         self.prepare_table();
@@ -427,12 +447,12 @@ impl App {
         self.results_area = results;
         self.dropdown_area = dropdown;
         self.chrome = Some(chrome);
-        if self.workflows.is_open() {
-            let cx = self.modal_cx();
-            self.workflows.render(frame, &cx);
-        }
         self.notice_area = Rect::default();
-        if let Some(notice) = &self.notice {
+        // A stale cancellation contradicts a new review. Other dialogs can
+        // leave room for fresh feedback (e.g. picks cleared under progress).
+        if let Some(notice) = &self.notice
+            && !matches!(self.workflows.modals().top(), Some(Modal::ConfirmGrab(_)))
+        {
             let area = frame.area();
             let width = area.width.saturating_sub(2).min(52);
             let lines = wrap_text(
@@ -457,6 +477,10 @@ impl App {
                 frame.render_widget(Paragraph::new(lines).block(block), rect);
                 self.notice_area = rect;
             }
+        }
+        if self.workflows.is_open() {
+            let cx = self.modal_cx();
+            self.workflows.render(frame, &cx);
         }
         if self.no_color {
             for cell in &mut frame.buffer_mut().content {

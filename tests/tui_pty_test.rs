@@ -531,9 +531,10 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
     let confirming = |screen: &str| {
         screen.contains("grab 1 release?") && screen.contains("n cancel") && screen.contains(&title)
     };
-    tui.send("d");
+    // In one read, y arrives before the question has reached the terminal.
+    tui.send("dy");
     tui.until("confirmation", confirming);
-    tui.send("\r");
+    tui.send("\x1b[200~y\r\x1b[201~\r");
     tui.until("Enter cancelled confirmation", |screen| {
         results(screen) && !confirming(screen)
     });

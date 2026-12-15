@@ -315,7 +315,7 @@ async fn progressive_rows_remain_pickable_and_keep_cursor_and_columns_during_rer
     let final_header = row(&final_screen, "Indexer");
     assert!(final_header.find("Quality").unwrap() < header.find("Quality").unwrap());
     assert!(final_header.find("Indexer").unwrap() < header.find("Indexer").unwrap());
-    driver.type_text("dy");
+    driver.confirm_grab();
     visible(&mut driver, "1 grabbed").await;
     assert_eq!(fake.posts(), [post(1, "first")]);
 }
@@ -394,7 +394,7 @@ async fn malformed_wire_rows_warn_without_losing_a_valid_grab_target() {
         assert!(!screen.contains(private));
     }
     assert_eq!(fake.raw_search_calls()[0]["limit"], ["7"]);
-    driver.type_text("dy");
+    driver.confirm_grab();
     visible(&mut driver, "1 grabbed").await;
     assert_eq!(fake.posts(), [post(1, guid)]);
 }
@@ -421,7 +421,7 @@ async fn modal_defaults_to_cancel_and_only_explicit_confirmation_posts() {
         assert!(fake.posts().is_empty());
     }
     driver.press(Esc);
-    driver.type_text("dy");
+    driver.confirm_grab();
     visible(&mut driver, "1 grabbed").await;
     assert_eq!(fake.posts(), [post(1, FIRST)]);
     assert_eq!(driver.app.exit_code(), 0);

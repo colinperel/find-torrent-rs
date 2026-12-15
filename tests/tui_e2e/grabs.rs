@@ -6,8 +6,93 @@ async fn batch(fake: &FakeProwlarr) -> TuiDriver {
         .size(150, 40)
         .build();
     landed(&mut driver, "3 of 5").await;
-    driver.type_text("ady");
+    driver.press_char('a');
+    driver.confirm_grab();
     driver
+}
+
+#[tokio::test]
+async fn only_the_painted_confirmation_accepts_yes() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url).query("movie").build();
+    landed(&mut driver, "3 of 5").await;
+    driver.type_text("dy");
+    assert!(driver.report_text().is_empty());
+    assert!(driver.paint().contains("Grab 1 release?"));
+    driver.paste("y\r");
+    driver.type_text("nd");
+    driver.press(crossterm::event::KeyCode::Tab);
+    driver.press(Enter);
+    assert!(driver.report_text().is_empty());
+    assert!(driver.paint().contains("y grab 1"));
+    assert!(fake.posts().is_empty());
+    driver.press(Enter);
+    visible(&mut driver, "1 grabbed").await;
+    assert_eq!(fake.posts(), [post(1, FIRST)]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_terminal_flush_does_not_arm_confirmation() {
+    use ratatui::{Terminal, TerminalOptions, Viewport, backend::CrosstermBackend};
+    use std::io;
+
+    struct BrokenDisplay;
+    impl io::Write for BrokenDisplay {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url).query("movie").build();
+    landed(&mut driver, "3 of 5").await;
+    driver.press_char('d');
+    let viewport = Viewport::Fixed(driver.screen.backend().buffer().area);
+    let mut broken = Terminal::with_options(
+        CrosstermBackend::new(BrokenDisplay),
+        TerminalOptions { viewport },
+    )
+    .unwrap();
+    assert_eq!(
+        driver.app.paint(&mut broken).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    driver.press_char('y');
+    assert!(driver.report_text().is_empty());
+    assert!(driver.paint().contains("y grab 1"));
+    driver.press_char('n');
+    assert!(fake.posts().is_empty());
+}
+
+#[tokio::test]
+async fn reopening_confirmation_keeps_both_buttons_visible_without_results_shortcuts() {
+    let fake = FakeProwlarr::start().await;
+    // Three picks fill the scroll area and put the buttons on the stale toast's border.
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("rich")
+        .size(80, 16)
+        .build();
+    landed(&mut driver, "4 of 6").await;
+    driver.type_text("adnd");
+    let screen = driver.paint();
+    assert!(screen.contains("Grab 3 releases?"), "{screen}");
+    assert!(
+        screen.contains("n cancel") && screen.contains("y grab 3"),
+        "{screen}"
+    );
+    assert!(!screen.contains("nothing grabbed"), "{screen}");
+    assert_eq!(driver.footer().trim(), "esc back", "{screen}");
+    // A flush at a size that clips the choices is not a usable review.
+    driver.resize(16, 16);
+    assert!(!driver.paint().contains("y grab 3"));
+    driver.press_char('y');
+    driver.press(Esc);
+    driver.resize(80, 16);
+    assert!(driver.footer().contains("d grab"));
+    assert!(driver.report_text().is_empty());
 }
 
 #[tokio::test]
@@ -87,7 +172,8 @@ async fn lost_ack_is_unknown_and_never_replayed_even_with_duplicate_pick() {
         .size(150, 40)
         .build();
     landed(&mut driver, "3 of 3").await;
-    driver.type_text("ady");
+    driver.press_char('a');
+    driver.confirm_grab();
     let dialog = visible(&mut driver, "Grab complete with failures").await;
     assert_eq!(fake.posts(), [post(1, guid), post(2, SECOND)]);
     assert_eq!(driver.app.exit_code(), 1);
@@ -227,6 +313,14 @@ async fn shared_grab_target_is_deduplicated_within_each_explicit_batch() {
             driver.type_text("ad");
             let confirm = driver.paint();
             assert!(confirm.contains("shares a Prowlarr target"), "{confirm}");
+            if confirmed > 0 {
+                let warning = if fail {
+                    "Previous outcome unknown"
+                } else {
+                    "Already grabbed this session"
+                };
+                assert!(confirm.contains(warning), "{confirm}");
+            }
             assert_eq!(fake.posts().len(), confirmed);
             driver.press_char('y');
             if fail {
@@ -280,7 +374,8 @@ async fn overlapping_listing_cancels_replacement_mark_without_disturbing_active_
         .size(160, 40)
         .build();
     landed(&mut driver, "Overlap.Film").await;
-    driver.type_text(" dy");
+    driver.press_char(' ');
+    driver.confirm_grab();
     driver.until("grabbing", |s| s.contains("Grabbing…")).await;
     driver.press(Esc);
 
@@ -325,7 +420,7 @@ async fn picks_cleared_toast_only_shows_when_batch_actually_clears_all_picks() {
     landed(&mut driver, "3 of 5").await;
 
     // 1. Cursor-row grab without `Space` marks does not toast "picks cleared".
-    driver.type_text("dy");
+    driver.confirm_grab();
     driver.until("grabbing", |s| s.contains("Grabbing…")).await;
     grab_hold.release();
     let cursor_done = driver
@@ -339,7 +434,8 @@ async fn picks_cleared_toast_only_shows_when_batch_actually_clears_all_picks() {
     // finishing the first batch does not toast "picks cleared".
     let grab_hold_2 = Gate::new();
     fake.lock().grab_gate = Some(grab_hold_2.clone());
-    driver.type_text(" dy");
+    driver.press_char(' ');
+    driver.confirm_grab();
     driver
         .until("grabbing 2", |s| s.contains("Grabbing…"))
         .await;
@@ -356,7 +452,7 @@ async fn picks_cleared_toast_only_shows_when_batch_actually_clears_all_picks() {
     assert!(partial_done.contains("1 picked"), "{partial_done}");
 
     // 3. Finishing a batch that clears all remaining marks toasts "picks cleared".
-    driver.type_text("dy");
+    driver.confirm_grab();
     let full_done = driver
         .until("remaining pick cleared", |s| s.contains("picks cleared"))
         .await;

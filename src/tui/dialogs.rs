@@ -517,6 +517,13 @@ impl Workflows {
 
     // ── drawing ──────────────────────────────────────────────────────
 
+    /// After the terminal flushes, only the topmost dialog was reviewable.
+    pub(super) fn painted(&mut self) {
+        if let Some(Modal::ConfirmGrab(confirm)) = self.modals.top_mut() {
+            confirm.painted();
+        }
+    }
+
     /// Draw every open dialog over the main screen, bottom first. The
     /// history filter places the terminal cursor when it has focus.
     pub fn render(&mut self, frame: &mut Frame<'_>, cx: &ModalCx) {
@@ -526,10 +533,7 @@ impl Workflows {
         for modal in &mut self.modals.modals {
             cursor = None;
             match modal {
-                Modal::ConfirmGrab(confirm) => {
-                    let sheet = confirm.sheet(screen);
-                    sheet.draw(buf, confirm.scroll_mut());
-                }
+                Modal::ConfirmGrab(confirm) => confirm.draw(buf, screen),
                 Modal::GrabProgress(progress) => {
                     let sheet = progress.sheet(screen);
                     sheet.draw(buf, progress.scroll_mut());

@@ -358,8 +358,7 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     assert!(query(&bravo).contains("Bravo S01E04") && bravo.contains("1 of 3"));
     assert!(!bravo.contains("Alpha"));
     // Grabbing Bravo marks it `✓` in Up Next and decrements header count to 1 ready.
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     driver
         .until("bravo grabbed", |s| {
             s.contains("1 grabbed") && !s.contains("Grab complete")
@@ -391,8 +390,7 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     );
     // Reopening after grabbing Bravo auto-advances onto the last remaining ready show (Alpha).
     driver.press(Enter);
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     driver
         .until("alpha grabbed", |s| {
             s.contains("1 grabbed") && !s.contains("Grab complete")
@@ -576,8 +574,7 @@ async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_g
 
     // A failed grab must never mark Alpha grabbed or drop Up Next ready count.
     fake.lock().fail_grab_guids.insert("ep2".into());
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     driver
         .until("failed grab", |s| {
             s.contains("Grab complete with failures") && s.contains("0 grabbed · ✗ 1 failed (Alpha")
@@ -589,8 +586,7 @@ async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_g
 
     // A successful single-episode grab of S01E02 keeps S01E03-E05 ready and actionable.
     fake.lock().fail_grab_guids.clear();
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     driver
         .until("partial grab", |s| {
             s.contains("1 grabbed") && !s.contains("Grab complete")
@@ -616,8 +612,7 @@ async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_g
     driver.press_char('m');
     visible(&mut driver, "Alpha S01 Complete").await;
     driver.press_char('k');
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     driver
         .until("pack grab", |s| {
             s.contains("1 grabbed") && !s.contains("Grab complete")
@@ -690,8 +685,7 @@ async fn pending_grab_completing_during_up_next_search_cancels_stale_exact_searc
     visible(&mut driver, "Alpha S01E02 ENG").await;
     let grab_hold = Gate::new();
     fake.lock().grab_gate = Some(grab_hold.clone());
-    driver.press_char('d');
-    driver.press_char('y');
+    driver.confirm_grab();
     driver.press(Esc); // hide GrabProgress while grab is in flight
 
     // Open Up Next, check dates, and start `a` (Alpha S01E02 first, Bravo S01E02 queued)

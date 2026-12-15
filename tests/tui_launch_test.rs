@@ -69,7 +69,7 @@ fn app(settings: Settings, query: &str) -> App {
 }
 
 fn paint(app: &mut App, screen: &mut Terminal<TestBackend>) -> String {
-    screen.draw(|frame| app.draw(frame)).unwrap();
+    app.paint(screen).unwrap();
     let buf = screen.backend().buffer();
     (0..buf.area.height)
         .map(|y| {

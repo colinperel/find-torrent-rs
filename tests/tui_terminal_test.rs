@@ -879,8 +879,15 @@ impl Session {
     /// The footer is on the last row of the display, `grid`.
     fn footer_on_last_row(&self, (rows, cols): Grid) -> bool {
         let screen = self.parser.screen();
-        let last = screen.rows(0, cols).nth(usize::from(rows) - 1);
-        last.unwrap_or_default().contains("q quit")
+        let last = screen
+            .rows(0, cols)
+            .nth(usize::from(rows) - 1)
+            .unwrap_or_default();
+        if screen.contents().to_lowercase().contains(HELP) {
+            last.trim() == "esc back"
+        } else {
+            last.contains("q quit")
+        }
     }
 
     /// Wait for a frame drawn on the whole display, `grid`, and on nothing
@@ -889,7 +896,8 @@ impl Session {
     fn until_fitted(&mut self, state: &str, grid: Grid, since: usize) {
         self.until(state, |_| true);
         let deadline = Instant::now() + DEADLINE;
-        while !self.footer_on_last_row(grid) {
+        // A shrink can leave the previous footer on the last row until repaint.
+        while !self.footer_on_last_row(grid) || self.furthest_position(since).0 < grid.0 {
             assert!(
                 Instant::now() < deadline,
                 "{state}: no footer on the last row of {grid:?}: {}",

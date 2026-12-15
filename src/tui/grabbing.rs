@@ -24,9 +24,9 @@ use super::dialogs::{
 use super::presentation::{ERROR, SUCCESS, WARNING};
 use super::search::Spawn;
 use super::state::ResultRow;
-use crate::client::{GrabError, ProwlarrClient};
+use crate::client::{GrabError, GrabOutcome, ProwlarrClient};
 use crate::formatting::{ellipsize, shared_target_note, shared_target_omissions, terminal_text};
-use crate::models::{ContentKey, Release, plan_grabs};
+use crate::models::{ContentKey, Magnitude, Release, plan_grabs};
 
 /// Seconds a "cancelled" toast stays up.
 const CANCELLED_TOAST_SECONDS: u64 = 2;
@@ -388,6 +388,13 @@ pub enum QuitChoice {
 
 pub type GrabPost = Arc<dyn Fn(GrabMsg) + Send + Sync>;
 
+/// Current row labels whose POST target or content was submitted before.
+#[derive(Default)]
+pub(super) struct RepeatGrabs {
+    pub grabbed: Vec<String>,
+    pub unknown: Vec<String>,
+}
+
 /// Owns the session's batches and the `✓` set; foreground only.
 pub struct GrabController {
     client: ProwlarrClient,
@@ -451,6 +458,53 @@ impl GrabController {
         )
     }
 
+    /// A renamed listing can have the same POST target; a mirror can have
+    /// the same content but a different target. Neither needs a second log.
+    fn repeat_grabs(&self, picks: &[ResultRow]) -> RepeatGrabs {
+        #[derive(Default)]
+        struct Prior<'a> {
+            targets: HashSet<(&'a Magnitude, &'a str)>,
+            hashes: HashSet<String>,
+        }
+        let mut repeats = RepeatGrabs::default();
+        if self.reports.is_empty() {
+            return repeats;
+        }
+        let mut grabbed = Prior::default();
+        let mut unknown = Prior::default();
+        for batch in &self.reports {
+            for (row, outcome) in batch.rows().iter().zip(&batch.lock().outcomes) {
+                let prior = match outcome {
+                    Some(Ok(())) => &mut grabbed,
+                    Some(Err(error)) if error.outcome == GrabOutcome::Unknown => &mut unknown,
+                    _ => continue,
+                };
+                if let Some(target) = row.release.grab_target() {
+                    prior.targets.insert(target);
+                }
+                // A fallback Listing key already includes the POST target.
+                if let Some(ContentKey::Hash(hash)) = row.release.content_key() {
+                    prior.hashes.insert(hash);
+                }
+            }
+        }
+        for row in picks {
+            let target = row.release.grab_target();
+            let content = row.release.content_key();
+            let matches = |prior: &Prior| {
+                target.is_some_and(|t| prior.targets.contains(&t))
+                    || matches!(&content, Some(ContentKey::Hash(hash)) if prior.hashes.contains(hash))
+            };
+            if matches(&grabbed) {
+                repeats.grabbed.push(grab_row_label(row));
+            }
+            if matches(&unknown) {
+                repeats.unknown.push(grab_row_label(row));
+            }
+        }
+        repeats
+    }
+
     /// Open the confirmation dialog. Nothing is sent unless it answers yes.
     /// `picks` are copied: a group can be reopened or renumbered while a
     /// confirmed batch runs, and labels stay as confirmed.
@@ -468,7 +522,10 @@ impl GrabController {
             .map(|&(omitted, kept)| (picks[omitted].clone(), picks[kept].clone()))
             .collect();
         let matches = send.iter().map(|row| library_match(&row.release)).collect();
-        modals.push(Modal::ConfirmGrab(ConfirmGrab::new(send, shared, matches)));
+        let repeats = self.repeat_grabs(picks);
+        modals.push(Modal::ConfirmGrab(ConfirmGrab::new(
+            send, shared, matches, repeats,
+        )));
     }
 
     /// The confirmation's answer.

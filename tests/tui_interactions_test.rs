@@ -262,9 +262,7 @@ async fn grab_progress_can_hide_and_reopen_while_a_search_completes_independentl
     assert!(tui.paint().contains("Grab 2 releases?"));
     tui.press(KeyCode::Enter);
     assert!(server.posts().is_empty());
-    for ch in ['d', 'y'] {
-        tui.press_char(ch);
-    }
+    tui.confirm_grab();
     tui.until("progress sent", |screen| screen.contains("sending"))
         .await;
     tui.press(KeyCode::Esc);
@@ -693,9 +691,8 @@ async fn completed_grab_survives_failed_replacement_restore_and_cancel() {
     server.lock().search_gate = Some(search.clone());
     server.set_fail_searches(1);
     let started = server.grab_started.notified();
-    for ch in ['a', 'd', 'y'] {
-        tui.press_char(ch);
-    }
+    tui.press_char('a');
+    tui.confirm_grab();
     tokio::time::timeout(Duration::from_secs(5), started)
         .await
         .unwrap();
@@ -747,9 +744,8 @@ async fn failed_grab_status_and_report_are_safe_at_narrow_widths() {
         .size(80, 24)
         .build();
     tui.wait_loaded().await;
-    for ch in ['a', 'd', 'y'] {
-        tui.press_char(ch);
-    }
+    tui.press_char('a');
+    tui.confirm_grab();
     let complete = tui
         .until("failed batch completed", |screen| {
             screen.contains("Grab complete with failures")
