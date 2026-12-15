@@ -71,8 +71,10 @@ to inspect its other encodes.
 
 **Title and year.** Indexers can return loose matches. For a search like
 `From (2022)`, automatic quality sorting in the TUI favors releases
-starting with the same title and year. This applies within each audio
-preference tier. Other matches remain eligible. A missing year or a
+starting with the same title and year. Put the year in parentheses or
+square brackets; plain numbers can be part of a title. This applies
+within each audio preference tier. Other matches remain eligible.
+A missing year or a
 leading release group can prevent a match. To use quality alone, choose
 it explicitly. Browse, exact Up Next episode searches and CLI ranking
 (including `--grab-top`) are unchanged.
