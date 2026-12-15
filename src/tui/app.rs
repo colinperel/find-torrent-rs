@@ -254,7 +254,7 @@ impl App {
             }
         }
         if let Some(w) = &self.writer {
-            w.enqueue(self.history.entries());
+            w.enqueue(query);
         }
     }
     fn notify(&mut self, text: impl Into<String>, warning: bool, seconds: u64) {

@@ -1,8 +1,9 @@
 //! Session-local recall and optional private persistence of query strings.
 use crate::{formatting::terminal_text, python::python_strip, titles::casefold};
 use std::{
-    fs::{self, DirBuilder},
+    fs::{self, DirBuilder, OpenOptions},
     io::{self, Write},
+    mem,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -69,30 +70,72 @@ impl QueryHistory {
     }
 
     pub fn load(path: &Path) -> Result<Self, &'static str> {
+        Self::read(path).map_err(|_| LOAD_WARNING)
+    }
+
+    fn read(path: &Path) -> io::Result<Self> {
         let mut history = Self::default();
         let data = match crate::state_file::read(path, MAX_HISTORY_BYTES) {
             Ok(data) => data,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(history),
-            Err(_) => return Err(LOAD_WARNING),
+            Err(e) => return Err(e),
         };
         // Validate the entire file before accepting even its first query.
-        for entry in serde_json::from_slice::<Vec<String>>(&data).map_err(|_| LOAD_WARNING)? {
+        for entry in serde_json::from_slice::<Vec<String>>(&data)? {
             history.remember(&entry);
         }
         Ok(history)
     }
 }
 
-fn save(path: &Path, entries: &[String]) -> io::Result<()> {
+/// Apply this session's new queries, oldest first, to the snapshot on disk
+/// under an exclusive lock. Sessions share one file, so writing a session's
+/// whole in-memory list would drop the others' queries and revive entries
+/// they have since evicted.
+fn merge(path: &Path, queries: &[String]) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut builder = DirBuilder::new();
     builder.recursive(true);
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         builder.mode(0o700);
+        options.mode(0o600);
     }
     builder.create(dir)?;
+    let mut lock_name = path
+        .file_name()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .to_owned();
+    lock_name.push(".lock");
+    // Advisory, released when the descriptor closes, even if this process dies.
+    let lock = options.open(path.with_file_name(lock_name))?;
+    lock.lock()?;
+    let mut history = match QueryHistory::read(path) {
+        Ok(history) => history,
+        // A snapshot no session can load is replaced, as at startup.
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::InvalidData
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::FileTooLarge
+            ) =>
+        {
+            QueryHistory::default()
+        }
+        Err(e) => return Err(e),
+    };
+    for query in queries {
+        history.remember(query);
+    }
+    save(path, history.entries())
+}
+
+fn save(path: &Path, entries: &[String]) -> io::Result<()> {
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut file = tempfile::Builder::new()
         .prefix(".history-")
         .tempfile_in(dir)?;
@@ -113,46 +156,61 @@ fn save(path: &Path, entries: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-/// One in-flight disk write, one replaceable snapshot. The channel is a
-/// one-slot doorbell; the UI never waits for a write or queues obsolete copies.
+/// One in-flight disk write and a bounded batch of queries not yet merged.
+/// The channel is a one-slot doorbell; the UI never waits for a write.
 pub struct HistoryWriter {
-    latest: Arc<Mutex<Option<Vec<String>>>>,
+    pending: Arc<Mutex<QueryHistory>>,
     wake: mpsc::SyncSender<()>,
     finished: mpsc::Receiver<()>,
 }
 
 impl HistoryWriter {
     pub fn start(path: PathBuf, warn: impl Fn() + Send + 'static) -> io::Result<Self> {
-        Self::worker(move |entries| {
-            if save(&path, entries).is_err() {
+        Self::worker(move |queries| {
+            let saved = merge(&path, queries).is_ok();
+            if !saved {
                 warn();
             }
+            saved
         })
     }
-    fn worker(write: impl Fn(&[String]) + Send + 'static) -> io::Result<Self> {
-        let latest = Arc::new(Mutex::new(None::<Vec<String>>));
-        let pending = Arc::clone(&latest);
+    /// `write` reports whether the batch was saved; a failed batch stays
+    /// queued, behind nothing newer, for the next write to retry.
+    fn worker(write: impl Fn(&[String]) -> bool + Send + 'static) -> io::Result<Self> {
+        let pending = Arc::new(Mutex::new(QueryHistory::default()));
+        let queued = Arc::clone(&pending);
         let (wake, work) = mpsc::sync_channel(1);
         let (done, finished) = mpsc::channel();
         thread::Builder::new()
             .name("query-history".into())
             .spawn(move || {
+                let lock = || queued.lock().unwrap_or_else(|p| p.into_inner());
                 while work.recv().is_ok() {
-                    let snapshot = pending.lock().unwrap_or_else(|p| p.into_inner()).take();
-                    if let Some(entries) = snapshot {
-                        write(&entries);
+                    let mut batch = mem::take(&mut *lock());
+                    if batch.entries().is_empty() || write(batch.entries()) {
+                        continue;
                     }
+                    let mut pending = lock();
+                    for query in mem::take(&mut *pending).entries() {
+                        batch.remember(query);
+                    }
+                    *pending = batch;
                 }
                 let _ = done.send(());
             })?;
         Ok(Self {
-            latest,
+            pending,
             wake,
             finished,
         })
     }
-    pub fn enqueue(&self, entries: &[String]) {
-        *self.latest.lock().unwrap_or_else(|p| p.into_inner()) = Some(entries.to_owned());
+    /// Queue a remembered query; a batch keeps only the newest copy of each
+    /// and no more than the file could hold.
+    pub fn enqueue(&self, query: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remember(query);
         let _ = self.wake.try_send(());
     }
     /// Called on TUI exit: drain, but a stalled filesystem cannot hold the terminal.
@@ -190,7 +248,7 @@ mod tests {
         h.remember("safe\x1b\nquery");
         assert_eq!(h.entries().len(), 200);
         assert_eq!(h.entries()[0], "6");
-        save(&p, h.entries()).unwrap();
+        merge(&p, h.entries()).unwrap();
         assert_eq!(QueryHistory::load(&p).unwrap().entries(), h.entries());
         #[cfg(unix)]
         {
@@ -231,25 +289,145 @@ mod tests {
     }
 
     #[test]
-    fn blocked_write_only_retains_the_latest_snapshot() {
+    fn blocked_write_batches_newer_queries_and_retries_a_failed_batch() {
         let (record, seen) = mpsc::channel();
         let (resume, paused) = mpsc::channel();
-        let worker = HistoryWriter::worker(move |entries| {
-            record.send(entries.to_vec()).unwrap();
-            if entries == ["first"] {
+        let worker = HistoryWriter::worker(move |queries| {
+            record.send(queries.to_vec()).unwrap();
+            if queries == ["first"] {
                 paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                return false;
             }
+            true
         })
         .unwrap();
-        worker.enqueue(&["first".into()]);
+        worker.enqueue("first");
         assert_eq!(
             seen.recv_timeout(Duration::from_secs(5)).unwrap(),
             ["first"]
         );
-        worker.enqueue(&["second".into()]);
-        worker.enqueue(&["final".into()]);
+        worker.enqueue("second");
+        worker.enqueue("final");
+        worker.enqueue("second");
         resume.send(()).unwrap();
         worker.close();
-        assert_eq!(seen.into_iter().collect::<Vec<_>>(), [vec!["final"]]);
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [vec!["first", "final", "second"]]
+        );
+    }
+
+    fn session(path: &Path) -> (QueryHistory, HistoryWriter) {
+        let history = QueryHistory::load(path).unwrap();
+        let writer = HistoryWriter::start(path.to_owned(), || panic!("save failed")).unwrap();
+        (history, writer)
+    }
+
+    #[test]
+    fn simultaneous_sessions_keep_each_others_queries_in_recency_order() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("find-torrent/history");
+        merge(&path, &["older".into()]).unwrap();
+        // Both sessions start from the same snapshot before either writes.
+        let (_, a) = session(&path);
+        let (_, b) = session(&path);
+        a.enqueue("First");
+        a.close();
+        b.enqueue("Second");
+        b.close();
+        assert_eq!(
+            QueryHistory::load(&path).unwrap().entries(),
+            ["older", "First", "Second"]
+        );
+    }
+
+    #[test]
+    fn a_stale_session_cannot_revive_entries_another_session_evicted() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("find-torrent/history");
+        merge(&path, &["evicted".into(), "kept".into()]).unwrap();
+        let (stale, a) = session(&path);
+        assert_eq!(stale.entries(), ["evicted", "kept"]);
+        let newer: Vec<String> = (0..LIMIT - 2).map(|i| format!("b{i}")).collect();
+        let (_, b) = session(&path);
+        for query in &newer {
+            b.enqueue(query);
+        }
+        b.close();
+        a.enqueue("First");
+        a.close();
+        let entries = QueryHistory::load(&path).unwrap().entries().to_vec();
+        assert_eq!(entries.len(), LIMIT);
+        assert_eq!(entries[0], "kept");
+        assert_eq!(entries[1..LIMIT - 1], newer[..]);
+        assert_eq!(entries.last().unwrap(), "First");
+        assert!(!entries.contains(&"evicted".into()));
+    }
+
+    #[test]
+    fn concurrent_writers_lose_no_queries() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("find-torrent/history");
+        let writers: Vec<_> = (0..8)
+            .map(|w| {
+                let path = path.clone();
+                thread::spawn(move || {
+                    let (_, writer) = session(&path);
+                    for i in 0..10 {
+                        writer.enqueue(&format!("w{w} q{i}"));
+                        thread::yield_now();
+                    }
+                    writer.close();
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let entries = QueryHistory::load(&path).unwrap().entries().to_vec();
+        assert_eq!(entries.len(), 80);
+        for w in 0..8 {
+            let own: Vec<_> = entries
+                .iter()
+                .filter(|e| e.starts_with(&format!("w{w} ")))
+                .collect();
+            let expected: Vec<_> = (0..10).map(|i| format!("w{w} q{i}")).collect();
+            assert_eq!(
+                own,
+                expected.iter().collect::<Vec<_>>(),
+                "w{w} out of order"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let lock = path.with_file_name("history.lock");
+            assert_eq!(lock.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_held_lock_delays_the_merge_but_not_exit() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("history");
+        merge(&path, &["older".into()]).unwrap();
+        let lock = fs::File::options()
+            .write(true)
+            .open(path.with_file_name("history.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (_, writer) = session(&path);
+        writer.enqueue("First");
+        let started = std::time::Instant::now();
+        writer.close();
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(QueryHistory::load(&path).unwrap().entries(), ["older"]);
+        drop(lock);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while QueryHistory::load(&path).unwrap().entries() != ["older", "First"] {
+            assert!(std::time::Instant::now() < deadline, "merge never finished");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }

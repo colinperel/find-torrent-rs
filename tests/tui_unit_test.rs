@@ -144,7 +144,7 @@ fn history_bad_payloads_are_rejected_as_a_whole_and_can_be_replaced() {
         );
         let (warn, warnings) = mpsc::channel();
         let writer = HistoryWriter::start(path.clone(), move || warn.send(()).unwrap()).unwrap();
-        writer.enqueue(&["recovered".into()]);
+        writer.enqueue("recovered");
         writer.close();
         assert!(warnings.try_recv().is_err());
         assert_eq!(QueryHistory::load(&path).unwrap().entries(), ["recovered"]);
@@ -152,7 +152,7 @@ fn history_bad_payloads_are_rejected_as_a_whole_and_can_be_replaced() {
 }
 
 #[test]
-fn history_writer_keeps_latest_immutable_snapshot_after_failed_replace() {
+fn history_writer_retries_queries_after_failed_replace() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("private");
     let path = dir.join("history");
@@ -167,27 +167,34 @@ fn history_writer_keeps_latest_immutable_snapshot_after_failed_replace() {
     let sentinel = path.join("untouched");
     fs::write(&sentinel, b"old data").unwrap();
     assert_eq!(QueryHistory::load(&path).err(), Some(LOAD_WARNING));
-    writer.enqueue(&["first".into()]);
+    writer.enqueue("first");
     warnings.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(fs::read(&sentinel).unwrap(), b"old data");
+    let names = || {
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
     assert_eq!(
-        fs::read_dir(&dir).unwrap().count(),
-        1,
+        names(),
+        ["history", "history.lock"],
         "temporary file leaked"
     );
     fs::rename(&dir, temp.path().join("blocked")).unwrap();
-    writer.enqueue(&["obsolete".into()]);
-    let mut latest = vec!["first".into(), "last".into()];
-    writer.enqueue(&latest);
-    latest.push("never enqueued".into());
+    writer.enqueue("second");
+    writer.enqueue("last");
     release.send(()).unwrap();
     writer.close();
     assert!(warnings.try_recv().is_err());
+    // The failed query is retried, older than those queued after it.
     assert_eq!(
         QueryHistory::load(&path).unwrap().entries(),
-        ["first", "last"]
+        ["first", "second", "last"]
     );
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    assert_eq!(names(), ["history", "history.lock"]);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

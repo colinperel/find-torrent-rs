@@ -389,6 +389,31 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
 }
 
 #[tokio::test]
+async fn simultaneous_sessions_sharing_state_both_persist_in_recency_order() {
+    use find_torrent::tui::history::QueryHistory;
+
+    let fake = FakeProwlarr::start().await;
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("find-torrent/history");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, br#"["older"]"#).unwrap();
+    let mut a = TuiDriver::builder(&fake.url).history(path.clone()).build();
+    let mut b = TuiDriver::builder(&fake.url).history(path.clone()).build();
+    search(&mut a, "First");
+    a.wait_loaded().await;
+    a.press_char('q');
+    drop(a);
+    search(&mut b, "Second");
+    b.wait_loaded().await;
+    b.press_char('q');
+    drop(b);
+    assert_eq!(
+        QueryHistory::load(&path).unwrap().entries(),
+        ["older", "First", "Second"]
+    );
+}
+
+#[tokio::test]
 async fn shared_prefix_is_display_only_and_stable_through_mark_repaints() {
     let fake = FakeProwlarr::start().await;
     let mut driver = TuiDriver::builder(&fake.url)
