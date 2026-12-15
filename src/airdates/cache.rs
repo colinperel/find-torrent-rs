@@ -155,7 +155,7 @@ impl ScheduleCache {
     }
 
     /// Insert or refresh a confirmed TVmaze outcome and evict the oldest
-    /// entries beyond [`MAX_ENTRIES`].
+    /// entries beyond `MAX_ENTRIES`.
     pub fn insert(
         &mut self,
         base_url: &str,

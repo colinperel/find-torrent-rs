@@ -3,7 +3,7 @@
 //! The batch record ([`GrabBatch`]) is the one object shared with the worker
 //! task; everything else — which releases were grabbed this session, the
 //! modal stack, the reports — changes only on the foreground thread, through
-//! [`GrabController::apply`].
+//! `GrabController::apply`.
 //!
 //! A batch is *running* from its confirmation until the foreground applies
 //! its [`GrabMsg::Finished`], not merely until its worker marks it done: no

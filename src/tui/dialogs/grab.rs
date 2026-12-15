@@ -378,6 +378,7 @@ impl GrabProgress {
         true
     }
 
+    #[cfg(test)]
     pub(super) fn animating(&self) -> bool {
         let snap = self.batch.snapshot();
         !snap.done && snap.in_flight.is_some()

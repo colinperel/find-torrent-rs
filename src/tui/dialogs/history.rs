@@ -88,6 +88,7 @@ impl HistorySearch {
     }
 
     /// The highlighted option's position among the shown options.
+    #[cfg(test)]
     pub fn highlighted(&self) -> Option<usize> {
         self.list.highlighted()
     }
@@ -97,11 +98,13 @@ impl HistorySearch {
         &self.list
     }
 
+    #[cfg(test)]
     pub fn filter(&self) -> &str {
         self.filter.value()
     }
 
     /// The filter has focus (else the list does).
+    #[cfg(test)]
     pub fn filter_focused(&self) -> bool {
         self.focus == Focus::Filter
     }

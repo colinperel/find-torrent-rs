@@ -198,6 +198,7 @@ impl SearchController {
     }
 
     /// The monotonic clock for `since`/`phase_started`; replaceable in tests.
+    #[cfg(test)]
     pub fn set_clock(&mut self, clock: Box<dyn Fn() -> Instant + Send>) {
         self.clock = clock;
     }
@@ -234,11 +235,6 @@ impl SearchController {
 
     pub fn on_splash(&self) -> bool {
         matches!(self.state, SessionState::Idle(_))
-    }
-
-    /// What Esc restores from a pending or failed search.
-    pub fn previous(&self) -> Option<&Loaded> {
-        self.state.previous()
     }
 
     /// The indexers an `--indexer` needle matched, for the header.
@@ -395,7 +391,7 @@ impl SearchController {
     }
 
     /// True when the currently displayed loaded results originated from Up Next.
-    pub fn from_up_next(&self) -> bool {
+    pub fn is_from_up_next(&self) -> bool {
         matches!(&self.state, SessionState::Loaded(loaded) if loaded.from_up_next)
     }
 

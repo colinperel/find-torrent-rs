@@ -8,7 +8,7 @@
 //! screen; leaving pops exactly that one entry (`CSI < 1 u`) before
 //! switching back. A terminal that implements it sends Esc as `CSI 27 u`,
 //! decoded at once; others ignore both and send a raw ESC, which is held
-//! until the next byte (see [`crate::tui::decode`]).
+//! until the next byte (see `tui::decode`).
 //!
 //! Pointer: entering sets normal tracking (`CSI ? 1000 h`: presses,
 //! releases and the wheel, never motion) in SGR form (`CSI ? 1006 h`);

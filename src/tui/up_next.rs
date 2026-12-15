@@ -1060,14 +1060,6 @@ async fn check_worker(
 }
 
 impl UpNext {
-    pub fn library(&self) -> &UpNextLibrary {
-        &self.library
-    }
-
-    pub fn status(&self) -> &str {
-        &self.status
-    }
-
     pub fn highlighted(&self) -> usize {
         self.list.highlighted().unwrap_or(0)
     }
@@ -1593,11 +1585,6 @@ impl ScheduleDetails {
     pub(crate) fn draw(&mut self, buf: &mut Buffer, screen: Rect) {
         let sheet = self.sheet(screen);
         sheet.draw(buf, &mut self.scroll);
-    }
-
-    /// The body text lines, unwrapped.
-    pub fn text(&self) -> &[String] {
-        &self.body
     }
 }
 

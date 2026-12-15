@@ -28,7 +28,9 @@ use ratatui::{Frame, layout::Rect};
 
 pub use chrome::Scroll;
 pub use grab::{ConfirmGrab, GrabLog, GrabProgress, QuitGuard};
-pub use help::{Help, help_keymap};
+pub use help::Help;
+#[cfg(test)]
+pub use help::help_keymap;
 pub use history::HistorySearch;
 
 use grab::ConfirmReply;
@@ -169,6 +171,7 @@ impl ModalStack {
         self.modals.is_empty()
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.modals.len()
     }
@@ -291,6 +294,7 @@ impl Workflows {
     }
 
     /// Only the grab progress dialog animates, while its row is sending.
+    #[cfg(test)]
     pub fn animating(&self) -> bool {
         matches!(self.modals.top(), Some(Modal::GrabProgress(progress)) if progress.animating())
     }

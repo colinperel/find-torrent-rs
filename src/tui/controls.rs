@@ -102,6 +102,7 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    #[cfg(test)]
     pub fn new(request: &'a SearchRequest) -> Self {
         Self {
             request,

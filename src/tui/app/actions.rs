@@ -68,7 +68,7 @@ impl App {
             retry_failed: self.session.failed().is_some() || self.jobs.probe_error.is_some(),
             grab_running: self.workflows.grabs().running(),
             has_grab_log: !self.workflows.grabs().reports().is_empty(),
-            return_to_up_next: self.session.from_up_next(),
+            return_to_up_next: self.session.is_from_up_next(),
             // Only hides the hint: Ctrl+N still runs and says why it cannot open.
             up_next_available: self.up_next_cue() == UpNextCue::Offer,
             group_expanded: row.and_then(|r| r.group.as_ref().map(|_| r.expanded)),
