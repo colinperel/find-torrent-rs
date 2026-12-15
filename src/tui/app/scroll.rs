@@ -6,7 +6,7 @@
 //! that shrinks shows it too.
 
 /// The first row on screen, and how the next frame moves it.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct RowScroll {
     top: usize,
     /// Body rows in the last frame.
@@ -29,12 +29,6 @@ impl RowScroll {
     /// Rows rebuilt from scratch: back to the top, then show the cursor.
     pub(super) fn reset(&mut self) {
         self.top = 0;
-        self.reveal = true;
-    }
-
-    /// Rows put back as they were: from `top` again, then show the cursor.
-    pub(super) fn restore(&mut self, top: usize) {
-        self.top = top;
         self.reveal = true;
     }
 

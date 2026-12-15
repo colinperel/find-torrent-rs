@@ -4,7 +4,7 @@
 //! 156x46 (41 rows, details open). The one deliberate difference: a release
 //! counts only after a fresh left press on the table.
 use super::*;
-use axum::{body::Bytes, routing::post};
+use axum::{body::Bytes, extract::RawQuery, routing::post};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::{Color, Modifier};
 
@@ -29,9 +29,13 @@ async fn big(no_color: bool) -> Fixture {
     let searches = Arc::new(AtomicUsize::new(0));
     let grabs = Arc::new(AtomicUsize::new(0));
     let (s, g) = (searches.clone(), grabs.clone());
-    let search = move || {
+    let search = move |RawQuery(query): RawQuery| {
         s.fetch_add(1, Ordering::SeqCst);
-        async {
+        let broken = query.is_some_and(|q| q.contains("query=broken"));
+        async move {
+            if broken {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
             Json(
                 (0..320)
                     .map(|i| {
@@ -45,6 +49,7 @@ async fn big(no_color: bool) -> Fixture {
                     })
                     .collect::<Vec<_>>(),
             )
+            .into_response()
         }
     };
     let grab = move |_: Bytes| {
@@ -524,6 +529,47 @@ async fn the_wheel_scrolls_only_the_viewport_and_stops_at_the_ends() {
     f.press(KeyCode::Char('+'));
     assert_eq!(f.age_and_blank_padding(), age);
     f.untouched();
+}
+
+/// Cancelling a replacement search, or dismissing its failure, puts the
+/// applied rows back where the wheel left them, details still open.
+#[tokio::test]
+async fn reverting_a_replacement_keeps_the_wheeled_viewport() {
+    use MouseEventKind::ScrollDown;
+    for revert in ["cancel", "failure"] {
+        let mut f = big(false).await;
+        let y = f.header();
+        f.press(KeyCode::Char('/'));
+        f.pointer(ScrollDown, CONTENT, y + 5);
+        assert_eq!(f.first_position(), "3", "{revert}");
+        let applied = f.state();
+        assert_eq!(
+            applied,
+            "first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319 limit=41 of 320"
+        );
+        f.app
+            .event(Event::Paste(if revert == "cancel" {
+                "other".into()
+            } else {
+                "broken".into()
+            }))
+            .unwrap();
+        f.press(KeyCode::Enter);
+        if revert == "failure" {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !f.paint().iter().any(|l| l.contains("search failed")) {
+                    f.app.update().await;
+                }
+            })
+            .await
+            .expect("replacement failed");
+        } else {
+            assert!(f.paint().iter().any(|l| l.contains("Esc cancels")));
+        }
+        f.press(KeyCode::Esc);
+        assert_eq!(f.state(), applied, "{revert}");
+        assert_eq!(f.grabs.load(Ordering::SeqCst), 0);
+    }
 }
 
 /// Reports the oracle's table does not act on, or that this port leaves

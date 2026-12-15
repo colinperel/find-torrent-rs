@@ -92,7 +92,7 @@ struct SavedView {
     generation: u64,
     rows: ViewState,
     cursor: Option<CursorAnchor>,
-    top: usize,
+    scroll: scroll::RowScroll,
     details: bool,
 }
 
@@ -299,7 +299,7 @@ impl App {
                     generation: loaded.generation,
                     rows: self.rows.view_state(),
                     cursor: self.rows.anchor(self.cursor),
-                    top: self.scroll.top(),
+                    scroll: self.scroll.clone(),
                     details: self.details,
                 });
             }
@@ -351,7 +351,7 @@ impl App {
         self.cursor = self.rows.anchor_index(saved.cursor.as_ref());
         self.details = saved.details;
         self.controls.reset_details_scroll();
-        self.scroll.restore(saved.top);
+        self.scroll = saved.scroll;
     }
     fn derive(&mut self, follow_top: bool) {
         self.chrome_dirty = true;

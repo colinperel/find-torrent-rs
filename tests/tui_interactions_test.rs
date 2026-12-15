@@ -865,10 +865,10 @@ async fn reverting_a_replacement_search_restores_scroll_cursor_picks_and_details
 
     // A replacement that lands starts afresh.
     server.lock().failing_indexers.clear();
-    submit(&mut tui, "big");
+    submit(&mut tui, "grabbable");
     let landed = tui.wait_loaded().await;
     assert!(!landed.contains("picked"), "{landed}");
-    assert_eq!(rank(&result_at_cursor(&mut tui)), "1");
+    assert!(result_at_cursor(&mut tui).contains("GOOD"), "{landed}");
     assert!(!tui.footer().contains("close details"));
     assert!(server.posts().is_empty());
 }
