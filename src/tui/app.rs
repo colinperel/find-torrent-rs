@@ -13,7 +13,7 @@ use super::{
     grabbing::grab_report_lines,
     history::{HistoryWriter, QueryHistory},
     links::LinkSession,
-    rows::{RowModel, keep_top},
+    rows::{CursorAnchor, RowModel, ViewState, keep_top},
     search::{
         SEARCH_DRAW_INTERVAL, SearchController, SearchMessage, SearchUpdate, paint_now, spawn_on,
     },
@@ -85,6 +85,17 @@ struct Notice {
 }
 const SPIN: Duration = Duration::from_millis(100);
 
+/// How the applied results looked when a replacement search started, put
+/// back if cancelling or dismissing its failure reverts to them.
+struct SavedView {
+    /// The applied results' search.
+    generation: u64,
+    rows: ViewState,
+    cursor: Option<CursorAnchor>,
+    top: usize,
+    details: bool,
+}
+
 pub struct App {
     settings: Settings,
     client: ProwlarrClient,
@@ -105,6 +116,7 @@ pub struct App {
     details: bool,
     cursor: usize,
     scroll: scroll::RowScroll,
+    saved_view: Option<SavedView>,
     /// A left press on the results table awaits its release.
     pressed: bool,
     /// The results table (header and right padding included), the open
@@ -193,6 +205,7 @@ impl App {
             details: false,
             cursor: 0,
             scroll: scroll::RowScroll::default(),
+            saved_view: None,
             pressed: false,
             results_area: Rect::default(),
             dropdown_area: Rect::default(),
@@ -278,6 +291,21 @@ impl App {
         }
     }
     fn start(&mut self, request: SearchRequest) {
+        // A retry or another replacement keeps the view saved for the
+        // results it would still revert to.
+        match self.session.state() {
+            SessionState::Loaded(loaded) => {
+                self.saved_view = Some(SavedView {
+                    generation: loaded.generation,
+                    rows: self.rows.view_state(),
+                    cursor: self.rows.anchor(self.cursor),
+                    top: self.scroll.top(),
+                    details: self.details,
+                });
+            }
+            SessionState::Idle(_) => self.saved_view = None,
+            _ => {}
+        }
         self.next_derive = None;
         self.details = false;
         self.cursor = 0;
@@ -293,7 +321,11 @@ impl App {
     }
     fn restored(&mut self) {
         self.next_derive = None;
-        self.rows.reset_view();
+        // Partial rows' picks and toggles go with the reverted search.
+        let saved = self.saved_view.take().filter(|saved| {
+            matches!(self.session.state(),
+                SessionState::Loaded(loaded) if loaded.generation == saved.generation)
+        });
         if matches!(self.session.state(), SessionState::Loaded(_)) {
             self.controls.sync_request(
                 self.session.request(),
@@ -309,7 +341,17 @@ impl App {
             self.status = None;
         }
         self.sync_spinner();
+        let Some(saved) = saved else {
+            self.rows.reset_view();
+            self.derive(false);
+            return;
+        };
+        self.rows.restore_view(saved.rows);
         self.derive(false);
+        self.cursor = self.rows.anchor_index(saved.cursor.as_ref());
+        self.details = saved.details;
+        self.controls.reset_details_scroll();
+        self.scroll.restore(saved.top);
     }
     fn derive(&mut self, follow_top: bool) {
         self.chrome_dirty = true;
@@ -424,6 +466,7 @@ impl App {
                 }
                 let landed = matches!(self.session.state(), SessionState::Loaded(_));
                 if landed {
+                    self.saved_view = None;
                     if self.jobs.indexers.is_none() {
                         self.probe();
                     }
@@ -548,7 +591,11 @@ impl App {
                         self.workflows.mark_up_next_grabbed(&coverages);
                     }
                     let had_marks = self.rows.has_marks();
-                    self.rows.finish_picks(&batch.picks());
+                    let picks = batch.picks();
+                    self.rows.finish_picks(&picks);
+                    if let Some(saved) = &mut self.saved_view {
+                        saved.rows.finish_picks(&picks);
+                    }
                     self.table = None;
                     self.set_status(
                         super::grabbing::grab_result_line(&batch),

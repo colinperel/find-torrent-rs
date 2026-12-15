@@ -32,6 +32,12 @@ impl RowScroll {
         self.reveal = true;
     }
 
+    /// Rows put back as they were: from `top` again, then show the cursor.
+    pub(super) fn restore(&mut self, top: usize) {
+        self.top = top;
+        self.reveal = true;
+    }
+
     /// Scroll the least that shows `cursor`'s row now, as a move does first
     /// with the row it leaves.
     pub(super) fn show(&mut self, cursor: usize) {

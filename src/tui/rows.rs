@@ -653,6 +653,21 @@ impl RowModel {
         self.group_overrides.clear();
     }
 
+    /// The picks and group toggles of the rows on screen, to put back if a
+    /// replacement search reverts to them.
+    pub fn view_state(&self) -> ViewState {
+        ViewState {
+            selected_keys: self.selected_keys.clone(),
+            group_overrides: self.group_overrides.clone(),
+        }
+    }
+
+    /// Replace picks and group toggles with `view`'s; the caller re-derives.
+    pub fn restore_view(&mut self, view: ViewState) {
+        self.selected_keys = view.selected_keys;
+        self.group_overrides = view.group_overrides;
+    }
+
     pub fn clear_marks(&mut self) {
         self.selected_keys.clear();
         for row in self.groups.iter_mut().flatten() {
@@ -732,6 +747,21 @@ impl RowModel {
             return index;
         }
         0
+    }
+}
+
+/// Picks and group toggles saved by [`RowModel::view_state`].
+pub struct ViewState {
+    selected_keys: HashSet<ListingKey>,
+    group_overrides: HashMap<EncodeIdentity, bool>,
+}
+
+impl ViewState {
+    /// Drop the picks a finished grab sent.
+    pub fn finish_picks<'a>(&mut self, picks: impl IntoIterator<Item = &'a ResultRow>) {
+        for key in picks.into_iter().filter_map(ResultRow::listing_key) {
+            self.selected_keys.remove(&key);
+        }
     }
 }
 

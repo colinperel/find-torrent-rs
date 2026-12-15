@@ -715,7 +715,9 @@ async fn completed_grab_survives_failed_replacement_restore_and_cancel() {
         .await;
     assert!(failure.contains("✓ 2 grabbed"), "{failure}");
     tui.press(KeyCode::Esc);
-    assert!(tui.paint().contains("✓ 2 grabbed"));
+    let dismissed = tui.paint();
+    assert!(dismissed.contains("✓ 2 grabbed"), "{dismissed}");
+    assert!(!dismissed.contains("picked"), "{dismissed}");
     assert!(query_row(&mut tui).contains("grabbable"));
     server.lock().search_gate = Some(Gate::new());
     submit(&mut tui, "cancelled replacement");
@@ -802,4 +804,120 @@ async fn protocol_toggle_notifies_when_automatic_sort_changes() {
         after_torrent.contains("sort → quality (protocol torrent) · s to change"),
         "{after_torrent}"
     );
+}
+
+#[tokio::test]
+async fn reverting_a_replacement_search_restores_scroll_cursor_picks_and_details() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("big")
+        .size(120, 30)
+        .build();
+    tui.wait_loaded().await;
+    for _ in 0..3 {
+        tui.press_ctrl('d');
+    }
+    tui.press_char(' ');
+    tui.press(KeyCode::Enter);
+    let rows = |tui: &mut TuiDriver| -> Vec<String> {
+        tui.lines()
+            .into_iter()
+            .filter(|line| line.contains("The Pirate Bay"))
+            .collect()
+    };
+    let rank = |row: &str| row.split_whitespace().next().unwrap().to_owned();
+    let applied = rows(&mut tui);
+    let cursor = result_at_cursor(&mut tui);
+    assert!(!applied.is_empty());
+    assert!(!applied.iter().any(|row| rank(row) == "1"), "{applied:?}");
+    let assert_restored = |tui: &mut TuiDriver, how: &str| {
+        let screen = tui.paint();
+        assert_eq!(rows(tui), applied, "{how}:\n{screen}");
+        assert_eq!(result_at_cursor(tui), cursor, "{how}");
+        assert!(screen.contains("1 picked"), "{how}:\n{screen}");
+        assert!(tui.footer().contains("close details"), "{how}:\n{screen}");
+    };
+
+    let gate = Gate::new();
+    server.lock().search_gate = Some(gate.clone());
+    let started = server.search_started.notified();
+    submit(&mut tui, "replacement");
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap();
+    assert!(tui.footer().contains("cancel search"));
+    tui.press(KeyCode::Esc);
+    assert_restored(&mut tui, "cancel");
+    server.lock().search_gate = None;
+    gate.release();
+
+    // A failure, its failed retry, then dismissing it.
+    server.lock().failing_indexers = ["1", "2"].map(String::from).into();
+    submit(&mut tui, "replacement");
+    tui.until("replacement failed", |s| s.contains("search failed"))
+        .await;
+    tui.press_char('r');
+    assert!(tui.footer().contains("cancel search"));
+    tui.until("retry failed", |s| s.contains("search failed"))
+        .await;
+    tui.press(KeyCode::Esc);
+    assert_restored(&mut tui, "dismissed failure after retry");
+
+    // A replacement that lands starts afresh.
+    server.lock().failing_indexers.clear();
+    submit(&mut tui, "big");
+    let landed = tui.wait_loaded().await;
+    assert!(!landed.contains("picked"), "{landed}");
+    assert_eq!(rank(&result_at_cursor(&mut tui)), "1");
+    assert!(!tui.footer().contains("close details"));
+    assert!(server.posts().is_empty());
+}
+
+#[tokio::test]
+async fn cancelling_a_streaming_replacement_restores_folds_without_its_picks() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("links")
+        .size(140, 40)
+        .build();
+    tui.wait_loaded().await;
+    tui.press_char('j');
+    tui.press_char(' ');
+    tui.press_char('g');
+    tui.press_char('z');
+    let folded = tui.paint();
+    assert!(folded.contains("1 encode picked"), "{folded}");
+    assert!(!folded.contains("DIRECT"), "{folded}");
+    let cursor = result_at_cursor(&mut tui);
+
+    let gate = Gate::new();
+    server.lock().indexer_gates.insert("2".into(), gate.clone());
+    submit(&mut tui, "grabbable");
+    tui.until("first indexer streamed", |s| s.contains("GOOD"))
+        .await;
+    tui.press_char(' ');
+    let streamed = tui.paint();
+    assert!(
+        streamed
+            .lines()
+            .any(|row| row.contains('▪') && row.contains("GOOD")),
+        "{streamed}"
+    );
+    tui.press(KeyCode::Esc);
+    let restored = tui.paint();
+    assert!(!restored.contains("GOOD"), "{restored}");
+    assert!(!restored.contains("DIRECT"), "{restored}");
+    assert!(restored.contains("1 encode picked"), "{restored}");
+    assert_eq!(result_at_cursor(&mut tui), cursor);
+    gate.release();
+
+    tui.press_char('d');
+    let confirm = tui.paint();
+    assert!(confirm.contains("Grab 1 release?"), "{confirm}");
+    assert!(
+        confirm.contains("PROXIED") && !confirm.contains("GOOD"),
+        "{confirm}"
+    );
+    tui.press(KeyCode::Esc);
+    assert!(server.posts().is_empty());
 }
