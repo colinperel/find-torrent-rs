@@ -34,8 +34,8 @@ use crate::airdates::{
 use crate::client::ProwlarrClient;
 use crate::formatting::terminal_text;
 use crate::library::{
-    EpisodeProgress, LibraryScan, ReleaseCoverage, UpNextSearchPlan, episode_progress,
-    format_episode_ranges, format_ready_summary, up_next_search_plan,
+    CaughtUp, Ineligible, Issue, LibraryScan, ReleaseCoverage, Series, UpNextGroup,
+    UpNextSearchPlan, UpNextShow, UpNextStanding, format_episode_ranges, format_ready_summary,
 };
 use crate::models::{Magnitude, category_ids};
 use crate::titles::EpisodeTarget;
@@ -78,14 +78,6 @@ fn same_search_target(a: &UpNextSearchPlan, b: &UpNextSearchPlan) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum OtherOrder {
-    CaughtUp,
-    Ended,
-    NotChecked,
-    Issue,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DisplayItem {
     Show(usize),
@@ -96,69 +88,77 @@ enum DisplayItem {
 pub struct ShowRow {
     pub name: String,
     pub tokens: Vec<String>,
+    /// Display text from the latest lookup, grab or search event.
     pub note: String,
-    pub schedule: Option<ShowSchedule>,
-    pub progress: Option<EpisodeProgress>,
+    pub show: UpNextShow,
     pub outcome: Option<SearchOutcome>,
     pub lookup_complete: bool,
-    pub submitted: BTreeSet<Episode>,
 }
 
 impl ShowRow {
-    fn new(name: &str, tokens: &[String]) -> Self {
-        Self {
+    fn new(name: &str, tokens: &[String], show: UpNextShow) -> Self {
+        let mut row = Self {
             name: name.to_owned(),
             tokens: tokens.to_vec(),
-            note: "not checked".to_owned(),
-            schedule: None,
-            progress: None,
+            note: String::new(),
+            show,
             outcome: None,
             lookup_complete: false,
-            submitted: BTreeSet::new(),
-        }
+        };
+        row.refresh_note();
+        row
     }
 
-    /// All aired-but-missing episodes after the owned frontier of a running show.
-    pub fn ready_episodes(&self) -> &[Episode] {
-        self.progress
-            .as_ref()
-            .map_or(&[], |p| p.ready_episodes.as_slice())
-    }
-
-    /// Aired-since-owned episodes not yet submitted for grab this session.
-    pub fn outstanding_ready_episodes(&self) -> Vec<Episode> {
-        self.ready_episodes()
-            .iter()
-            .filter(|ep| !self.submitted.contains(ep))
-            .cloned()
-            .collect()
-    }
-
-    /// The first outstanding aired episode after the owned frontier of a running show.
-    pub fn target(&self) -> Option<Episode> {
-        self.ready_episodes()
-            .iter()
-            .find(|ep| !self.submitted.contains(ep))
-            .cloned()
-    }
-
-    /// Search strategy for this show's outstanding ready episodes (exact
-    /// episode, or season fallback when >=3 episodes in the target season
-    /// have aired).
-    pub fn search_plan(&self) -> Option<UpNextSearchPlan> {
-        up_next_search_plan(&self.outstanding_ready_episodes())
+    /// Describe the show's standing; a failed lookup keeps its error text.
+    fn refresh_note(&mut self) {
+        let schedule = self.show.schedule();
+        self.note = match self.show.standing() {
+            UpNextStanding::Ready => {
+                let summary = format_ready_summary(&self.show.outstanding()).unwrap_or_default();
+                format!("ready {summary}")
+            }
+            UpNextStanding::Submitted => {
+                let summary = format_episode_ranges(&self.show.submitted()).join(", ");
+                format!("submitted {summary}")
+            }
+            UpNextStanding::Ended => schedule
+                .and_then(ShowSchedule::status)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("running status unknown")
+                .to_owned(),
+            UpNextStanding::CaughtUp(CaughtUp::OlderGaps) => "no new aired episodes".to_owned(),
+            UpNextStanding::CaughtUp(CaughtUp::NextAnnounced) => "caught up".to_owned(),
+            UpNextStanding::CaughtUp(CaughtUp::NoDateAnnounced) => {
+                "caught up · no date announced".to_owned()
+            }
+            UpNextStanding::NotChecked => "not checked".to_owned(),
+            UpNextStanding::Issue(issue) => match issue {
+                Issue::Ineligible(Ineligible::IncompleteScan) => {
+                    "ambiguous folders or incomplete scan".to_owned()
+                }
+                Issue::Ineligible(Ineligible::NoEpisodes) => {
+                    "no indexed regular episodes".to_owned()
+                }
+                Issue::Unmatched => "no unique matching series".to_owned(),
+                Issue::StatusUnknown => "running status unknown".to_owned(),
+                Issue::DatesIncomplete => {
+                    "no known next aired episode · dates incomplete".to_owned()
+                }
+                Issue::LookupFailed => return,
+            },
+        };
     }
 
     fn is_grabbed(&self) -> bool {
-        !self.submitted.is_empty() && self.target().is_none()
+        self.show.standing() == UpNextStanding::Submitted
     }
 
     fn is_ready(&self) -> bool {
-        self.outcome.is_none() && self.target().is_some()
+        self.outcome.is_none() && self.show.target().is_some()
     }
 
     fn is_searched(&self) -> bool {
-        self.outcome.is_some() && self.target().is_some()
+        self.outcome.is_some() && self.show.target().is_some()
     }
 
     fn is_ungrabbed_actionable(&self) -> bool {
@@ -169,106 +169,28 @@ impl ShowRow {
         self.is_ready() || self.is_searched() || self.is_grabbed()
     }
 
-    fn other_order(&self) -> OtherOrder {
-        if !self.lookup_complete && self.note == "not checked" {
-            OtherOrder::NotChecked
-        } else if self.schedule.is_some()
-            && (self.note.starts_with("caught up") || self.note == "no new aired episodes")
-        {
-            OtherOrder::CaughtUp
-        } else if self
-            .schedule
-            .as_ref()
-            .and_then(ShowSchedule::status)
-            .is_some_and(|s| s != "Running")
-        {
-            OtherOrder::Ended
-        } else {
-            OtherOrder::Issue
-        }
-    }
-
     fn mark_grabbed(&mut self, coverages: &[ReleaseCoverage]) -> bool {
-        let covered: Vec<Episode> = self
-            .ready_episodes()
-            .iter()
-            .filter(|ep| {
-                coverages
-                    .iter()
-                    .any(|cov| cov.tokens() == self.tokens && cov.covers(ep))
-            })
-            .cloned()
-            .collect();
-        let mut newly_submitted = false;
-        for ep in covered {
-            if self.submitted.insert(ep) {
-                newly_submitted = true;
-            }
-        }
-        if !newly_submitted {
+        if !self.show.record_coverage(&self.tokens, coverages) {
             return false;
         }
-        let outstanding = self.outstanding_ready_episodes();
-        if let Some(summary) = format_ready_summary(&outstanding) {
+        if self.show.target().is_some() {
             // Outstanding ready episodes remain: clear any stale search outcome
             // so `a` and `Enter` target the remaining episodes.
             self.outcome = None;
-            self.note = format!("ready {summary}");
-        } else if self.outcome.is_none() {
-            let submitted: Vec<_> = self.submitted.iter().cloned().collect();
-            let summary = format_episode_ranges(&submitted).join(", ");
-            self.note = format!("submitted {summary}");
+        }
+        if self.outcome.is_none() {
+            self.refresh_note();
         }
         true
     }
 
-    fn apply_schedule(
-        &mut self,
-        schedule: Option<ShowSchedule>,
-        progress: Option<EpisodeProgress>,
-    ) {
-        self.schedule = schedule;
+    /// A lookup answered; the previous search outcome no longer applies.
+    fn looked_up(&mut self) {
         self.lookup_complete = true;
         // Clear any prior search outcome so `note` and `outcome` never diverge
         // across an explicit `R` refresh.
         self.outcome = None;
-        let mut note = "no unique matching series".to_owned();
-        if let (Some(schedule), Some(progress)) = (&self.schedule, progress) {
-            self.submitted
-                .retain(|ep| progress.ready_episodes.contains(ep));
-            let outstanding: Vec<Episode> = progress
-                .ready_episodes
-                .iter()
-                .filter(|ep| !self.submitted.contains(ep))
-                .cloned()
-                .collect();
-            note = if let Some(summary) = format_ready_summary(&outstanding) {
-                format!("ready {summary}")
-            } else if !self.submitted.is_empty() {
-                let submitted: Vec<_> = self.submitted.iter().cloned().collect();
-                let summary = format_episode_ranges(&submitted).join(", ");
-                format!("submitted {summary}")
-            } else if schedule.status() != Some("Running") {
-                schedule
-                    .status()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("running status unknown")
-                    .to_owned()
-            } else if progress.dates_incomplete {
-                "no known next aired episode · dates incomplete".to_owned()
-            } else if !progress.backlog.is_empty() {
-                "no new aired episodes".to_owned()
-            } else if progress.future().is_some() {
-                "caught up".to_owned()
-            } else {
-                "caught up · no date announced".to_owned()
-            };
-            self.progress = Some(progress);
-        } else {
-            self.progress = None;
-            self.submitted.clear();
-        }
-        self.note = note;
+        self.refresh_note();
     }
 
     pub fn describe(&self, searching: Option<&str>) -> Line<'static> {
@@ -302,20 +224,20 @@ impl ShowRow {
             text.push_span(Span::styled(terminal_text(&self.note), ACCENT));
         } else {
             text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-            let note_style = match self.other_order() {
-                OtherOrder::Issue => WARNING,
+            let note_style = match self.show.standing().group() {
+                UpNextGroup::Issue => WARNING,
                 _ => MUTED,
             };
             text.push_span(Span::styled(" · ", MUTED));
             text.push_span(Span::styled(terminal_text(&self.note), note_style));
         }
-        if !self.submitted.is_empty() && !self.is_grabbed() {
-            let submitted: Vec<_> = self.submitted.iter().cloned().collect();
+        let submitted = self.show.submitted();
+        if !submitted.is_empty() && !self.is_grabbed() {
             let summary = format_episode_ranges(&submitted).join(", ");
             text.push_span(Span::styled(" · ", MUTED));
             text.push_span(Span::styled(format!("submitted {summary}"), MUTED));
         }
-        if let Some(progress) = &self.progress {
+        if let Some(progress) = self.show.progress() {
             let gaps = &progress.backlog;
             if !gaps.is_empty() {
                 let shown: Vec<_> = gaps.iter().take(3).map(episode_label).collect();
@@ -340,19 +262,22 @@ impl ShowRow {
     /// The schedule dialog's text: the note, ready episodes, older gaps and upcoming dates.
     fn details(&self) -> Vec<String> {
         let mut body = vec![terminal_text(&self.note)];
-        if let Some(progress) = &self.progress {
-            let outstanding = self.outstanding_ready_episodes();
+        if let Some(progress) = self.show.progress() {
+            let outstanding = self.show.outstanding();
             if !outstanding.is_empty() {
                 let ready = format_episode_ranges(&outstanding).join(", ");
                 body.extend(["".into(), "Ready (aired since last owned)".into()]);
                 let mut line = ready;
-                if matches!(self.search_plan(), Some(UpNextSearchPlan::Season { .. })) {
+                if matches!(
+                    self.show.search_plan(),
+                    Some(UpNextSearchPlan::Season { .. })
+                ) {
                     line.push_str(" (searches season for packs & episodes)");
                 }
                 body.push(line);
             }
-            if !self.submitted.is_empty() {
-                let submitted: Vec<_> = self.submitted.iter().cloned().collect();
+            let submitted = self.show.submitted();
+            if !submitted.is_empty() {
                 body.extend(["".into(), "Submitted (this session)".into()]);
                 body.push(format_episode_ranges(&submitted).join(", "));
             }
@@ -402,15 +327,7 @@ impl UpNextLibrary {
         series.sort_by(|a, b| a.1.name().cmp(b.1.name()));
         let rows: Vec<ShowRow> = series
             .into_iter()
-            .map(|(tokens, show)| {
-                let mut row = ShowRow::new(show.name(), tokens);
-                if show.is_incomplete() {
-                    row.note = "ambiguous folders or incomplete scan".into();
-                } else if show.episodes().is_empty() {
-                    row.note = "no indexed regular episodes".into();
-                }
-                row
-            })
+            .map(|(tokens, show)| ShowRow::new(show.name(), tokens, UpNextShow::new(show)))
             .collect();
         if rows.is_empty() {
             return None;
@@ -434,21 +351,22 @@ impl UpNextLibrary {
             && self.indexer.as_deref() == indexer
     }
 
-    fn series_eligible(&self, row: &ShowRow) -> bool {
+    fn checkable(&self, row: &ShowRow) -> bool {
+        !row.lookup_complete && row.show.is_eligible()
+    }
+
+    /// Apply a schedule lookup answer (`None`: no unique match) to row `index`.
+    fn record_schedule(&mut self, index: usize, schedule: Option<ShowSchedule>) {
         let series = self
             .library
             .episodes()
-            .and_then(|index| index.series().get(&row.tokens));
-        series.is_some_and(|s| !s.is_incomplete() && !s.episodes().is_empty())
-    }
-
-    fn checkable(&self, row: &ShowRow) -> bool {
-        !row.lookup_complete && self.series_eligible(row)
-    }
-
-    fn progress(&self, row: &ShowRow, schedule: &ShowSchedule) -> Option<EpisodeProgress> {
-        let series = self.library.episodes()?.series().get(&row.tokens)?;
-        Some(episode_progress(schedule, series.episodes(), self.today))
+            .and_then(|episodes| episodes.series().get(&self.rows[index].tokens));
+        let empty = BTreeSet::new();
+        let owned = series.map_or(&empty, Series::episodes);
+        let row = &mut self.rows[index];
+        row.show
+            .record_schedule(schedule.filter(|_| series.is_some()), owned, self.today);
+        row.looked_up();
     }
 
     /// Pre-populate rows from a fresh local disk cache without network I/O.
@@ -463,10 +381,7 @@ impl UpNextLibrary {
             let Some(cached) = cache.get(base_url, true, &name, now, SCHEDULE_CACHE_TTL) else {
                 continue;
             };
-            let progress = cached
-                .as_ref()
-                .and_then(|s| self.progress(&self.rows[i], s));
-            self.rows[i].apply_schedule(cached, progress);
+            self.record_schedule(i, cached);
             loaded += 1;
         }
         if loaded > 0 {
@@ -479,7 +394,7 @@ impl UpNextLibrary {
     fn ready_count(&self) -> usize {
         self.rows
             .iter()
-            .filter(|row| row.target().is_some())
+            .filter(|row| row.show.target().is_some())
             .count()
     }
 
@@ -525,8 +440,10 @@ impl UpNextLibrary {
             if expanded {
                 other.sort_by(|&a, &b| {
                     self.rows[a]
-                        .other_order()
-                        .cmp(&self.rows[b].other_order())
+                        .show
+                        .standing()
+                        .group()
+                        .cmp(&self.rows[b].show.standing().group())
                         .then_with(|| self.rows[a].name.cmp(&self.rows[b].name))
                 });
                 items.extend(other.into_iter().map(DisplayItem::Show));
@@ -718,11 +635,11 @@ impl UpNextHost {
             let prefer = up_next.highlighted_item();
             let before_ready = up_next.library.ready_count();
             let current = up_next.current;
-            let prev_plan = current.and_then(|i| up_next.library.rows[i].search_plan());
+            let prev_plan = current.and_then(|i| up_next.library.rows[i].show.search_plan());
             up_next.library.mark_grabbed(coverages);
             if let Some(index) = current {
                 let row = &up_next.library.rows[index];
-                let new_plan = row.search_plan();
+                let new_plan = row.show.search_plan();
                 let invalidated = prev_plan.as_ref().is_some_and(|prev| {
                     new_plan
                         .as_ref()
@@ -995,7 +912,7 @@ impl UpNextHost {
         };
         if force {
             for i in 0..up_next.library.rows.len() {
-                if up_next.library.series_eligible(&up_next.library.rows[i]) {
+                if up_next.library.rows[i].show.is_eligible() {
                     up_next.library.rows[i].lookup_complete = false;
                 }
             }
@@ -1229,18 +1146,13 @@ impl UpNext {
         let previous = self.highlighted_item();
         match result {
             Ok(schedule) => {
-                let progress = schedule
-                    .as_ref()
-                    .and_then(|s| self.library.progress(&self.library.rows[index], s));
-                self.library.rows[index].apply_schedule(schedule, progress);
+                self.library.record_schedule(index, schedule);
                 self.library.checked_any = true;
             }
             Err(error) => {
                 let row = &mut self.library.rows[index];
-                row.schedule = None;
-                row.progress = None;
+                row.show.record_failure();
                 row.outcome = None;
-                row.submitted.clear();
                 row.lookup_complete = false;
                 row.note = error.to_string();
             }
@@ -1299,7 +1211,7 @@ impl UpNext {
                     self.opened = true;
                     return UpNextReply::Open(Box::new(outcome.clone()));
                 }
-                if row.target().is_some() {
+                if row.show.target().is_some() {
                     self.single_search = true;
                     self.queue.push_back(index);
                     self.start_next();
@@ -1314,7 +1226,7 @@ impl UpNext {
     fn start_next(&mut self) {
         while let Some(index) = self.queue.pop_front() {
             let row = &self.library.rows[index];
-            let Some(plan) = row.search_plan() else {
+            let Some(plan) = row.show.search_plan() else {
                 continue;
             };
             let request = match plan {
@@ -1397,14 +1309,17 @@ impl UpNext {
                 let previous = self.highlighted_item();
                 let single_search = self.single_search;
                 let row = &mut self.library.rows[index];
-                let outstanding = row.outstanding_ready_episodes();
+                let outstanding = row.show.outstanding();
                 let summary = format_ready_summary(&outstanding).unwrap_or_default();
-                let is_season = matches!(row.search_plan(), Some(UpNextSearchPlan::Season { .. }));
+                let is_season = matches!(
+                    row.show.search_plan(),
+                    Some(UpNextSearchPlan::Season { .. })
+                );
                 let mut auto_open = None;
                 let mut empty_query = None;
                 if let Some(outcome) = self.search.outcome() {
-                    let outcome =
-                        outcome.with_schedule(row.schedule.clone(), outcome.airdates_failed);
+                    let outcome = outcome
+                        .with_schedule(row.show.schedule().cloned(), outcome.airdates_failed);
                     row.note = if is_season {
                         format!("{summary} · {} listings (season)", outcome.len())
                     } else {
@@ -1451,7 +1366,7 @@ impl UpNext {
                     .map(|f| f.error.clone())
                     .unwrap_or_default();
                 let row = &mut self.library.rows[index];
-                let outstanding = row.outstanding_ready_episodes();
+                let outstanding = row.show.outstanding();
                 let label = format_ready_summary(&outstanding).unwrap_or_default();
                 row.note = format!("{label} · {error}");
                 if single_search {

@@ -344,6 +344,55 @@ async fn only_the_current_checks_panic_surfaces() {
     fake.tvmaze_permits.add_permits(64);
 }
 
+// The other section orders by typed standing, never by the note text.
+#[test]
+fn other_section_orders_by_standing_not_note_text() {
+    let root = tempfile::tempdir().expect("library root");
+    for name in ["Aired", "Broken", "Broken.", "Caught", "Ended", "Fresh"] {
+        let show = root.path().join(name);
+        std::fs::create_dir_all(&show).expect("series folder");
+        std::fs::write(show.join(format!("{name}.S01E01.mkv")), "").expect("episode file");
+    }
+    let schedule = |name: &str, status: &str| {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 1).expect("date");
+        ShowSchedule::new(
+            name,
+            [(Episode::new(1, 1), day)].into_iter().collect(),
+            Some(status.to_owned()),
+            Default::default(),
+        )
+    };
+    let mut lib = UpNextLibrary::new(rescan(&root), today(), None).expect("tv rows");
+    let index = |lib: &UpNextLibrary, name: &str| {
+        lib.rows
+            .iter()
+            .position(|r| r.name.eq_ignore_ascii_case(name))
+            .expect("row")
+    };
+    lib.record_schedule(index(&lib, "Caught"), Some(schedule("Caught", "Running")));
+    lib.record_schedule(index(&lib, "Ended"), Some(schedule("Ended", "Ended")));
+    lib.record_schedule(index(&lib, "Aired"), None);
+    // Notes that mimic other standings change nothing.
+    let aired = index(&lib, "Aired");
+    lib.rows[aired].note = "caught up".into();
+    let caught = index(&lib, "Caught");
+    lib.rows[caught].note = "HTTP 500".into();
+    // As while an `R` refresh is pending.
+    let ended = index(&lib, "Ended");
+    lib.rows[ended].lookup_complete = false;
+    lib.rows[ended].note = "not checked".into();
+    let order: Vec<_> = lib
+        .display_items()
+        .into_iter()
+        .filter_map(|item| match item {
+            DisplayItem::Show(i) => Some(lib.rows[i].name.to_lowercase()),
+            DisplayItem::OtherToggle { .. } => None,
+        })
+        .collect();
+    assert_eq!(order, ["caught", "ended", "fresh", "aired", "broken"]);
+    assert!(!lib.checkable(&lib.rows[index(&lib, "Broken")]));
+}
+
 #[test]
 fn episode_labels_pad_to_two_digits_and_keep_large_numbers() {
     assert_eq!(episode_label(&Episode::new(1, 4)), "S01E04");
