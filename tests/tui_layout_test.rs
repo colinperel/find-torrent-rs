@@ -329,6 +329,17 @@ async fn tall_details_scroll_under_a_steady_footer_then_restore_the_cursor() {
         tui.wait_loaded().await;
         tui.press(KeyCode::Enter);
         assert!(!tui.paint().contains("HASH-END"));
+        let footer = tui.footer();
+        for hint in [
+            "↑↓ move",
+            "space pick",
+            "d grab",
+            "/ search",
+            "tab details",
+            "^g back",
+        ] {
+            assert!(footer.contains(hint), "missing {hint}: {footer}");
+        }
         tui.press(KeyCode::Tab);
         tui.press(KeyCode::End);
         assert!(tui.paint().contains("HASH-END"));

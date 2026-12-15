@@ -1084,9 +1084,14 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
                     "[x] hide suspect",
                 ],
             );
+            let back = if width < 80 {
+                "^g back"
+            } else {
+                "Ctrl+G/esc close filters"
+            };
             assert_shows(
                 &driver.footer(),
-                &["Ctrl+G/esc close filters", "tab next", "^q quit"],
+                &["↓ categories", back, "tab next", "^q quit"],
             );
         }
         driver.resize(80, 16);
@@ -1100,6 +1105,14 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
         driver.press_ctrl('g');
         driver.press_ctrl('u');
         assert!(!driver.paint().contains("pending changes"));
+        // Tab back to the results without closing the panel.
+        for _ in 0..12 {
+            driver.press(Tab);
+        }
+        assert_shows(
+            &driver.footer(),
+            &["↑↓ move", "space pick", "d grab", "/ search", "^g back"],
+        );
         driver.press_ctrl('g');
         driver.press_char('?');
         assert_eq!(driver.footer().trim(), "Ctrl+G/esc back");

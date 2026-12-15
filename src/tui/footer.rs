@@ -54,10 +54,12 @@ impl Action {
             History | OpenHistorySearch | OpenUpNext | ToggleSuspect | ToggleEnglishOnly => 2,
             ToggleGroup | CopyLink | OpenInfo => 3,
             ToggleFilterBar | SelectCursor => 4,
-            ToggleSelect | Grab | FocusQuery => 5,
-            CursorDown | ScrollUp | Retry | Submit | ShowOverlay | Select => 6,
-            FocusNext | Help | Quit => 7,
-            Back => 8,
+            FocusNext => 5,
+            Help => 6,
+            CursorDown | ScrollUp | Retry | Submit | ShowOverlay | Select | ToggleSelect | Grab
+            | FocusQuery => 7,
+            Quit => 8,
+            Back => 9,
         }
     }
 
@@ -111,11 +113,18 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
             .enumerate()
             .map(|(i, hint)| (hint.action.rank(), std::cmp::Reverse(i)))
             .min();
-        let Some((_, std::cmp::Reverse(i))) = remove else {
+        let Some((rank, std::cmp::Reverse(i))) = remove else {
             return line;
         };
-        if kept.len() == 1 && kept[i].action == Action::Back && kept[i].label != "back" {
-            kept[i].label = "back";
+        // Keep the specific Back step ahead of optional shortcuts, but
+        // shorten it before it costs a navigation or workflow hint.
+        if rank >= Action::FocusNext.rank()
+            && let Some(back) = kept
+                .iter_mut()
+                .find(|hint| hint.action == Action::Back && hint.key == BACK_KEYS)
+        {
+            back.key = "^g";
+            back.label = "back";
         } else {
             kept.remove(i);
         }
