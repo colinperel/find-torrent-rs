@@ -74,10 +74,14 @@ to inspect its other encodes.
 starting with the same title and year. Put the year in parentheses or
 square brackets; plain numbers can be part of a title. This applies
 within each audio preference tier. Other matches remain eligible.
-A missing year or a
-leading release group can prevent a match. To use quality alone, choose
-it explicitly. Browse, exact Up Next episode searches and CLI ranking
-(including `--grab-top`) are unchanged.
+A missing year or a leading release group can prevent a match. To use
+quality alone, choose it explicitly. Browse, exact Up Next episode
+searches and CLI ranking (including `--grab-top`) are unchanged.
+
+**Up Next.** Unchecked shows have their own section. Open Other to see
+checked shows that are caught up, have ended or need attention. Use
+`Space` on either heading to expand or collapse it. A READY row shows
+the next episodes and any older gaps; `i` shows the dates.
 
 Quick keys:
 - **Search & browse**: `/` focus query, `b` browse by category, `↓` pick category or indexer in the filter panel, `Ctrl+R` query history, `Ctrl+N` Up Next (cached TVmaze air dates; `Shift+R` refreshes).
