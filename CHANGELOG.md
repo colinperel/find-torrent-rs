@@ -12,5 +12,13 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+- Analyze incoming results off the fullscreen event loop so large replies
+  no longer hold up input while their titles are parsed.
+- Require a displayed grab confirmation and warn about repeated or
+  uncertain submissions in the same session.
+- Merge concurrent query history updates and warn on exit if pending
+  writes could not be confirmed.
+- Use typed episode status for Up Next so display wording no longer
+  determines how shows are grouped.
 - Document GPL-3.0-or-later licensing for both workspace crates, GNU
   Readline requirements and the Rust 1.99 minimum.

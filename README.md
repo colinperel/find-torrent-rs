@@ -75,81 +75,16 @@ the startup check fails, a field your last key or paste left you in
 (typing, recalling history, or moving there) keeps focus, so typing there
 stays text; otherwise focus moves to the results.
 
-The results table has no visible scrollbar: its last column is blank
-padding, so Age stays in place whether or not the rows overflow. The
-wheel over the table scrolls it two rows a notch without moving the
-cursor. Moving the cursor brings it back into view, while a move the
-cursor cannot make (Up on the first row, End or a pick on the last)
-leaves the view where it is. PageUp and PageDown scroll the view a page
-and then move the cursor as far, so the cursor keeps its place on
-screen; a half page only brings the cursor into view. Rows rebuilt by a
-new sort, filter, size, or cleared picks start again from the top and
-show the cursor; a pick repainted in place keeps the view, unless the
-table shrinks under it. A left press on the table focuses it, keeping any query or filter
-draft, and the release on a row moves the cursor there, or opens or
-closes the details on the cursor's row, as Enter does. The header and
-the padding are no row's. With a dropdown open, the wheel over the
-uncovered table scrolls it and leaves the dropdown open, and a press
-there only closes the dropdown and focuses the table. Nothing under a
-dialog, an open dropdown, or a notice takes the mouse, and pointer input
-never picks, grabs, copies, or opens a page. For this the
-interface asks for press-and-release mouse reports in SGR form (modes
-1000 and 1006, never motion) whenever it takes the terminal, and resets
-both whenever it hands the terminal back, so a mode set before it
-started is off afterwards. While it runs, the terminal's own text
-selection needs the terminal's bypass modifier (often Shift).
+**Review before sending.** Press `d` and wait for the question and choices.
+Only then does lowercase `y` or Enter on the confirm button submit. Cancel
+is the default. Typing `dy` together before the screen updates doesn't
+submit. The review flags successful or uncertain submissions from this
+session, including mirrors identified by the same content hash. It still
+allows an intentional repeat. Check Prowlarr history first if delivery
+was uncertain.
 
-The standalone interface restores the terminal before stopping on an
-external SIGTSTP. On foreground resume it repaints the same dialog. If
-input and display are on different terminals, it checks both before
-taking either, and lays out for the display (standard output) alone,
-at its size on entry, on each resize and on each resume. If either is
-the job's controlling terminal, the job must be in its foreground; a
-borrowed terminal is also supported. A job started or continued in the
-background waits while another job is in the foreground; so does one
-stopped by SIGSTOP and continued in the background, which starts no new
-read or write until it is in the foreground again, then repaints. A
-write already under way when it was stopped can finish once continued,
-or on the controlling terminal be stopped again until the foreground.
-Input from the controlling terminal is never read in the background;
-borrowed input read with the display as the controlling terminal can
-take one more read when a stop lands just after its foreground check.
-If the operating system reports that the display is lost, the app exits
-with an error rather than waiting for foreground access.
-
-External SIGINT bypasses the quit dialog: the app leaves fullscreen,
-stops any search and Up Next work, finishes confirmed grabs, then prints
-their report. It exits 0 when idle
-or successful, 1 for a rejected or unknown grab. An interrupt in the
-background does not redraw the screen or restore it a second time.
-Ordinary report output still obeys shell job control: with `stty tostop`
-a background job may have to wait for the foreground to print its report.
-If the caller blocked or ignored SIGINT or SIGTSTP, the app leaves that
-signal alone. A browser launcher starts with the signal mask that
-`find-torrent` inherited.
-
-Pastes belong to the interface. When the interface quits, stops, or is
-interrupted, it first reads any paste in progress through its end, so no
-pasted text reaches the shell. Once a stop or interrupt is pending, the
-first paste end read is where the interface's input ends: the bytes
-after it, even when they arrive together with the end, stay queued for
-the shell (or, after a stop, for whatever reads the terminal next). A
-stop withdrawn by SIGCONT before it is taken leaves those bytes to the
-interface. Typing queued behind an exit with no paste after it may be
-consumed. Until the next byte arrives, a held raw ESC or `ESC [` delays a
-stop, interrupt, or exit. A paste that never ends delays them until the
-terminal closes. Reading the rest of a paste at an exit follows the same
-foreground rule as any other read: if the job is stopped by SIGSTOP and
-continued in the background meanwhile, it waits for the foreground to
-read on. Either terminal hanging up, in the foreground or not, ends
-that wait. Once the interface notices that the display hung up, it reads
-at most the input queued at that moment, through the paste's end, and
-only from an input terminal it can still read without the display (in
-its own foreground, or with no job control); input queued later is not
-read. A borrowed input terminal whose foreground is the lost display's
-is not read at all. SIGKILL or an abort skips the restore. When the
-display is lost, only the input terminal's settings are guaranteed to be
-restored.
+See [terminal behavior and troubleshooting](docs/terminal.md) for SSH,
+mouse controls, job control, paste handling and disconnects.
 
 ## CLI verification
 
@@ -204,6 +139,7 @@ containing `Movies` and `TV Shows`. No Python adapter is needed.
 
 ## Project resources
 
+- [Architecture](docs/architecture.md)
 - [Compatibility and Python differences](docs/compatibility.md)
 - [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 - [Report a vulnerability privately](SECURITY.md)
