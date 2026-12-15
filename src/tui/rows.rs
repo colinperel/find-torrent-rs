@@ -898,7 +898,7 @@ mod tests {
                 ..Default::default()
             };
             let config = ConfigDefaults::default();
-            let cli = LaunchFilters::resolve(&flags, &config, browse, true, None);
+            let cli = LaunchFilters::resolve(&flags, &config, browse, false, None);
             let kept = filter_results(&releases, &cli.filters, Overlays::default()).kept;
             let expected: Vec<_> = kept.iter().map(|&i| releases[i].title.as_str()).collect();
             assert_eq!(expected[0], first, "browse={browse} sort={chosen:?}");
