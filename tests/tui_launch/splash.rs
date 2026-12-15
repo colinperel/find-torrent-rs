@@ -72,6 +72,7 @@ async fn recent_queries_show_newest_first_bounded_sanitized_and_only_with_histor
         let painted = settle(&mut app, &mut screen, ready).await;
         let lines: Vec<_> = painted.lines().collect();
         assert_eq!(painted.matches("find-torrent").count(), 1, "{painted}");
+        assert_eq!(painted.contains("Ctrl+R history"), enabled, "{painted}");
         if !enabled {
             assert!(!painted.contains("Recent searches"), "{painted}");
             assert!(!painted.contains("newest"), "{painted}");
