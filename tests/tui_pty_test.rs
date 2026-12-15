@@ -828,7 +828,8 @@ async fn results_pointer_input_scrolls_and_selects_and_nothing_else_acts() {
     let (x, c, row) = (pad + 1, 31, |n: u16| header + 2 + n);
     let click = |column: u16, row: u16| format!("\x1b[<0;{column};{row}M\x1b[<0;{column};{row}m");
     // A stray release, motion, a right click and a shift wheel do nothing;
-    // the wheel scrolls two rows, the details staying on the cursor's row.
+    // the wheel scrolls two rows. The cursor and details follow the top
+    // edge to row 3, then stay there while that row is still visible.
     let strays = format!(
         "\x1b[<0;{c};{r}m\x1b[<35;{c};{r}M\x1b[<2;{c};{r}M\x1b[<2;{c};{r}m\x1b[<69;{c};{r}M",
         r = row(3)
@@ -838,30 +839,33 @@ async fn results_pointer_input_scrolls_and_selects_and_nothing_else_acts() {
         format!("{strays}\x1b[<65;{c};{}M", row(4)),
         "wheel down",
         "3",
-        Some(59),
+        Some(57),
     );
     expect(
         &mut tui,
         format!("\x1b[<64;{x};{}M", row(4)),
         "wheel up over the padding",
         "1",
-        Some(59),
+        Some(57),
     );
     expect(
         &mut tui,
         format!("\x1b[<65;{x};{}M", row(4)),
         "wheel down over the padding",
         "3",
-        Some(59),
+        Some(57),
     );
+    tui.until_by(Instant::now() + DEADLINE, "cursor on row 3", |screen| {
+        screen.cell(header + 1, 18).unwrap().inverse()
+    });
     // A key release (kitty flags would report it as `CSI 103;1:3 u`) is not
-    // a g: the next j moves the cursor from the first row into view.
+    // a g: the next j moves from row 3 to row 4 without scrolling.
     expect(
         &mut tui,
         "\x1b[103;1:3uj".into(),
-        "cursor row scrolled in",
-        "2",
-        Some(58),
+        "next visible row",
+        "3",
+        Some(56),
     );
     expect(&mut tui, "g".into(), "top restored", "1", Some(59));
     // A release on a row selects it; on the cursor's row it closes the

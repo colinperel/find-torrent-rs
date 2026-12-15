@@ -29,9 +29,21 @@ use ratatui::{
     style::Color,
     text::{Line, Span},
 };
-use std::{path::Path, time::Duration};
+use std::{ops::Range, path::Path, time::Duration};
 
 const APP_NAME: &str = "find-torrent";
+
+pub(super) fn row_position(cursor: usize, total: usize, visible: Range<usize>) -> Option<String> {
+    (!visible.is_empty()).then(|| {
+        format!(
+            "row {}/{} · view {}–{}",
+            grouped(cursor + 1),
+            grouped(total),
+            grouped(visible.start + 1),
+            grouped(visible.end),
+        )
+    })
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn header_line(
@@ -42,16 +54,32 @@ pub(super) fn header_line(
     indexer_count: Option<usize>,
     library: Option<&LibraryScan>,
     rescanning: bool,
-    row_position: Option<(usize, usize)>,
+    row_position: Option<String>,
     up_next_ready: Option<usize>,
 ) -> Line<'static> {
     let mut header = Line::from(Span::styled(APP_NAME, BOLD));
+    let mut context = Line::default();
     if !splash && let Some(heading) = results_heading {
-        let heading_room = width.saturating_sub(APP_NAME.len() + 6);
+        if let Some(position) = row_position {
+            context.push_span(Span::styled(position, MUTED));
+        }
+        // Leave both gutters and a gap. Drop the app name before cutting
+        // into the sort and search scope to fit the position.
+        let heading = terminal_text(heading);
+        let room = width.saturating_sub(line_width(&context) + 3);
+        let prefix = APP_NAME.len() + 3;
+        let heading_room = if !context.spans.is_empty() && prefix + cell_len(&heading) > room {
+            header = Line::default();
+            room
+        } else {
+            room.saturating_sub(prefix)
+        };
         if heading_room > 0 {
-            header.push_span(Span::styled(" · ", MUTED));
+            if !header.spans.is_empty() {
+                header.push_span(Span::styled(" · ", MUTED));
+            }
             header.push_span(Span::styled(
-                ellipsize(&terminal_text(heading), heading_room),
+                ellipsize(&heading, heading_room),
                 ACCENT.patch(BOLD),
             ));
         }
@@ -69,14 +97,7 @@ pub(super) fn header_line(
             if ready > 0 { SUCCESS } else { MUTED },
         )
     };
-    let mut context = Line::default();
-    if !splash {
-        if let Some((current, total)) = row_position {
-            context.push_span(Span::styled(
-                format!("row {}/{}", grouped(current), grouped(total)),
-                MUTED,
-            ));
-        }
+    if !splash && room >= line_width(&context) + 4 {
         if let Some(ready) = up_next_ready {
             if !context.spans.is_empty() {
                 context.push_span(Span::styled(" · ", MUTED));
@@ -108,7 +129,7 @@ pub(super) fn header_line(
             }
             context.push_span(Span::styled(terminal_text(&described), MUTED));
         }
-    } else if let Some(ready) = up_next_ready {
+    } else if splash && let Some(ready) = up_next_ready {
         context.push_span(up_next_span(ready));
     }
     if context.spans.is_empty() {

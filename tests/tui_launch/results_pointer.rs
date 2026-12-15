@@ -2,8 +2,9 @@
 //! cell keeps Age in place, and pointer input follows the Python oracle's
 //! table (45a2ec8), recorded with real wire reports on the same fixture at
 //! 156x46 (41 rows, details open). With the active filter line, 156x47
-//! reproduces the historical 36-body-row viewport. A release counts only
-//! after a fresh left press on the table.
+//! reproduces the historical 36-body-row viewport. Unlike the oracle, a
+//! wheel scroll keeps the cursor visible, and a release counts only after
+//! a fresh left press on the table.
 use super::*;
 use axum::{body::Bytes, extract::RawQuery, routing::post};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -182,7 +183,7 @@ impl Fixture {
             .to_owned()
     }
     /// The probe's table state: the first and last rows on screen, the
-    /// highlighted cursor row (`-` when scrolled out), the details' hash,
+    /// highlighted cursor row (`-` when unfocused), the details' hash,
     /// and the limit. A row reads `position/BIG<film>`.
     fn state(&mut self) -> String {
         let lines = self.paint();
@@ -251,7 +252,7 @@ impl Fixture {
     }
 }
 
-/// The probe's phases against the oracle's recorded states. The oracle
+/// The probe's phases, with the new wheel cursor and details. The oracle
 /// counts the release after a stray one (which follows earlier padding
 /// presses) as a click; here it needs a fresh press, so that phase keeps
 /// the stray release's state.
@@ -270,19 +271,19 @@ const ORACLE: &[(&str, &str)] = &[
     ),
     (
         "content-wheel-down",
-        "first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319",
+        "first=3/BIG0317 last=38/BIG0282 visible_cursor=3/BIG0317 detail=BIG0317",
     ),
     (
         "content-wheel-up",
-        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=3/BIG0317 detail=BIG0317",
     ),
     (
         "padding-wheel-down",
-        "first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319",
+        "first=3/BIG0317 last=38/BIG0282 visible_cursor=3/BIG0317 detail=BIG0317",
     ),
     (
         "padding-wheel-up",
-        "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=3/BIG0317 detail=BIG0317",
     ),
     (
         "old-thumb-press",
@@ -415,6 +416,8 @@ async fn oracle_phases(no_color: bool) {
     state(&mut f, "padding-wheel-down");
     f.pointer(ScrollUp, x, y + 5);
     state(&mut f, "padding-wheel-up");
+    // Return to the oracle's starting row for the non-wheel phases.
+    f.press(KeyCode::Home);
     f.pointer(Moved, x, y);
     f.pointer(Down(Left), x, y);
     state(&mut f, "old-thumb-press");
@@ -478,51 +481,49 @@ async fn oracle_phases(no_color: bool) {
     f.untouched();
 }
 
-/// The wheel moves the viewport two rows a notch anywhere on the table,
-/// header and padding included, and stops at either end; never the cursor
-/// or the details. A shifted or controlled wheel, a sideways one, and a
-/// wheel off the table do nothing; with fewer rows than the window there
-/// is nothing to scroll.
+/// The wheel scrolls two rows over any part of the table. The cursor
+/// follows the top edge only when overtaken; a reverse scroll keeps it.
 #[tokio::test]
-async fn the_wheel_scrolls_only_the_viewport_and_stops_at_the_ends() {
+async fn the_wheel_keeps_the_cursor_visible_and_stops_at_the_ends() {
     use MouseEventKind::{ScrollDown, ScrollLeft, ScrollRight, ScrollUp};
     let mut f = big(false).await;
     let y = f.header();
-    let wheel = |f: &mut Fixture, kind, column, row, first: &str| {
+    let wheel = |f: &mut Fixture, kind, column, row, first: &str, hash: &str| {
         f.pointer(kind, column, row);
         assert_eq!(f.first_position(), first, "{kind:?} at {column},{row}");
-        assert_eq!(f.details().as_deref(), Some("BIG0319"));
+        assert_eq!(f.details().as_deref(), Some(hash));
     };
-    wheel(&mut f, ScrollUp, CONTENT, y + 5, "1");
-    wheel(&mut f, ScrollDown, CONTENT, y, "3");
-    wheel(&mut f, ScrollDown, PAD, y + 20, "5");
-    wheel(&mut f, ScrollDown, 0, y + 36, "6");
-    wheel(&mut f, ScrollDown, CONTENT, y + 36, "6");
+    wheel(&mut f, ScrollUp, CONTENT, y + 5, "1", "BIG0319");
+    wheel(&mut f, ScrollDown, CONTENT, y, "3", "BIG0317");
+    wheel(&mut f, ScrollDown, PAD, y + 20, "5", "BIG0315");
+    wheel(&mut f, ScrollDown, 0, y + 36, "6", "BIG0314");
+    wheel(&mut f, ScrollDown, CONTENT, y + 36, "6", "BIG0314");
     for modifiers in [KeyModifiers::SHIFT, KeyModifiers::CONTROL] {
         f.pointer_with(ScrollUp, CONTENT, y + 5, modifiers);
         assert_eq!(f.first_position(), "6", "{modifiers:?}");
     }
     for kind in [ScrollLeft, ScrollRight] {
-        wheel(&mut f, kind, CONTENT, y + 5, "6");
+        wheel(&mut f, kind, CONTENT, y + 5, "6", "BIG0314");
     }
     // The details pane and the query row.
-    wheel(&mut f, ScrollUp, CONTENT, y + 38, "6");
-    wheel(&mut f, ScrollUp, CONTENT, 1, "6");
-    wheel(&mut f, ScrollUp, PAD, y + 3, "4");
-    wheel(&mut f, ScrollUp, PAD, y + 3, "2");
-    wheel(&mut f, ScrollUp, PAD, y + 3, "1");
-    // Moving the cursor brings its row back into view.
-    wheel(&mut f, ScrollDown, CONTENT, y + 3, "3");
+    wheel(&mut f, ScrollUp, CONTENT, y + 38, "6", "BIG0314");
+    wheel(&mut f, ScrollUp, CONTENT, 1, "6", "BIG0314");
+    wheel(&mut f, ScrollUp, PAD, y + 3, "4", "BIG0314");
+    wheel(&mut f, ScrollUp, PAD, y + 3, "2", "BIG0314");
+    wheel(&mut f, ScrollUp, PAD, y + 3, "1", "BIG0314");
+    wheel(&mut f, ScrollDown, CONTENT, y + 3, "3", "BIG0314");
     f.press(KeyCode::Char('j'));
-    assert_eq!(f.first_position(), "2");
-    assert_eq!(f.details().as_deref(), Some("BIG0318"));
-    f.press(KeyCode::Char('k'));
-    // The query keeps the focus under the wheel.
-    f.press(KeyCode::Char('/'));
-    assert!(f.query_focused());
-    f.pointer(ScrollDown, CONTENT, y + 5);
     assert_eq!(f.first_position(), "3");
+    assert_eq!(f.details().as_deref(), Some("BIG0313"));
+    f.press(KeyCode::Home);
+    // The query keeps focus and its draft when the cursor has to move.
+    f.press(KeyCode::Char('/'));
+    f.app.event(Event::Paste("unsent draft".into())).unwrap();
     assert!(f.query_focused());
+    let query = f.paint()[1].clone();
+    wheel(&mut f, ScrollDown, CONTENT, y + 5, "3", "BIG0317");
+    assert!(f.query_focused());
+    assert_eq!(f.paint()[1], query);
     f.press(KeyCode::Esc);
     f.press(KeyCode::Char('-'));
     f.press(KeyCode::Char('-'));
@@ -532,6 +533,74 @@ async fn the_wheel_scrolls_only_the_viewport_and_stops_at_the_ends() {
     assert!(f.paint().iter().any(|l| l.contains("1 of 320")));
     f.press(KeyCode::Char('+'));
     assert_eq!(f.age_and_blank_padding(), age);
+    f.untouched();
+}
+
+#[tokio::test]
+async fn the_header_tracks_the_rendered_view_even_when_the_cursor_stays_put() {
+    use MouseEventKind::{ScrollDown, ScrollUp};
+    for no_color in [false, true] {
+        let mut f = big(no_color).await;
+        for width in [80, 100, 120, 160] {
+            f.app.event(Event::Resize(width, 16)).unwrap();
+            f.screen.backend_mut().resize(width, 16);
+            f.press(KeyCode::Home);
+            let y = f.header() + 1;
+            let check = |f: &mut Fixture, first: u16, cursor: u16| {
+                let lines = f.paint();
+                let last = first + 4;
+                let position = format!("row {cursor}/41 · view {first}–{last}");
+                assert!(
+                    lines[0].contains("sort quality") && lines[0].contains(&position),
+                    "{width}: {}",
+                    lines[0]
+                );
+                for row in first..=last {
+                    let screen_row = y + row - first;
+                    let text = &lines[usize::from(screen_row)];
+                    assert_eq!(text.split_whitespace().next().unwrap(), row.to_string());
+                    let cell = &f.screen.backend().buffer()[(2, screen_row)];
+                    let marked = if no_color {
+                        cell.modifier.contains(Modifier::REVERSED)
+                    } else {
+                        cell.bg == Color::DarkGray
+                    };
+                    assert_eq!(marked, row == cursor, "{width}: {text}");
+                }
+                assert_eq!(f.details(), Some(format!("BIG{:04}", 320 - cursor)));
+            };
+            check(&mut f, 1, 1);
+            f.pointer(ScrollDown, CONTENT, y);
+            check(&mut f, 3, 3);
+            f.pointer(ScrollUp, CONTENT, y);
+            check(&mut f, 1, 3);
+            f.press(KeyCode::End);
+            check(&mut f, 37, 41);
+            f.pointer(ScrollUp, CONTENT, y);
+            check(&mut f, 35, 39);
+            f.pointer(ScrollDown, CONTENT, y);
+            check(&mut f, 37, 39);
+        }
+        f.untouched();
+    }
+}
+
+#[tokio::test]
+async fn a_wheel_interrupts_a_press_and_the_next_action_uses_the_visible_row() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, ScrollDown, Up};
+    let mut f = big(false).await;
+    let y = f.header() + 1;
+    f.pointer(Down(Left), CONTENT, y);
+    f.pointer(ScrollDown, CONTENT, y);
+    f.pointer(Up(Left), CONTENT, y);
+    assert_eq!(f.details().as_deref(), Some("BIG0317"), "no phantom toggle");
+    f.untouched();
+    f.press(KeyCode::Char('d'));
+    let confirm = f.paint();
+    assert!(confirm.iter().any(|l| l.contains("Grab 1 release?")));
+    assert!(confirm.iter().any(|l| l.contains("│   3  Browse.Film.317")));
+    f.press(KeyCode::Char('n'));
     f.untouched();
 }
 
@@ -545,12 +614,12 @@ async fn reverting_a_replacement_keeps_the_wheeled_viewport() {
         let y = f.header();
         f.press(KeyCode::Char('/'));
         f.pointer(ScrollDown, CONTENT, y + 5);
+        f.pointer(ScrollDown, CONTENT, y + 5);
+        f.pointer(MouseEventKind::ScrollUp, CONTENT, y + 5);
         assert_eq!(f.first_position(), "3", "{revert}");
-        let applied = f.state();
-        assert_eq!(
-            applied,
-            "first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319 limit=41 of 320"
-        );
+        assert!(f.query_focused());
+        assert!(f.paint()[0].contains("row 5/41 · view 3–38"));
+        assert_eq!(f.details().as_deref(), Some("BIG0315"));
         f.app
             .event(Event::Paste(if revert == "cancel" {
                 "other".into()
@@ -571,7 +640,12 @@ async fn reverting_a_replacement_keeps_the_wheeled_viewport() {
             assert!(f.paint().iter().any(|l| l.contains("Esc cancels")));
         }
         f.press(KeyCode::Esc);
-        assert_eq!(f.state(), applied, "{revert}");
+        assert_eq!(
+            f.state(),
+            "first=3/BIG0317 last=38/BIG0282 visible_cursor=5/BIG0315 detail=BIG0315 limit=41 of 320",
+            "{revert}"
+        );
+        assert!(f.paint()[0].contains("row 5/41 · view 3–38"));
         assert_eq!(f.grabs.load(Ordering::SeqCst), 0);
     }
 }
@@ -754,11 +828,10 @@ async fn a_release_on_a_row_selects_it_and_the_press_focuses_the_table() {
     f.untouched();
 }
 
-/// A scrolled viewport may leave the cursor off screen, as in the oracle:
-/// a dialog keeps it; moving the cursor, rebuilt rows, a shrinking table
-/// or closed details bring the cursor back or clamp.
+/// Dialogs and local moves keep the scrolled viewport. Rebuilt rows and
+/// changes in table height still keep the same release in sight.
 #[tokio::test]
-async fn a_scrolled_viewport_returns_to_the_cursor_as_the_oracle_does() {
+async fn a_scrolled_viewport_keeps_the_cursor_through_relayout() {
     let mut f = big(false).await;
     let y = f.header();
     let wheel = |f: &mut Fixture, notches: usize, first: &str| {
@@ -773,8 +846,8 @@ async fn a_scrolled_viewport_returns_to_the_cursor_as_the_oracle_does() {
     f.press(KeyCode::Esc);
     assert_eq!(f.first_position(), "6", "a dialog keeps the viewport");
     f.press(KeyCode::Char('j'));
-    assert_eq!(f.first_position(), "2", "the cursor's row scrolls in");
-    assert_eq!(f.details().as_deref(), Some("BIG0318"));
+    assert_eq!(f.first_position(), "6", "the next row is already visible");
+    assert_eq!(f.details().as_deref(), Some("BIG0313"));
     f.press(KeyCode::Char('g'));
     wheel(&mut f, 2, "5");
     f.press(KeyCode::Char('s'));
@@ -786,15 +859,17 @@ async fn a_scrolled_viewport_returns_to_the_cursor_as_the_oracle_does() {
         f.screen.backend_mut().resize(WIDTH, height);
         let state = f.state();
         assert!(
-            state.starts_with(&format!("first=1/BIG0319 last={last}/")),
+            state.starts_with(&format!("first=1/BIG0319 last={last}/"))
+                && state.contains("visible_cursor=5/BIG0315 detail=BIG0315"),
             "{height}: {state}"
         );
+        assert!(f.paint()[0].contains(&format!("row 5/41 · view 1–{last}")));
     }
     wheel(&mut f, 1, "3");
     f.press(KeyCode::Enter);
     let state = f.state();
     assert!(
-        state.starts_with("first=1/BIG0319 last=41/BIG0279 visible_cursor=1/BIG0319 detail=-"),
+        state.starts_with("first=1/BIG0319 last=41/BIG0279 visible_cursor=5/BIG0315 detail=-"),
         "{state}"
     );
     f.press(KeyCode::Enter);
@@ -852,9 +927,10 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     assert!(open(&mut f), "the wheel leaves the dropdown open");
     let wheeled = f.state();
     assert!(
-        wheeled.starts_with("first=3/BIG0317 last=32/BIG0288 visible_cursor=- detail=BIG0319"),
+        wheeled.starts_with("first=3/BIG0317 last=32/BIG0288 visible_cursor=- detail=BIG0317"),
         "{wheeled}"
     );
+    assert!(f.paint()[0].contains("row 3/41 · view 3–32"));
     f.pointer(Down(Left), 20, 24);
     assert!(!open(&mut f), "a press on the table closes the dropdown");
     assert!(
@@ -864,7 +940,11 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
         "and focuses the table"
     );
     f.pointer(Up(Left), 20, 24);
-    assert_eq!(f.state(), wheeled, "its release does nothing");
+    assert_eq!(
+        f.state(),
+        "first=3/BIG0317 last=32/BIG0288 visible_cursor=3/BIG0317 detail=BIG0317 limit=41 of 320",
+        "focus shows the wheel's cursor; the release does nothing"
+    );
     f.click(20, y + 17); // 17th visible row, position 19 after the wheel.
     let clicked = f.state();
     assert!(
@@ -874,12 +954,10 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     f.untouched();
 }
 
-/// A key the cursor cannot follow keeps a scrolled viewport, as in the
-/// oracle: Up, k, g and Home on the first row, Down, j, G, End and a pick
-/// on the last. Page keys, half pages and clearing the picks bring the
-/// cursor's row into view even there.
+/// Keyboard movement, paging and picks start at the wheel's visible edge
+/// and stop at the first and last row.
 #[tokio::test]
-async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
+async fn keyboard_actions_follow_the_wheeled_cursor_at_both_ends() {
     use MouseEventKind::{ScrollDown, ScrollUp};
     let mut f = big(false).await;
     let y = f.header();
@@ -892,7 +970,13 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
     };
     let ctrl = |c| Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
     wheel(&mut f, ScrollDown, 1, "3");
+    f.press(KeyCode::Char('k'));
+    assert!(
+        f.state()
+            .starts_with("first=2/BIG0318 last=37/BIG0283 visible_cursor=2/BIG0318 detail=BIG0318")
+    );
     for code in [
+        KeyCode::Up,
         KeyCode::Char('k'),
         KeyCode::Up,
         KeyCode::Char('g'),
@@ -901,24 +985,44 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
         f.press(code);
         let state = f.state();
         assert!(
-            state.starts_with("first=3/BIG0317 last=38/BIG0282 visible_cursor=- detail=BIG0319"),
+            state.starts_with(
+                "first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319 detail=BIG0319"
+            ),
             "{code:?}: {state}"
         );
     }
-    for page in [key(KeyCode::PageUp), ctrl('u'), key(KeyCode::Char('A'))] {
+    for page in [key(KeyCode::PageUp), ctrl('u')] {
+        wheel(&mut f, ScrollDown, 1, "3");
         f.app.event(page.clone()).unwrap();
         let state = f.state();
         assert!(
             state.starts_with("first=1/BIG0319 last=36/BIG0284 visible_cursor=1/BIG0319"),
             "{page:?}: {state}"
         );
-        wheel(&mut f, ScrollDown, 1, "3");
     }
+    wheel(&mut f, ScrollDown, 1, "3");
+    f.press(KeyCode::Char('A'));
+    assert!(
+        f.state()
+            .starts_with("first=1/BIG0319 last=36/BIG0284 visible_cursor=3/BIG0317 detail=BIG0317")
+    );
 
     f.press(KeyCode::Char('G'));
     assert_eq!(f.first_position(), "6");
     wheel(&mut f, ScrollUp, 1, "4");
+    assert!(
+        f.state().starts_with(
+            "first=4/BIG0316 last=39/BIG0281 visible_cursor=39/BIG0281 detail=BIG0281"
+        )
+    );
+    f.press(KeyCode::Char('j'));
+    assert!(
+        f.state().starts_with(
+            "first=5/BIG0315 last=40/BIG0280 visible_cursor=40/BIG0280 detail=BIG0280"
+        )
+    );
     for code in [
+        KeyCode::Down,
         KeyCode::Char('j'),
         KeyCode::Down,
         KeyCode::Char('G'),
@@ -927,32 +1031,39 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
         f.press(code);
         let state = f.state();
         assert!(
-            state.starts_with("first=4/BIG0316 last=39/BIG0281 visible_cursor=- detail=BIG0279"),
+            state.starts_with(
+                "first=6/BIG0314 last=41/BIG0279 visible_cursor=41/BIG0279 detail=BIG0279"
+            ),
             "{code:?}: {state}"
         );
     }
     for page in [key(KeyCode::PageDown), ctrl('d')] {
+        wheel(&mut f, ScrollUp, 1, "4");
         f.app.event(page.clone()).unwrap();
         let state = f.state();
         assert!(
             state.starts_with("first=6/BIG0314 last=41/BIG0279 visible_cursor=41/BIG0279"),
             "{page:?}: {state}"
         );
-        wheel(&mut f, ScrollUp, 1, "4");
     }
 
     // A pick on the last row repaints it in place. Picking shows the
-    // selection line, and the shorter table brings the cursor back.
+    // selection line, and the shorter table keeps the cursor visible.
     f.press(KeyCode::Char('+'));
     f.press(KeyCode::Char('G'));
     assert_eq!(f.first_position(), "26");
     wheel(&mut f, ScrollUp, 5, "16");
+    assert_eq!(f.details().as_deref(), Some("BIG0269"));
+    f.press(KeyCode::End);
     f.press(KeyCode::Char(' '));
     assert!(f.paint().iter().any(|l| l.contains("1 picked")));
     assert_eq!(f.first_position(), "28");
     wheel(&mut f, ScrollUp, 5, "18");
+    assert_eq!(f.details().as_deref(), Some("BIG0269"));
+    f.press(KeyCode::End);
     f.press(KeyCode::Char(' '));
-    assert_eq!(f.first_position(), "18", "unpicked in place");
+    assert_eq!(f.first_position(), "26", "unpicked in place");
+    assert_eq!(f.details().as_deref(), Some("BIG0259"));
 
     // A half page, and a pick that steps the cursor, first show the row
     // the cursor leaves, then its new row.
@@ -961,7 +1072,9 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
     f.app.event(ctrl('d')).unwrap();
     let state = f.state();
     assert!(
-        state.starts_with("first=1/BIG0319 last=36/BIG0284 visible_cursor=19/BIG0301"),
+        state.starts_with(
+            "first=21/BIG0299 last=56/BIG0264 visible_cursor=39/BIG0281 detail=BIG0281"
+        ),
         "{state}"
     );
     f.press(KeyCode::Char('g'));
@@ -970,7 +1083,9 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
     f.press(KeyCode::Char(' '));
     let state = f.state();
     assert!(
-        state.starts_with("first=2/BIG0318 last=35/BIG0285 visible_cursor=3/BIG0317"),
+        state.starts_with(
+            "first=11/BIG0309 last=44/BIG0276 visible_cursor=12/BIG0308 detail=BIG0308"
+        ),
         "{state}"
     );
     f.press(KeyCode::Char('A'));
@@ -980,8 +1095,8 @@ async fn a_move_the_cursor_cannot_make_keeps_a_scrolled_viewport() {
 /// A full page scrolls the view a page and then moves the cursor, from a
 /// wheel-scrolled view as from the cursor's own; a half page only follows
 /// the cursor. Rows rebuilt from scratch start again from the top and show
-/// the cursor; rows repainted in place keep the view. The positions are the
-/// wire probe's at 81 rows, keyed by row and release.
+/// the cursor; rows repainted in place keep the view. Use the wire probe's
+/// 81 rows with the wheel keeping the cursor in sight.
 #[tokio::test]
 async fn a_page_scrolls_the_view_and_rebuilt_rows_start_from_the_top() {
     let mut f = big(false).await;
@@ -1085,22 +1200,23 @@ async fn a_page_scrolls_the_view_and_rebuilt_rows_start_from_the_top() {
     expect(
         &mut f,
         "a shrinks",
-        "first=1/BIG0319 last=34/BIG0286 visible_cursor=1/BIG0319",
+        "first=11/BIG0309 last=44/BIG0276 visible_cursor=11/BIG0309 detail=BIG0309",
     );
     tap(&mut f, KeyCode::Char('A'));
+    tap(&mut f, KeyCode::Char('g'));
     tap(&mut f, KeyCode::Char(' '));
     wheel(&mut f, 5);
     tap(&mut f, KeyCode::Char('a'));
     expect(
         &mut f,
         "a in place",
-        "first=11/BIG0309 last=44/BIG0276 visible_cursor=- detail=BIG0318",
+        "first=11/BIG0309 last=44/BIG0276 visible_cursor=11/BIG0309 detail=BIG0309",
     );
     tap(&mut f, KeyCode::Char('A'));
     expect(
         &mut f,
         "A",
-        "first=1/BIG0319 last=36/BIG0284 visible_cursor=2/BIG0318 detail=BIG0318",
+        "first=1/BIG0319 last=36/BIG0284 visible_cursor=11/BIG0309 detail=BIG0309",
     );
     f.untouched();
 }

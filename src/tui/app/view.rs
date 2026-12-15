@@ -27,7 +27,8 @@ pub(super) struct Chrome {
     details: Vec<Line<'static>>,
     summary: Line<'static>,
     chips: Line<'static>,
-    header: Line<'static>,
+    heading: Option<String>,
+    up_next_ready: Option<usize>,
     show_status: Line<'static>,
     picks: Picks,
     copy: bool,
@@ -318,7 +319,6 @@ impl App {
             .unwrap_or_default();
 
         let (copy, open) = self.link_availability();
-        let row_position = (!self.rows.is_empty()).then_some((self.cursor + 1, self.rows.len()));
         let show_status = if self.rows.library_hidden_dominant()
             && !self.session.on_splash()
             && self.session.failed().is_none()
@@ -354,17 +354,8 @@ impl App {
         Chrome {
             pane,
             details,
-            header: lines::header_line(
-                self.width(),
-                self.session.on_splash(),
-                heading.as_deref(),
-                self.jobs.probe_error.as_deref(),
-                self.jobs.indexers,
-                self.rows.library.as_deref(),
-                self.jobs.rescanning,
-                row_position,
-                up_next_ready,
-            ),
+            heading,
+            up_next_ready,
             chips: self.chips(),
             show_status,
             summary: self.summary(),
@@ -377,6 +368,7 @@ impl App {
         &self,
         chrome: &Chrome,
         bottom: &Bottom,
+        header: Line<'static>,
         use_view: impl FnOnce(&View<'_>) -> R,
     ) -> R {
         let req = self.session.request();
@@ -411,7 +403,7 @@ impl App {
             covered,
             focus: self.controls.focus(),
             body,
-            header: chrome.header.clone(),
+            header,
             chips: chrome.chips.clone(),
             show_status: chrome.show_status.clone(),
             summary: chrome.summary.clone(),
@@ -452,9 +444,25 @@ impl App {
         };
         self.chrome_dirty = false;
         let bottom = self.bottom(&chrome.picks);
-        let plan = self.with_view(&chrome, &bottom, |v| v.measure(frame.area()));
-        self.scroll
+        // The header occupies one row regardless of its text. Fit the range
+        // only after measuring and settling this frame's actual body.
+        let plan = self.with_view(&chrome, &bottom, Line::default(), |v| {
+            v.measure(frame.area())
+        });
+        let visible = self
+            .scroll
             .frame(plan.table_body_rows, self.rows.len(), self.cursor);
+        let header = lines::header_line(
+            self.width(),
+            self.session.on_splash(),
+            chrome.heading.as_deref(),
+            self.jobs.probe_error.as_deref(),
+            self.jobs.indexers,
+            self.rows.library.as_deref(),
+            self.jobs.rescanning,
+            lines::row_position(self.cursor, self.rows.len(), visible),
+            chrome.up_next_ready,
+        );
         self.controls.update_viewport(Viewport {
             table: self.table_visible(),
             table_rows: plan.table_body_rows,
@@ -464,7 +472,7 @@ impl App {
             status_rows: usize::from(plan.status.height.saturating_sub(1)),
             status_max_scroll: plan.status_max_scroll,
         });
-        let (results, dropdown) = self.with_view(&chrome, &bottom, |v| {
+        let (results, dropdown) = self.with_view(&chrome, &bottom, header, |v| {
             let plan = layout::render(frame, v);
             let table = matches!(v.body, Body::Table { .. });
             (

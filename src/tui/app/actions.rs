@@ -194,8 +194,8 @@ impl App {
     }
 
     /// Pointer input on the results table as last drawn, where no dialog,
-    /// dropdown or notice covers it, as the oracle's table takes it. The
-    /// wheel scrolls the viewport alone, an open dropdown staying open. A
+    /// dropdown or notice covers it. The wheel keeps the cursor visible
+    /// without changing focus or dismissing an open dropdown. A
     /// left press focuses the table; its release on a row's cells moves the
     /// cursor there or, on the cursor's row, toggles the details. A press
     /// that closes a dropdown ends there: its release does nothing. The
@@ -248,7 +248,13 @@ impl App {
                 } else {
                     WHEEL_ROWS
                 };
-                self.scroll.scroll(rows, self.rows.len(), self.cursor);
+                // An outstanding press no longer identifies the same row.
+                self.pressed = false;
+                let cursor = self.scroll.wheel(rows, self.rows.len(), self.cursor);
+                if cursor != self.cursor {
+                    self.set_cursor(cursor);
+                    self.chrome_dirty = true;
+                }
             }
             _ => {}
         }

@@ -1,9 +1,9 @@
-//! Where the results table is scrolled, kept as the reference's table keeps
-//! it: the view moves only when told to. A cursor that moves is shown at the
-//! next frame, laid out for that frame; a cursor that cannot move leaves the
-//! view alone. The wheel and a full page scroll the view itself. Rows rebuilt
-//! from scratch start again from the top, then show the cursor, and a table
-//! that shrinks shows it too.
+//! Cursor moves reveal the new row at the next frame. The wheel and a full
+//! page scroll the view itself, but only the wheel pins an overtaken cursor
+//! to the nearest visible edge. Rebuilt rows start from the top and reveal
+//! the cursor, and a table that shrinks reveals it too.
+
+use std::ops::Range;
 
 /// The first row on screen, and how the next frame moves it.
 #[derive(Clone, Debug, Default)]
@@ -46,17 +46,21 @@ impl RowScroll {
         self.top = self.top.saturating_add_signed(delta).min(last);
     }
 
-    /// Lay out a frame of `visible` body rows out of `len`; returns the
-    /// first row to draw.
-    pub(super) fn frame(&mut self, visible: usize, len: usize, cursor: usize) -> usize {
-        let visible = visible.max(1);
+    /// Scroll the viewport and return the nearest visible cursor position.
+    pub(super) fn wheel(&mut self, delta: isize, len: usize, cursor: usize) -> usize {
+        self.scroll(delta, len, cursor);
+        cursor.clamp(self.top, self.top + self.rows.saturating_sub(1))
+    }
+
+    /// Settle the viewport and report the rows actually drawn this frame.
+    pub(super) fn frame(&mut self, visible: usize, len: usize, cursor: usize) -> Range<usize> {
         if visible < self.rows {
             self.reveal = true;
         }
-        self.rows = visible;
+        self.rows = visible.max(1);
         self.settle(cursor);
-        self.top = self.top.min(len.saturating_sub(visible));
-        self.top
+        self.top = self.top.min(len.saturating_sub(self.rows));
+        self.top..(self.top + visible).min(len)
     }
 
     /// A reveal still pending happens before anything else moves the view.
