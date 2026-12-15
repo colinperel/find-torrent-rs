@@ -128,8 +128,18 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     })
     .unwrap();
     assert!(row(term.backend().buffer(), 1).contains("/  search — Enter runs it"));
+    let splash = term.backend().buffer();
+    assert_eq!(row(splash, 3).trim(), "██████   ██████");
+    assert_eq!(row(splash, 4).trim(), "██         ██      find-torrent");
     assert_eq!(
-        row(term.backend().buffer(), 3).trim(),
+        row(splash, 5).trim(),
+        "█████      ██      search prowlarr · pick releases · hand them back"
+    );
+    for y in [6, 7] {
+        assert_eq!(row(splash, y).trim(), "██         ██");
+    }
+    assert_eq!(
+        row(splash, 9).trim(),
         "✓ prowlarr ok · 2 indexers · library scanning…"
     );
     // TestBackend skips the cell a wide glyph covers, so a stale splash

@@ -6,6 +6,7 @@ use super::{
 use crate::formatting::{cell_len, cell_spans, printable, terminal_text};
 use crate::tui::{
     footer::{Hint, fit},
+    lines::splash_logo,
     presentation::{
         ACCENT, BOLD, ERROR, MUTED, REVERSED, TuiWidth, color_style, draw_line, ellipsize_line,
         line_width, scrollbar, wrap_text,
@@ -749,6 +750,13 @@ pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
             }
             let mut available = inset(plan.body, 1, 0);
             take_top(&mut available, 1);
+            if view.splash {
+                // The app has already wrapped the pane to its inner width.
+                let spare = usize::from(available.height).saturating_sub(lines.len());
+                for line in splash_logo(usize::from(available.width), spare) {
+                    draw_line(buf, take_top(&mut available, 1), &line, no_color);
+                }
+            }
             for line in lines {
                 if available.is_empty() {
                     break;

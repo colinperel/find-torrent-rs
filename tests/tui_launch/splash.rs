@@ -241,8 +241,14 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
             assert!(painted.contains("Ctrl+R history"), "{case}");
             assert!(painted.contains("Esc/Ctrl+G back"), "{case}");
             assert!(painted.contains("Up Next off"), "{case}");
-            assert!(!painted.contains('█'), "{case}");
-            if height < 16 {
+            if height >= 24 {
+                assert!(painted.contains("██████   ██████"), "{case}");
+                assert!(painted.contains("hand them back"), "{case}");
+            } else if height == 16 {
+                assert!(painted.contains("█▀▀ ▀█▀"), "{case}");
+                assert!(painted.contains("alpha"), "{case}");
+            } else {
+                assert!(!painted.contains('█'), "{case}");
                 assert!(
                     !painted.contains("hand them back"),
                     "branding gives way: {case}"
