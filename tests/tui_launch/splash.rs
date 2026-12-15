@@ -130,6 +130,8 @@ async fn up_next_is_offered_only_when_it_can_open_and_otherwise_says_why() {
     let shows = root.path().join("TV Shows");
     std::fs::create_dir_all(shows.join("Alpha")).unwrap();
     std::fs::write(shows.join("Alpha/Alpha S01E01.mkv"), []).unwrap();
+    let empty = root.path().join("Empty TV");
+    std::fs::create_dir_all(&empty).unwrap();
     let cases = [
         (
             None,
@@ -145,6 +147,11 @@ async fn up_next_is_offered_only_when_it_can_open_and_otherwise_says_why() {
             Some(tvmaze.clone()),
             Some(root.path().join("missing")),
             "Up Next off — TV library is not readable",
+        ),
+        (
+            Some(tvmaze.clone()),
+            Some(empty),
+            "Up Next off — TV library has no series folders",
         ),
         (
             Some(tvmaze),
@@ -164,6 +171,16 @@ async fn up_next_is_offered_only_when_it_can_open_and_otherwise_says_why() {
         if !expected.starts_with("Ctrl+N") {
             assert!(!painted.contains("Ctrl+N"), "{expected}: {painted}");
             assert!(!painted.contains("check running shows"), "{painted}");
+        }
+        if expected.contains("TV library ") {
+            // Set up but unusable: Ctrl+N still explains itself.
+            app.event(Event::Key(KeyEvent::new(
+                KeyCode::Char('n'),
+                KeyModifiers::CONTROL,
+            )))
+            .unwrap();
+            let explained = paint(&mut app, &mut screen);
+            assert!(explained.contains("Up Next needs"), "{explained}");
         }
     }
 }

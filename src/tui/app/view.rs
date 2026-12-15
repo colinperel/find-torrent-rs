@@ -248,42 +248,39 @@ impl App {
         };
         self.table = Some(t.prepare(self.width()));
     }
-    /// Up Next opens with TVmaze on and a scanned TV library.
-    fn up_next_cue(&self, ready: Option<usize>) -> lines::UpNextCue {
-        let tv_configured = self.settings.tv_dir.is_some();
-        let has_episodes = self
-            .rows
-            .library
-            .as_ref()
-            .is_some_and(|l| l.episodes().is_some());
-        let scanning = self.rows.library.is_none() || self.jobs.rescanning;
+    /// Up Next is set up with TVmaze on and a TV library, and opens once
+    /// that library is scanned and has series folders.
+    pub(super) fn up_next_cue(&self) -> lines::UpNextCue {
+        let library = self.rows.library.as_ref();
+        let episodes = library.and_then(|l| l.episodes());
         if self.settings.tvmaze_url.is_none() {
             lines::UpNextCue::Off("TVmaze is disabled")
-        } else if scanning && (tv_configured || has_episodes) {
-            lines::UpNextCue::AfterScan
-        } else if has_episodes {
-            lines::UpNextCue::Offer(ready)
-        } else if tv_configured {
-            lines::UpNextCue::Off("TV library is not readable")
-        } else {
+        } else if self.settings.tv_dir.is_none() && episodes.is_none() {
             lines::UpNextCue::Off("no TV library configured")
+        } else if library.is_none() || self.jobs.rescanning {
+            lines::UpNextCue::AfterScan
+        } else if episodes.is_none() {
+            lines::UpNextCue::Unusable("TV library is not readable")
+        } else if episodes.is_some_and(|e| e.series().is_empty()) {
+            lines::UpNextCue::Unusable("TV library has no series folders")
+        } else {
+            lines::UpNextCue::Offer(self.workflows.up_next_ready_count(
+                library,
+                self.rows.clock_today(),
+                self.session.request().indexer.as_deref(),
+            ))
         }
     }
     fn chrome(&self) -> Chrome {
         let req = self.session.request();
         let f = self.filters.live();
         let width = self.width().saturating_sub(2).max(1);
-        let up_next_ready = self.workflows.up_next_ready_count(
-            self.rows.library.as_ref(),
-            self.rows.clock_today(),
-            self.session.request().indexer.as_deref(),
-        );
         let pane = match self.session.state() {
             SessionState::Idle(_) => lines::splash_text(&lines::Splash {
                 probe_error: self.jobs.probe_error.as_deref(),
                 indexer_count: self.jobs.indexers,
                 library: self.rows.library.as_deref(),
-                up_next: self.up_next_cue(up_next_ready),
+                up_next: self.up_next_cue(),
                 // A dialog over the splash (the filtered history picker
                 // above all) must not show unrelated queries behind it.
                 recent: if self.settings.history && !self.workflows.is_open() {
@@ -345,6 +342,11 @@ impl App {
                 .show_status(width)
                 .map_or_else(Line::default, |status| Line::raw(status.to_string()))
         };
+        let up_next_ready = self.workflows.up_next_ready_count(
+            self.rows.library.as_ref(),
+            self.rows.clock_today(),
+            self.session.request().indexer.as_deref(),
+        );
         let heading = (!self.session.on_splash()).then(|| {
             lines::results_heading(
                 f.sort_order,

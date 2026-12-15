@@ -674,7 +674,9 @@ pub enum UpNextCue {
     Offer(Option<usize>),
     /// It opens once the library scan lands.
     AfterScan,
-    /// It cannot open, for this reason.
+    /// It is set up but cannot open, for this reason; Ctrl+N says why.
+    Unusable(&'static str),
+    /// It is not set up, for this reason; Ctrl+N does nothing.
     Off(&'static str),
 }
 
@@ -748,7 +750,9 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
             )),
         ]),
         UpNextCue::AfterScan => Line::styled("Up Next — opens after the library scan", MUTED),
-        UpNextCue::Off(reason) => Line::styled(format!("Up Next off — {reason}"), MUTED),
+        UpNextCue::Unusable(reason) | UpNextCue::Off(reason) => {
+            Line::styled(format!("Up Next off — {reason}"), MUTED)
+        }
     });
     lines.push(Line::from(vec![
         key("Esc"),
