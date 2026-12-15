@@ -391,7 +391,9 @@ async fn overlapping_listing_cancels_replacement_mark_without_disturbing_active_
     driver.press(Esc);
     let restored = driver.paint();
     assert!(query(&restored).contains("alpha"), "{restored}");
-    assert!(!restored.contains('▪'), "{restored}");
+    // The applied pick stays marked until its running batch finishes,
+    // as it would without the replacement.
+    assert!(row(&restored, "Overlap.Film").contains('▪'), "{restored}");
 
     // Active grab is preserved: `d` opens progress rather than failing on stale marks.
     driver.press_char('d');
@@ -402,8 +404,9 @@ async fn overlapping_listing_cancels_replacement_mark_without_disturbing_active_
     let done = driver
         .until("grab finished", |s| s.contains("✓ 1 grabbed"))
         .await;
-    assert!(!done.contains("picks cleared"), "{done}");
-    assert!(row(&done, "Overlap.Film").contains('✓'), "{done}");
+    let finished = row(&done, "Overlap.Film");
+    assert!(finished.contains('✓') && !finished.contains('▪'), "{done}");
+    assert!(!done.contains("picked"), "{done}");
     assert_eq!(fake.posts(), [post(1, "overlap-1")]);
     search_hold.release();
 }

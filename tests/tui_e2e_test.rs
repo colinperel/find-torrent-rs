@@ -205,8 +205,7 @@ async fn replacement_clears_marks_and_cancel_restores_cached_request() {
     assert!(query(&restored).contains("movie"));
     assert!(restored.contains("Movies (2000)"));
     assert!(restored.contains("3 of 5"));
-    driver.press_char(' ');
-    assert!(row(&driver.paint(), "Flagged.Film").contains('▪'));
+    assert!(row(&restored, "Flagged.Film").contains('▪'), "{restored}");
     hold.release();
     let after = driver.settle(Duration::from_millis(250)).await;
     assert!(row(&after, "Flagged.Film").contains('▪'));

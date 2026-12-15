@@ -258,7 +258,7 @@ async fn cancelling_partial_replacement_discards_marks_and_group_overrides_when_
 }
 
 #[tokio::test]
-async fn failed_replacement_restores_without_stale_marks_and_allows_cursor_grab() {
+async fn failed_replacement_restores_the_applied_pick_for_grab() {
     let fake = FakeProwlarr::start().await;
     let mut driver = TuiDriver::builder(&fake.url)
         .query("movie")
@@ -276,11 +276,18 @@ async fn failed_replacement_restores_without_stale_marks_and_allows_cursor_grab(
     let restored = driver.paint();
     assert!(query(&restored).contains("movie"), "{restored}");
     assert!(restored.contains("3 of 5"), "{restored}");
-    assert!(!restored.contains('▪'), "{restored}");
+    assert!(row(&restored, "Flagged.Film").contains('▪'), "{restored}");
 
     driver.press_char('d');
     let confirm = driver.paint();
     assert!(confirm.contains("Grab 1 release?"), "{confirm}");
+    assert!(
+        confirm.contains("│   1  Flagged.Film")
+            && !confirm
+                .lines()
+                .any(|line| line.contains('│') && line.contains("SECOND")),
+        "{confirm}"
+    );
     assert!(
         !confirm.contains("picked listings unavailable"),
         "{confirm}"
