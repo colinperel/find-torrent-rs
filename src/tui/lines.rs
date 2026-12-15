@@ -719,6 +719,7 @@ pub enum UpNextCue {
 }
 
 pub struct Splash<'a> {
+    pub focus: super::layout::Focus,
     pub probe_error: Option<&'a str>,
     pub indexer_count: Option<usize>,
     pub library: Option<&'a LibraryScan>,
@@ -744,11 +745,14 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
         ));
     }
     let mut status = Line::default();
-    if splash.probe_error.is_some() {
+    use super::layout::Focus;
+    if splash.probe_error.is_some() && splash.focus == Focus::Pane {
         status.push_span(key("r"));
         status.push_span(label(" retries · ".into()));
         status.push_span(key("/"));
         status.push_span(label(" edit query anyway".into()));
+    } else if splash.probe_error.is_some() {
+        status.push_span(label("indexers unavailable".into()));
     } else if let Some(count) = splash.indexer_count {
         status.push_span(Span::styled("✓ ", SUCCESS));
         status.push_span(label(format!(
@@ -778,14 +782,18 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
         UpNextCue::Off(reason) => Line::styled(format!("Up Next off — {reason}"), MUTED),
     });
     // Not Esc: over legacy SSH an Esc then b can arrive as Alt+b.
-    lines.push(Line::from(vec![
-        key("Ctrl+G"),
-        label(" then ".into()),
-        key("b"),
-        label(" browse a category · ".into()),
-        key("?"),
-        label(" help".into()),
-    ]));
+    if matches!(splash.focus, Focus::Query | Focus::Pane) {
+        let mut browse = Line::default();
+        if splash.focus == Focus::Query {
+            browse.push_span(key("Ctrl+G"));
+            browse.push_span(label(" then ".into()));
+        }
+        browse.push_span(key("b"));
+        browse.push_span(label(" browse a category · ".into()));
+        browse.push_span(key("?"));
+        browse.push_span(label(" help".into()));
+        lines.push(browse);
+    }
     if !splash.recent.is_empty() {
         lines.push(Line::default());
         lines.push(Line::styled("Recent searches", BOLD));

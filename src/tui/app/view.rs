@@ -287,6 +287,7 @@ impl App {
         let width = self.width().saturating_sub(2).max(1);
         let pane = match self.session.state() {
             SessionState::Idle(_) => lines::splash_text(&lines::Splash {
+                focus: self.controls.focus(),
                 probe_error: self.jobs.probe_error.as_deref(),
                 indexer_count: self.jobs.indexers,
                 library: self.rows.library.as_deref(),

@@ -112,6 +112,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     ];
     let mut term = Terminal::new(TestBackend::new(80, 25)).unwrap();
     let splash_pane = lines::splash_text(&lines::Splash {
+        focus: Focus::Query,
         probe_error: None,
         indexer_count: Some(2),
         library: None,

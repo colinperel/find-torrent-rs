@@ -239,10 +239,8 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
             }
             assert!(painted.contains("library check off"), "{case}");
             assert!(painted.contains("search — Enter runs it"), "{case}");
-            assert!(
-                painted.contains("Ctrl+G then b browse a category"),
-                "{case}"
-            );
+            assert!(painted.contains("b browse a category"), "{case}");
+            assert_eq!(painted.contains("Ctrl+G then b"), !failed, "{case}");
             assert!(painted.contains("Up Next off"), "{case}");
             if height >= 24 {
                 assert!(painted.contains("██████   ██████"), "{case}");
@@ -258,10 +256,6 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
                 );
             }
             if height >= 24 {
-                assert!(
-                    painted.contains("Ctrl+G then b browse a category"),
-                    "{case}"
-                );
                 assert!(painted.contains("gamma"), "{case}");
             }
             // NO_COLOR: meaning survives as text, with no colour on any cell.

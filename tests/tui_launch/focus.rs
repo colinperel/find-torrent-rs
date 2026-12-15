@@ -292,6 +292,7 @@ async fn a_failed_probe_leaves_a_query_being_typed_on_the_splash() {
         let painted = paint(&mut app, &mut screen);
         if draft {
             assert!(query_line(&painted).contains("studyr"), "{painted}");
+            assert!(!painted.contains("r retries"), "{painted}");
             assert_eq!(wire.probes.load(Ordering::SeqCst), 1);
         } else {
             assert!(!query_line(&painted).contains("dyr"), "{painted}");
