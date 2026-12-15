@@ -264,11 +264,7 @@ impl App {
         } else if episodes.is_some_and(|e| e.series().is_empty()) {
             lines::UpNextCue::Unusable("TV library has no series folders")
         } else {
-            lines::UpNextCue::Offer(self.workflows.up_next_ready_count(
-                library,
-                self.rows.clock_today(),
-                self.session.request().indexer.as_deref(),
-            ))
+            lines::UpNextCue::Offer
         }
     }
     fn chrome(&self) -> Chrome {

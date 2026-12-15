@@ -670,8 +670,8 @@ pub fn details_text(
 /// dialog can open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpNextCue {
-    /// Ctrl+N opens it; the ready count once a check has run.
-    Offer(Option<usize>),
+    /// Ctrl+N opens it; the header carries the ready count.
+    Offer,
     /// It opens once the library scan lands.
     AfterScan,
     /// It is set up but cannot open, for this reason; Ctrl+N says why.
@@ -742,20 +742,18 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
         label(" back".into()),
     ]));
     lines.push(match splash.up_next {
-        UpNextCue::Offer(ready) => Line::from(vec![
+        UpNextCue::Offer => Line::from(vec![
             key("Ctrl+N"),
-            label(ready.map_or_else(
-                || " Up Next — check running shows".into(),
-                |ready| format!(" Up Next — {} ready", grouped(ready)),
-            )),
+            label(" Up Next — check running shows".into()),
         ]),
         UpNextCue::AfterScan => Line::styled("Up Next — opens after the library scan", MUTED),
         UpNextCue::Unusable(reason) | UpNextCue::Off(reason) => {
             Line::styled(format!("Up Next off — {reason}"), MUTED)
         }
     });
+    // Not Esc: over legacy SSH an Esc then b can arrive as Alt+b.
     lines.push(Line::from(vec![
-        key("Esc"),
+        key("Ctrl+G"),
         label(" then ".into()),
         key("b"),
         label(" browse a category · ".into()),

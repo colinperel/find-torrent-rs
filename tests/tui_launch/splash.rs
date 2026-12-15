@@ -118,6 +118,15 @@ async fn recent_queries_show_newest_first_bounded_sanitized_and_only_with_histor
                 .unwrap()
                 .contains("typed")
         );
+        // The advertised browse path: Ctrl+G leaves the query, b browses.
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char('g'),
+            KeyModifiers::CONTROL,
+        )))
+        .unwrap();
+        app.event(key(KeyCode::Char('b'))).unwrap();
+        let browsing = paint(&mut app, &mut screen);
+        assert!(browsing.contains("pick category"), "{browsing}");
     }
 }
 
@@ -225,7 +234,10 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
                 );
             }
             if height >= 24 {
-                assert!(painted.contains("b browse a category"), "{case}");
+                assert!(
+                    painted.contains("Ctrl+G then b browse a category"),
+                    "{case}"
+                );
                 assert!(painted.contains("gamma"), "{case}");
             }
             // NO_COLOR: meaning survives as text, with no colour on any cell.
