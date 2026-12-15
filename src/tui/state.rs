@@ -12,10 +12,10 @@ use crate::client::{IndexerAnswer, MergedSearch};
 use crate::formatting::{ellipsize, terminal_text};
 use crate::models::{
     ContentKey, IndexerRef, InvalidToken, Magnitude, ParsedRows, ProtocolFilter, Release,
-    ReleaseProtocol, SortOrder, default_sort_order, nonnegative_int, size_to_bytes_with,
+    ReleaseProtocol, SortOrder, nonnegative_int, size_to_bytes_with,
 };
 use crate::python::python_strip;
-use crate::results::{LaunchFilters, Suspicion};
+use crate::results::{LaunchFilters, Suspicion, effective_sort};
 use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, query_kind};
 use crate::tui::presentation::AnalyzedTitle;
 
@@ -122,9 +122,11 @@ impl TuiFilters {
         if !self.kind_explicit {
             self.kind = query_kind(&request.query);
         }
-        if !self.sort_explicit {
-            self.sort_order = default_sort_order(self.protocol_filter, request.browse);
-        }
+        self.sort_order = effective_sort(
+            self.sort_explicit.then_some(self.sort_order),
+            self.protocol_filter,
+            request.browse,
+        );
     }
 
     /// Copy every local filter but the season one, which follows the query.

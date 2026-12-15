@@ -13,7 +13,8 @@ use crate::formatting::grouped;
 use crate::library::LibraryScan;
 use crate::models::{ContentKey, Magnitude, Release};
 use crate::results::{
-    ExclusionReason, Filters, ListingFacts, Overlays, Suspicion, filter_with_facts, suspicion,
+    ExclusionReason, Filters, ListingFacts, Overlays, Suspicion, english_first, filter_with_facts,
+    suspicion,
 };
 use crate::titles::{EncodeIdentity, Kind, KindFilter, casefold, query_season};
 use crate::tui::state::{
@@ -372,7 +373,7 @@ impl RowModel {
                     min_seeders: filters.min_seeders.clone(),
                     max_size_bytes: filters.max_size_bytes.clone(),
                     ranking: filters.ranking.clone(),
-                    prefer_english: !(outcome.request.browse || filters.sort_explicit),
+                    prefer_english: english_first(filters.sort_explicit, outcome.request.browse),
                     title_contains: filters.title_contains.clone(),
                     season: self.query_season(filters),
                     hide_suspect: filters.hide_suspect,
@@ -872,6 +873,47 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 10, 23).unwrap_or_default()
         }));
         model
+    }
+
+    #[test]
+    fn live_ranking_matches_the_launch_ranking_in_either_mode() {
+        use crate::models::ConfigDefaults;
+        use crate::results::{LaunchFilters, filter_results};
+        use crate::tui::state::ModeFilters;
+        let releases = vec![
+            release("Alpha (2024) 2160p FRENCH", "foreign", 50, None),
+            release("Beta (2024) 1080p", "english", 6, None),
+        ];
+        let (foreign, english) = ("Alpha (2024) 2160p FRENCH", "Beta (2024) 1080p");
+        // Only search's automatic sort ranks English audio first.
+        for (browse, chosen, first) in [
+            (false, None, english),
+            (true, None, foreign),
+            (false, Some(SortOrder::Quality), foreign),
+            (true, Some(SortOrder::Quality), foreign),
+        ] {
+            let flags = ConfigDefaults {
+                sort_order: chosen,
+                english_only: Some(false),
+                ..Default::default()
+            };
+            let config = ConfigDefaults::default();
+            let cli = LaunchFilters::resolve(&flags, &config, browse, true, None);
+            let kept = filter_results(&releases, &cli.filters, Overlays::default()).kept;
+            let expected: Vec<_> = kept.iter().map(|&i| releases[i].title.as_str()).collect();
+            assert_eq!(expected[0], first, "browse={browse} sort={chosen:?}");
+            // The TUI launched in the other mode, then switched to this one.
+            let launch = LaunchFilters::resolve(&flags, &config, !browse, true, None);
+            let mut modes = ModeFilters::new(TuiFilters::from_launch(&launch, false), !browse);
+            modes.switch(browse);
+            let request = SearchRequest::new("", browse, None, None);
+            modes.live_mut().derive_automatic(&request);
+            assert_eq!(modes.live().sort_order, cli.filters.sort_order);
+            let mut view = model();
+            let snapshot = SearchOutcome::new(request, releases.clone(), None);
+            view.derive(Some(snapshot), modes.live());
+            assert_eq!(titles(&view), expected, "browse={browse} sort={chosen:?}");
+        }
     }
 
     #[test]

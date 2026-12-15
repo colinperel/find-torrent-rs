@@ -217,6 +217,22 @@ impl Default for Filters {
     }
 }
 
+/// The sort that ranks results: a chosen sort is never replaced; without one
+/// the sort follows the protocol and mode.
+pub(crate) fn effective_sort(
+    chosen: Option<SortOrder>,
+    protocol: ProtocolFilter,
+    browse: bool,
+) -> SortOrder {
+    chosen.unwrap_or_else(|| crate::models::default_sort_order(protocol, browse))
+}
+
+/// Whether ranking puts English-compatible audio first. Only search's
+/// automatic sort does; a chosen sort or browse ranks exactly by the sort.
+pub(crate) fn english_first(sort_explicit: bool, browse: bool) -> bool {
+    !(sort_explicit || browse)
+}
+
 /// Resolve an explicit launch flag before its TOML default. Only a chosen
 /// sort is sticky across TUI mode changes; an implicit sort follows the mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,14 +257,12 @@ impl LaunchFilters {
             .or(config.protocol_filter)
             .unwrap_or(ProtocolFilter::Torrent);
         let sort = flags.sort_order.or(config.sort_order);
-        let sort_order =
-            sort.unwrap_or_else(|| crate::models::default_sort_order(protocol_filter, browse));
         Self {
             filters: Filters {
                 protocol_filter,
-                sort_order,
+                sort_order: effective_sort(sort, protocol_filter, browse),
                 ranking: config.ranking.clone(),
-                prefer_english: sort.is_none() && !browse,
+                prefer_english: english_first(sort.is_some(), browse),
                 min_seeders: flags
                     .min_seeders
                     .as_ref()
