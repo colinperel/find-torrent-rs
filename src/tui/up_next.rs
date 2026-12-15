@@ -33,9 +33,12 @@ use crate::airdates::{
 };
 use crate::client::ProwlarrClient;
 use crate::formatting::terminal_text;
+use crate::library::up_next::{
+    CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding,
+};
 use crate::library::{
-    CaughtUp, Ineligible, Issue, LibraryScan, ReleaseCoverage, Series, UpNextGroup,
-    UpNextSearchPlan, UpNextShow, UpNextStanding, format_episode_ranges, format_ready_summary,
+    LibraryScan, ReleaseCoverage, Series, UpNextSearchPlan, format_episode_ranges,
+    format_ready_summary,
 };
 use crate::models::{Magnitude, category_ids};
 use crate::titles::EpisodeTarget;
@@ -90,7 +93,7 @@ pub struct ShowRow {
     pub tokens: Vec<String>,
     /// Display text from the latest lookup, grab or search event.
     pub note: String,
-    pub show: UpNextShow,
+    show: UpNextShow,
     pub outcome: Option<SearchOutcome>,
     pub lookup_complete: bool,
 }

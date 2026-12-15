@@ -1,7 +1,6 @@
 //! Local movie and episode indexes, ownership checks, and aired-episode progress.
 
-mod up_next;
-pub use up_next::{CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding};
+pub(crate) mod up_next;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
