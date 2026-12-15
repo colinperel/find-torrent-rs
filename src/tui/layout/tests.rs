@@ -218,7 +218,8 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     let plan = measured.unwrap();
     let buf = term.backend().buffer();
     assert!(row(buf, plan.summary.y).contains("1 of 3 · 2 encodes folded (z) · 1 owned"));
-    assert!(row(buf, plan.body.y).contains("Res▼"));
+    assert!(row(buf, plan.body.y).contains("Res"));
+    assert!(!row(buf, plan.body.y).contains("Res▼"));
     let result_y = plan.body.y + 1;
     assert!(row(buf, result_y).contains("▪◆ ▸3 [2 encodes picked]"));
     assert!(row(buf, result_y).contains("2160p"));

@@ -2,9 +2,9 @@
 
 use super::{
     presentation::{
-        ACCENT, BOLD, ColumnLayout, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, REVERSED,
-        SELECTED_GLYPH, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING, ellipsize_line, hanging_indent,
-        line_width, release_meta, release_quality, sort_header, suspect_warning, wrap_text,
+        ACCENT, BOLD, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, REVERSED, SELECTED_GLYPH,
+        SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING, ellipsize_line, hanging_indent, line_width,
+        release_meta, release_quality, suspect_warning, wrap_text,
     },
     rows::RowModel,
     search::INDEXER_RESOLVE_TIMEOUT,
@@ -18,23 +18,26 @@ use crate::{
     formatting::{cell_len, ellipsize, grouped, human_age, human_size, terminal_text},
     library::LibraryScan,
     models::{
-        DEFAULT_MIN_SEEDERS, IndexerRef, ProtocolFilter, RESOLUTIONS, Release, SortOrder,
-        categories_label, invalid_rows_note,
+        IndexerRef, ProtocolFilter, RESOLUTIONS, Release, SortOrder, categories_label,
+        invalid_rows_note,
     },
     results::Suspicion,
     titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
 };
 use chrono::{DateTime, Utc};
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::Color,
+    text::{Line, Span},
+};
 use std::{path::Path, time::Duration};
 
 const APP_NAME: &str = "find-torrent";
 
 #[allow(clippy::too_many_arguments)]
-pub fn header_line(
+pub(super) fn header_line(
     width: usize,
     splash: bool,
-    browse_heading: Option<&str>,
+    results_heading: Option<&str>,
     probe_error: Option<&str>,
     indexer_count: Option<usize>,
     library: Option<&LibraryScan>,
@@ -43,7 +46,7 @@ pub fn header_line(
     up_next_ready: Option<usize>,
 ) -> Line<'static> {
     let mut header = Line::from(Span::styled(APP_NAME, BOLD));
-    if !splash && let Some(heading) = browse_heading {
+    if !splash && let Some(heading) = results_heading {
         let heading_room = width.saturating_sub(APP_NAME.len() + 6);
         if heading_room > 0 {
             header.push_span(Span::styled(" · ", MUTED));
@@ -180,53 +183,17 @@ pub fn owned_show_banner(width: usize, status: &str, hidden: usize) -> Line<'sta
     ])
 }
 
-pub fn filters_line(
-    filters: &TuiFilters,
+pub(super) fn results_heading(
+    sort: SortOrder,
     request: &SearchRequest,
     matched: Option<&[IndexerRef]>,
-    layout: ColumnLayout,
-) -> Line<'static> {
-    let comfortable = layout.width >= TuiWidth::COMFORTABLE;
-    let mut chips = Vec::new();
-    let sort = filters.sort_order;
-    if sort == SortOrder::Prowlarr
-        || sort_header(sort).is_some_and(|(column, _)| {
-            (column == "indexer" && !layout.show_indexer) || (column == "age" && !layout.show_age)
-        })
-    {
-        chips.push(format!("sort {sort}"));
-    }
-    if let Some(season) = query_season(&request.query) {
-        chips.push(if filters.season_only {
-            format!("season {season} · t all")
-        } else {
-            "all seasons".into()
-        });
-    }
-    if filters.kind != KindFilter::All {
-        chips.push(format!("{} · m kind", filters.kind));
-    }
-    if !filters.resolution.is_empty() {
-        let resolution = RESOLUTIONS
-            .into_iter()
-            .filter(|r| filters.resolution.contains(*r))
-            .collect::<Vec<_>>()
-            .join(",");
-        chips.push(format!("{resolution} · v resolution"));
-    }
-    if filters.protocol_filter != ProtocolFilter::Torrent {
-        chips.push(format!("protocol {}", filters.protocol_filter));
-    }
-    if filters.protocol_filter != ProtocolFilter::Usenet
-        && filters.min_seeders != DEFAULT_MIN_SEEDERS.into()
-    {
-        chips.push(format!("seed ≥ {}", grouped(&filters.min_seeders)));
-    }
-    if let Some(size) = &filters.max_size_bytes {
-        chips.push(format!("size ≤ {}", human_size(Some(size))));
-    }
-    if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {
-        chips.push(categories_label(categories));
+    width: usize,
+) -> String {
+    let mut heading = format!("sort {sort}");
+    if let Some(browse) = request.browse_heading() {
+        heading.push_str(&format!(" · {browse}"));
+    } else if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {
+        heading.push_str(&format!(" · {}", categories_label(categories)));
     }
     if let Some(indexer) = &request.indexer {
         let shown = matched.filter(|indexers| !indexers.is_empty()).map_or_else(
@@ -241,19 +208,64 @@ pub fn filters_line(
                 )
             },
         );
-        chips.push(format!(
-            "indexer {}",
-            ellipsize(&shown, if comfortable { 32 } else { 16 })
-        ));
+        let room = if width >= TuiWidth::COMFORTABLE {
+            32
+        } else {
+            16
+        };
+        heading.push_str(&format!(" · indexer {}", ellipsize(&shown, room)));
     }
-    for (enabled, label) in [
-        (!filters.hide_in_library, "showing owned"),
-        (!filters.hide_suspect, "showing suspect"),
-        (!filters.english_only, "showing foreign"),
-    ] {
-        if enabled {
-            chips.push(label.to_owned());
+    heading
+}
+
+pub(super) fn filters_line(
+    filters: &TuiFilters,
+    request: &SearchRequest,
+    width: usize,
+) -> Line<'static> {
+    let comfortable = width >= TuiWidth::COMFORTABLE;
+    let mut chips = vec![format!("protocol {}", filters.protocol_filter)];
+    if filters.protocol_filter != ProtocolFilter::Usenet {
+        chips.push(format!("seed ≥ {}", grouped(&filters.min_seeders)));
+    }
+    chips.push(
+        if filters.english_only {
+            "English only"
+        } else {
+            "showing foreign"
         }
+        .into(),
+    );
+    if let Some(target) = &request.episode_target {
+        chips.push(format!("exact S{:02}E{:02}", target.season, target.episode));
+    } else if let Some(season) = query_season(&request.query) {
+        chips.push(if filters.season_only {
+            format!("season {season}")
+        } else {
+            "all seasons".into()
+        });
+    }
+    if filters.kind != KindFilter::All {
+        chips.push(if comfortable {
+            format!("{} · m kind", filters.kind)
+        } else {
+            filters.kind.to_string()
+        });
+    }
+    if !filters.resolution.is_empty() {
+        let resolution = RESOLUTIONS
+            .into_iter()
+            .filter(|r| filters.resolution.contains(*r))
+            .collect::<Vec<_>>()
+            .join(",");
+        chips.push(if comfortable {
+            format!("{resolution} · v resolution")
+        } else {
+            resolution
+        });
+    }
+    if let Some(size) = &filters.max_size_bytes {
+        chips.push(format!("size ≤ {}", human_size(Some(size))));
     }
     let needle = filters.title_contains.trim();
     if !needle.is_empty() {
@@ -262,12 +274,53 @@ pub fn filters_line(
             ellipsize(&terminal_text(needle), if comfortable { 24 } else { 12 })
         ));
     }
+    chips.push(
+        if filters.hide_suspect {
+            "hide suspect"
+        } else {
+            "showing suspect"
+        }
+        .into(),
+    );
+    chips.push(
+        if filters.hide_in_library {
+            "hide owned"
+        } else {
+            "showing owned"
+        }
+        .into(),
+    );
+
+    // Reserve the gutters and fit whole chips, never a partial threshold.
+    let room = width.saturating_sub(2);
+    let mut used = chips.iter().map(|s| cell_len(s) + 1).sum::<usize>() - 1;
+    let total = chips.len();
+    let gap = if used + 2 * (total - 1) <= room {
+        " · "
+    } else {
+        " "
+    };
+    if used > room {
+        while let Some(last) = chips.pop() {
+            used = used.saturating_sub(cell_len(&last) + 1);
+            let overflow = format!("+{} (f)", total - chips.len());
+            if used + 1 + cell_len(&overflow) <= room {
+                chips.push(overflow);
+                break;
+            }
+        }
+    }
     let mut line = Line::default();
     for chip in chips {
-        if !line.spans.is_empty() {
-            line.push_span(" ");
-        }
-        line.push_span(Span::styled(format!(" {chip} "), REVERSED));
+        // Emphasize the protocol without creating a second full-width
+        // reverse-video band competing with the cursor in monochrome.
+        let style = if line.spans.is_empty() {
+            REVERSED
+        } else {
+            line.push_span(Span::styled(gap, MUTED));
+            BOLD
+        };
+        line.push_span(Span::styled(chip, style.fg(Color::Reset)));
     }
     line
 }

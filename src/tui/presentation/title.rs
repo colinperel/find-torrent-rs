@@ -1,6 +1,6 @@
 //! Fit release names without losing the tokens that distinguish them.
 
-use super::{BOLD, shown_quality};
+use super::{BOLD, TuiWidth, shown_quality};
 use crate::{
     formatting::{cell_len, ellipsize, ellipsize_middle, terminal_text},
     results::ListingFacts,
@@ -77,7 +77,7 @@ pub fn shared_title_prefix<'a>(titles: impl IntoIterator<Item = &'a str>) -> Str
 }
 
 impl AnalyzedTitle {
-    pub(in crate::tui) fn shared_prefix<'a>(titles: impl IntoIterator<Item = &'a Self>) -> String {
+    fn shared_prefix<'a>(titles: impl IntoIterator<Item = &'a Self>) -> String {
         let titles: Vec<_> = titles.into_iter().collect();
         let [first, rest @ ..] = titles.as_slice() else {
             return String::new();
@@ -161,10 +161,9 @@ fn group_start(title: &str, tokens: &[QualityToken]) -> usize {
     })
 }
 
-fn title_spans(title: &str) -> Vec<(usize, usize)> {
-    let tokens = quality_tokens(title);
-    let group = group_start(title, &tokens);
-    let mut spans = spans_from_tokens(title, &tokens);
+fn title_spans(title: &str, tokens: &[QualityToken]) -> Vec<(usize, usize)> {
+    let group = group_start(title, tokens);
+    let mut spans = spans_from_tokens(title, tokens);
     spans.retain(|&(_, end)| end <= group);
     if group < title.len() {
         spans.push((group, title.len()));
@@ -318,11 +317,15 @@ fn remove_literal_ellipses(text: &str) -> String {
     shown
 }
 
-fn token_ellipsis(text: &str, limit: usize) -> Option<String> {
-    if cell_len(text) <= limit {
-        return Some(text.to_owned());
-    }
-    let spans = title_spans(text);
+fn token_ellipsis(
+    text: &str,
+    limit: usize,
+    spans: &[(usize, usize)],
+    quality: &[QualityToken],
+) -> Option<String> {
+    static YEAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b(?:19|20)\d{2}\b").expect("static year pattern"));
+    let year = YEAR.find_iter(text).last().map(|m| m.start());
     let head_tail: Vec<_> = spans
         .iter()
         .map(|&(start, _)| {
@@ -331,32 +334,32 @@ fn token_ellipsis(text: &str, limit: usize) -> Option<String> {
             (head, tail, cell_len(head), cell_len(tail))
         })
         .collect();
-    // Prefer most retained cells, then balanced ends, then the later cut.
+    // Prefer shortening long names before the year. With a full title
+    // column, keep name + year when the remaining quality tags fit too.
+    // Below the title floor (e.g. folded picks), keep the best balanced
+    // cut rather than squeezing out the encode suffix for a year.
     let mut best = None;
     for (start, &(_, _, head, _)) in head_tail.iter().enumerate().skip(1) {
         for (end, &(_, _, _, tail)) in head_tail.iter().enumerate().skip(start + 1) {
             let width = head + 1 + tail;
             if width <= limit {
-                let candidate = (width, std::cmp::Reverse(head.abs_diff(tail)), start, end);
+                let cut = spans[start].0..spans[end].0;
+                let candidate = (
+                    year.is_some_and(|at| spans[end].1 < at),
+                    limit >= TuiWidth::TITLE_FLOOR
+                        && year.is_some_and(|at| at < cut.start)
+                        && !quality.iter().any(|tag| cut.contains(&tag.start)),
+                    width,
+                    std::cmp::Reverse(head.abs_diff(tail)),
+                    start,
+                    end,
+                );
                 best = Some(best.map_or(candidate, |best| candidate.max(best)));
                 break;
             }
         }
     }
-    best.map(|(_, _, start, end)| [head_tail[start].0, "…", head_tail[end].1].concat())
-}
-
-fn shorten_before_year(text: &str, limit: usize) -> Option<String> {
-    static YEAR: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b(?:19|20)\d{2}\b").expect("static year pattern"));
-    let name = text[..YEAR.find(text)?.start()].trim_end_matches(SEP);
-    let suffix = &text[name.len()..];
-    let budget = limit.saturating_sub(cell_len(suffix));
-    if budget < 3 || title_spans(name).len() < 2 {
-        return None;
-    }
-    let fitted = token_ellipsis(name, budget)?;
-    Some(fitted + suffix)
+    best.map(|(.., start, end)| [head_tail[start].0, "…", head_tail[end].1].concat())
 }
 
 fn fit_title(
@@ -416,17 +419,21 @@ fn fit_title(
     if capped || cell_len(&shown) > limit {
         shown = remove_literal_ellipses(&shown);
     }
-    if !capped {
-        if cell_len(&shown) > limit
-            && let Some(shortened) = shorten_before_year(&shown, limit)
-        {
-            return shortened;
-        }
-        if let Some(fitted) = token_ellipsis(&shown, limit) {
-            return fitted;
-        }
+    if !capped && cell_len(&shown) <= limit {
+        return shown;
     }
-    let words = title_spans(&shown);
+    // Reuse the sanitized spans unless cuts changed their byte offsets.
+    let reparsed;
+    let remaining = if shown == *text {
+        found
+    } else {
+        reparsed = quality_tokens(&shown);
+        &reparsed
+    };
+    let words = title_spans(&shown, remaining);
+    if !capped && let Some(fitted) = token_ellipsis(&shown, limit, &words, remaining) {
+        return fitted;
+    }
     for &(_, end) in words.iter().rev() {
         let head = &shown[..end];
         if cell_len(head) < limit {
@@ -505,7 +512,12 @@ impl AnalyzedTitle {
         });
         let marker = if show_kind { self.marker.as_str() } else { "" };
         let mut display = display_title(self, prefix, limit, quality_limit);
+        // Ordinary SxxExx and season tokens already identify the row. Only
+        // add the compact marker when elision or alternate spelling needs it.
         if !marker.is_empty()
+            && !display
+                .split(|c| SEP.contains(&c) || OPEN.contains(&c) || CLOSE.contains(&c) || c == '…')
+                .any(|word| word.eq_ignore_ascii_case(marker))
             && !leading_kind_token(&display)
                 .is_some_and(|token| kind_marker(token, false) == marker)
         {
@@ -564,6 +576,20 @@ mod tests {
         assert_eq!(film.resolution.as_deref(), Some("480p"));
         assert_eq!(display_title(&film, "", 48, None), "架空.2024.WEB-DL-GRP");
         assert_eq!(display_title(&film, "", 48, Some(30)), "架空.2024-GRP");
+    }
+
+    #[test]
+    fn crowded_titles_keep_the_movie_year_ahead_of_edition_tags() {
+        let movie = AnalyzedTitle::new(
+            "Movie.Name.2024.(Unrated.Extended.Collectors.Edition).1080p.BluRay-GRP",
+        );
+        for width in [39, 42, 46, 49, 54] {
+            let shown = display_title(&movie, "", width, None);
+            assert!(
+                shown.starts_with("Movie.Name.2024") && shown.ends_with("BluRay-GRP"),
+                "{width}: {shown}"
+            );
+        }
     }
 
     #[test]

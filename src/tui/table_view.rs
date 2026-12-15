@@ -132,7 +132,7 @@ impl TableView<'_> {
     }
 }
 
-fn row_title(row: &TableRow<'_>, prefix: &str, columns: Columns) -> Line<'static> {
+fn row_title(row: &TableRow<'_>, columns: Columns) -> Line<'static> {
     let badge = match row.group {
         GroupBadge::None => String::new(),
         GroupBadge::Alternate => "↳ ".to_owned(),
@@ -160,8 +160,10 @@ fn row_title(row: &TableRow<'_>, prefix: &str, columns: Columns) -> Line<'static
     } else {
         Style::default()
     };
+    // The query is not the release name. Keep the identity on every row,
+    // even when all the indexers returned the same movie or show.
     let mut text = row.title.cell(
-        prefix,
+        "",
         columns.layout.title.saturating_sub(cell_len(&badge)).max(1),
         style,
         columns.layout.show_quality.then_some(columns.quality),
@@ -259,18 +261,13 @@ impl TableColumns {
             Cell::flush(Line::raw(LIB_GLYPH)).add_to(&mut line);
         }
         Cell::left(label("Title", "title"), self.title_width).add_to(&mut line);
-        Cell::left(
-            label(
-                if layout.show_quality {
-                    "Quality"
-                } else {
-                    "Res"
-                },
-                "quality",
-            ),
-            self.quality_width(),
-        )
-        .add_to(&mut line);
+        let quality = if layout.show_quality {
+            label("Quality", "quality")
+        } else {
+            // The composite quality order isn't a resolution sort.
+            Line::raw("Res")
+        };
+        Cell::left(quality, self.quality_width()).add_to(&mut line);
         if layout.show_indexer {
             Cell::left(label("Indexer", "indexer"), self.columns.indexer).add_to(&mut line);
         }
@@ -456,11 +453,10 @@ pub struct PreparedTable {
 impl TableView<'_> {
     pub fn prepare(self, width: usize) -> PreparedTable {
         let columns = self.columns(width);
-        let prefix = AnalyzedTitle::shared_prefix(self.rows.iter().map(|row| row.title));
         let titles: Vec<_> = self
             .rows
             .iter()
-            .map(|row| row_title(row, &prefix, columns))
+            .map(|row| row_title(row, columns))
             .collect();
         let measured = titles
             .iter()

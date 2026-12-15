@@ -7,7 +7,7 @@ use crate::{
         footer::{Action as HintAction, Hint},
         layout::{self, Body, View},
         lines,
-        presentation::{ACCENT, ColumnLayout, SPINNER_FRAMES, TuiWidth, WARNING, wrap_text},
+        presentation::{ACCENT, SPINNER_FRAMES, TuiWidth, WARNING, wrap_text},
         state::{SearchPhase, listing_key},
         table_view::{GroupBadge, TableRow, TableView},
     },
@@ -67,14 +67,7 @@ impl App {
         if self.session.on_splash() {
             return Line::default();
         }
-        let matched = self.session.matched_indexers();
-        let f = self.filters.live();
-        let cols = ColumnLayout::for_width(
-            self.width(),
-            f.protocol_filter == ProtocolFilter::Any,
-            self.rows.library.is_none() || self.rows.library_check_active(),
-        );
-        lines::filters_line(f, self.session.request(), matched, cols)
+        lines::filters_line(self.filters.live(), self.session.request(), self.width())
     }
     fn summary(&self) -> Line<'static> {
         if self.session.failed().is_some() {
@@ -322,14 +315,21 @@ impl App {
             self.rows.clock_today(),
             self.session.request().indexer.as_deref(),
         );
-        let browse_heading = req.browse_heading();
+        let heading = (!self.session.on_splash()).then(|| {
+            lines::results_heading(
+                f.sort_order,
+                req,
+                self.session.matched_indexers(),
+                self.width(),
+            )
+        });
         Chrome {
             pane,
             details,
             header: lines::header_line(
                 self.width(),
                 self.session.on_splash(),
-                browse_heading.as_deref(),
+                heading.as_deref(),
                 self.jobs.probe_error.as_deref(),
                 self.jobs.indexers,
                 self.rows.library.as_deref(),

@@ -33,13 +33,17 @@ fn browse(driver: &mut TuiDriver, categories: &str) {
 }
 
 #[tokio::test]
-async fn default_chips_are_absent_and_launch_chips_track_live_protocol() {
+async fn default_and_launch_chips_track_live_protocol() {
     let fake = FakeProwlarr::start().await;
     let mut plain = TuiDriver::builder(&fake.url)
         .query("movie")
         .default_hide_in_library()
         .build();
     let default_screen = plain.wait_loaded().await;
+    assert_shows(
+        &default_screen,
+        &["protocol torrent", "seed ≥ 5", "English only"],
+    );
     let mut changed = TuiDriver::builder(&fake.url)
         .query("movie")
         .default_hide_in_library()
@@ -414,7 +418,7 @@ async fn simultaneous_sessions_sharing_state_both_persist_in_recency_order() {
 }
 
 #[tokio::test]
-async fn shared_prefix_is_display_only_and_stable_through_mark_repaints() {
+async fn shared_titles_remain_identifiable_through_mark_repaints() {
     let fake = FakeProwlarr::start().await;
     let mut driver = TuiDriver::builder(&fake.url)
         .query("shared")
@@ -422,17 +426,15 @@ async fn shared_prefix_is_display_only_and_stable_through_mark_repaints() {
         .build();
     let loaded = driver.wait_loaded().await;
     let titles = [
-        "S01E01 WEB-DL x264-GRP1",
-        "S01E02 WEB-DL x264-GRP2",
-        "S01E03 WEB-DL x264-GRP3",
+        "Fixture Show 2024 S01E01 WEB-DL x264-GRP1",
+        "Fixture Show 2024 S01E02 WEB-DL x264-GRP2",
+        "Fixture Show 2024 S01E03 WEB-DL x264-GRP3",
     ];
     assert_shows(&loaded, &titles);
-    assert!(!loaded.contains("Fixture Show 2024"), "{loaded}");
     for key in [' ', 'a', 'A'] {
         driver.press_char(key);
         let frame = driver.paint();
         assert_shows(&frame, &titles);
-        assert!(!frame.contains("Fixture Show 2024"), "{key}:\n{frame}");
     }
     driver.press_char('g');
     driver.press(Enter);
@@ -451,21 +453,20 @@ async fn shared_prefix_is_display_only_and_stable_through_mark_repaints() {
         })
         .await;
     assert_shows(&complete, &titles);
-    assert!(!complete.contains("Fixture Show 2024"), "{complete}");
     assert_eq!(fake.posts()[0]["guid"], "magnet:?xt=urn:btih:SHAR1");
     assert_eq!(fake.posts().len(), 1);
     driver.press_ctrl('f');
     driver.paste("GRP2");
     let one = driver.paint();
-    assert_shows(&one, &["S01E02 Fixture Show 2024"]);
-    assert!(!one.contains("S01E02 S01E0"), "{one}");
+    assert_shows(&one, &[titles[1]]);
+    assert_eq!(one.matches("S01E02").count(), 1, "{one}");
 }
 
 #[tokio::test]
 async fn shared_prefix_is_not_stripped_when_rows_differ_or_would_blank() {
     let fake = FakeProwlarr::start().await;
     for (query, first, second) in [
-        ("unshared", "S01E01 Fixture Show 2024", "Another Thing 1999"),
+        ("unshared", "Fixture Show 2024 S01E01", "Another Thing 1999"),
         (
             "prefixonly",
             "Fixture Show 2024 WEB-DL-GRP",
@@ -552,7 +553,16 @@ async fn resolution_launch_set_and_cycle_recover_cached_rows() {
             .size(width, 32)
             .build();
         let screen = driver.wait_loaded().await;
-        assert_shows(&screen, &["2160p,1080p · v resolution", "2 of 4"]);
+        let resolution_chip = |screen: &str, value: &str| {
+            assert!(
+                screen
+                    .lines()
+                    .any(|line| line.contains("seed ≥") && line.contains(value)),
+                "{screen}"
+            );
+        };
+        resolution_chip(&screen, "2160p,1080p");
+        assert_shows(&screen, &["2 of 4"]);
         let before = fake.raw_search_calls();
         driver.press_char('f');
         for _ in 0..5 {
@@ -565,17 +575,17 @@ async fn resolution_launch_set_and_cycle_recover_cached_rows() {
         for resolution in ["2160p", "1080p", "720p"] {
             driver.press_char('v');
             let screen = driver.paint();
-            assert_shows(
-                &screen,
-                &[&format!("{resolution} · v resolution"), "1 of 4"],
-            );
+            resolution_chip(&screen, resolution);
+            assert_shows(&screen, &["1 of 4"]);
         }
         driver.press_char('v');
         assert_shows(&driver.paint(), &["other resolutions hidden"]);
         driver.press_char('v');
         assert_shows(&driver.paint(), &["4 of 4"]);
         driver.press_char('0');
-        assert_shows(&driver.paint(), &["2160p,1080p · v resolution", "2 of 4"]);
+        let reset = driver.paint();
+        resolution_chip(&reset, "2160p,1080p");
+        assert_shows(&reset, &["2 of 4"]);
         assert_eq!(fake.raw_search_calls(), before);
     }
 }
@@ -862,7 +872,7 @@ async fn library_empty_reason_counts_only_rows_that_survived_season_filter() {
         .build();
     let screen = driver
         .until("owned results classified", |s| {
-            s.contains("2 of 4") && s.lines().any(|line| line.contains("◆ S11E0"))
+            s.contains("2 of 4") && s.lines().any(|line| line.contains("◆ Fixture Show S11E0"))
         })
         .await;
     assert_shows(&screen, &["2 of 4", "2 other seasons"]);

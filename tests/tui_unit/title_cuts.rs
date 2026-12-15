@@ -1,4 +1,4 @@
-//! Exact narrow and wide title-cut examples from the reference suite.
+//! Narrow and wide title cuts, including the fullscreen preference for movie years.
 use super::*;
 
 #[test]
@@ -373,13 +373,13 @@ fn title_cuts_keep_logical_tokens_whole() {
             "Movie.Name.2024.(Unrated.Extended.Collectors.Edition).BluRay-GRP",
             30,
             true,
-            "Movie…Collectors.Edition-GRP",
+            "Movie.Name.2024.Unrated…-GRP",
         ),
         (
             "Movie.Name.2024.(Unrated.Extended.Collectors.Edition).BluRay-GRP",
             54,
             false,
-            "Movie…(Unrated.Extended.Collectors.Edition).BluRay-GRP",
+            "Movie.Name.2024.(Unrated.Extended…Edition).BluRay-GRP",
         ),
         (
             "Movie [2024] [Director's Cut] (1080p BluRay x264) [YTS.MX]",

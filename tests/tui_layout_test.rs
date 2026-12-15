@@ -63,7 +63,9 @@ async fn responsive_headers_keep_their_columns_when_sorting() {
                 "{width}: {columns}"
             );
             assert_eq!(columns.contains("Res"), width < 120, "{width}: {columns}");
-            assert_eq!(columns.matches(['▼', '▲']).count(), 1, "{width}: {columns}");
+            assert!(screen.contains("sort quality"), "{width}: {screen}");
+            assert!(!columns.contains("Res▼"), "{width}: {columns}");
+            assert_eq!(columns.contains("Quality▼"), width >= 120, "{columns}");
             let clean = |line: &str| {
                 line.replace(['▼', '▲'], " ")
                     .split_whitespace()
@@ -73,6 +75,7 @@ async fn responsive_headers_keep_their_columns_when_sorting() {
             tui.press_char('s');
             let sorted = tui.paint();
             assert_eq!(clean(header(&sorted)), clean(columns), "{width}");
+            assert!(sorted.contains("sort seeders") && header(&sorted).contains("Seed▼"));
             tui.press_char('0');
             assert_bounded(&mut tui, width, 34);
         }
@@ -82,6 +85,123 @@ async fn responsive_headers_keep_their_columns_when_sorting() {
             "resize and sort are local"
         );
     }
+}
+
+#[tokio::test]
+async fn shared_titles_keep_their_identity_and_encode_evidence_in_short_results() {
+    let server = FakeProwlarr::start().await;
+    for (name, markers, category) in [
+        ("Shared.Movie", ["2023", "2024"], 2000),
+        ("Shared.Movie", ["2024", "2024"], 2000),
+        ("Fixture.Show.2024", ["S01E01", "S01E02"], 5000),
+    ] {
+        let releases: Vec<_> = markers
+            .into_iter()
+            .zip(["1080p.WEB-DL.x264-ONE", "2160p.BluRay.HEVC-TWO"])
+            .map(|(marker, tail)| {
+                serde_json::json!({
+                    "title": format!("\u{200b}{name}.{marker}.{tail}"),
+                    "guid": tail,
+                    "indexerId": 1,
+                    "seeders": 32,
+                    "protocol": "torrent",
+                })
+            })
+            .collect();
+        server
+            .lock()
+            .search_payloads
+            .insert("1".into(), releases.into());
+        for no_color in [false, true] {
+            let mut tui = TuiDriver::builder(&server.url)
+                .query("fixture")
+                .categories(&[category])
+                .indexer("The Pirate Bay")
+                .no_color(no_color)
+                .size(80, 16)
+                .build();
+            tui.wait_loaded().await;
+            for width in [80, 100, 120, 160] {
+                tui.resize(width, 16);
+                let screen = tui.paint();
+                assert!(!screen.contains('\u{200b}'), "{screen}");
+                let heading = screen.lines().next().unwrap();
+                assert!(
+                    heading.contains(&format!("({category})"))
+                        && heading.contains("indexer The Pirate Bay"),
+                    "{screen}"
+                );
+                if markers[0] == markers[1] {
+                    assert!(screen.contains("▾2") && screen.contains('↳'), "{screen}");
+                }
+                for (marker, group, source, resolution) in [
+                    (markers[0], "-ONE", "WEB-DL", "1080p"),
+                    (markers[1], "-TWO", "BluRay", "2160p"),
+                ] {
+                    let row = screen
+                        .lines()
+                        .find(|line| line.contains(group))
+                        .unwrap_or_else(|| panic!("{screen}"));
+                    assert!(row.contains(&format!("{name}.{marker}")), "{screen}");
+                    for value in [marker, source, resolution] {
+                        assert_eq!(row.matches(value).count(), 1, "{value}: {screen}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn closed_filters_show_live_defaults_and_signal_overflow_without_cutting_chips() {
+    let server = FakeProwlarr::start().await;
+    let mut tui = TuiDriver::builder(&server.url)
+        .query("Severance S02")
+        .default_hide_in_library()
+        .no_color(true)
+        .size(80, 16)
+        .build();
+    tui.wait_loaded().await;
+    for width in [80, 100, 120, 160] {
+        tui.resize(width, 16);
+        let screen = tui.paint();
+        for label in [
+            "sort quality",
+            "torrent",
+            "seed ≥ 5",
+            "English",
+            "season 2",
+            "packs",
+            "hide suspect",
+            "hide owned",
+        ] {
+            assert!(screen.contains(label), "{label}: {screen}");
+        }
+    }
+    tui.resize(80, 16);
+    tui.press_char('p');
+    assert!(tui.paint().contains("sort newest"));
+    tui.press_char('v');
+    tui.press_char('e');
+    let screen = tui.paint();
+    let chips = screen
+        .lines()
+        .find(|line| line.contains("seed ≥ 5"))
+        .unwrap();
+    assert!(
+        chips.contains("2160p") && chips.contains("showing foreign"),
+        "{screen}"
+    );
+    assert!(
+        chips.trim_end().ends_with("(f)") && chips.contains('+'),
+        "{screen}"
+    );
+    tui.press_char('p');
+    let screen = tui.paint();
+    assert!(
+        screen.contains("usenet") && !screen.contains("seed ≥"),
+        "{screen}"
+    );
 }
 
 #[tokio::test]
@@ -328,9 +448,7 @@ async fn dune_title_vectors_keep_years_services_and_release_groups() {
     let server = FakeProwlarr::start().await;
     let root = tempfile::tempdir().unwrap();
     fixtures::make_design_library(root.path());
-    // The oracle disables encode grouping with a monkeypatch. Send each
-    // representative encode alone so neither grouping nor common-title
-    // stripping obscures the title-fitting contract being tested here.
+    // Send each representative encode alone so grouping doesn't obscure the title cut.
     let releases = fixtures::dune_releases();
     for (query, release, narrow, wide) in [
         (

@@ -283,7 +283,7 @@ fn shared_prefix_is_bounded_by_quality_tokens_and_whole_graphemes() {
 }
 
 #[test]
-fn kind_marker_is_skipped_only_for_a_matching_leading_whole_token() {
+fn kind_marker_is_skipped_for_a_matching_whole_token() {
     for (title, prefix, expected) in [
         ("S01E05 1080p", "", "S01E05"),
         ("Show S01E05 1080p", "Show ", "S01E05"),
@@ -294,7 +294,8 @@ fn kind_marker_is_skipped_only_for_a_matching_leading_whole_token() {
         ("S01-S03 1080p", "", "S01-S03"),
         ("S01 - S03 1080p", "", "S01 - S03"),
         ("Seasons 1 - 3 1080p", "", "Seasons 1 - 3"),
-        ("Show S01E05 1080p", "", "S01E05 Show S01E05"),
+        ("Show S01E05 1080p", "", "Show S01E05"),
+        ("Show.s01e05.720p", "", "Show.s01e05"),
     ] {
         assert_eq!(
             plain(title_cell(title, prefix, 50, Style::default(), None, true)),
