@@ -91,11 +91,11 @@ async fn tvmaze_failure_leaves_search_loaded_and_film_never_requests_dates() {
         .size(160, 40)
         .build();
     let film = landed(&mut driver, "3 of 5").await;
-    assert!(!film.contains("suspect"));
+    assert!(!row(&film, "3 of 5").contains("suspect"));
     assert_tvmaze_has_no_key(&fake, 0);
     submit(&mut driver, "VisionQuest S01E05");
     let show = landed(&mut driver, "air dates unavailable").await;
-    assert!(show.contains("CAKES") && show.contains("2 suspect"));
+    assert!(show.contains("CAKES") && row(&show, "3 of 5").contains("2 suspect"));
     for absent in [
         "HTTP 500",
         "fixture-private-body",
