@@ -23,12 +23,13 @@ start of a paste or an Alt chord.
 
 ## Mouse and scrolling
 
-The results table has no visible scrollbar: its last column is blank
+Read `row 5/41 · view 3–38` as “the cursor is on row 5 of 41, and rows
+3 through 38 are on screen.” The results table has no visible scrollbar: its last column is blank
 padding, so Age stays in place whether or not the rows overflow. The
-wheel over the table scrolls it two rows a notch without moving the
-cursor. Moving the cursor brings it back into view, while a move the
-cursor cannot make (Up on the first row, End or a pick on the last)
-leaves the view where it is. PageUp and PageDown scroll the view a page
+wheel over the table scrolls it two rows a notch. The cursor stays on
+its release while that row is visible. When the row leaves the viewport,
+the cursor moves to the nearest visible row and the details follow it.
+Scrolling doesn't pick a release. PageUp and PageDown scroll the view a page
 and then move the cursor as far, so the cursor keeps its place on
 screen; a half page only brings the cursor into view. Rows rebuilt by a
 new sort, filter, size, or cleared picks start again from the top and

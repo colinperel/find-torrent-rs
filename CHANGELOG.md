@@ -12,6 +12,14 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+- Show recent searches when history is enabled and offer Up Next only
+  when the TV library is ready. Use Ctrl+G to leave the query over SSH.
+- Keep release names, active filters, sort order and the visible row range
+  on screen. Distinguish pending search changes from live filters.
+- Keep the cursor visible when scrolling with the mouse wheel. Details
+  and keyboard actions follow the cursor to the nearest visible row.
+- Restore picks and the previous view when a replacement search is
+  cancelled or its error dismissed.
 - Analyze incoming results off the fullscreen event loop so large replies
   no longer hold up input while their titles are parsed.
 - Require a displayed grab confirmation and warn about repeated or

@@ -58,12 +58,18 @@ find-torrent --tui "dune"                  # search immediately
 find-torrent --tui --browse -c movies      # browse a named category
 ```
 
+![Results sorted by quality with row 2 picked and the cursor on row 3](docs/images/results.png)
+
+This example uses synthetic releases. The pick stays on row 2 when the
+cursor moves to row 3. Press `d` to review the picked release.
+
 Quick keys:
 - **Search & browse**: `/` focus query, `b` browse by category, `↓` pick category or indexer in the filter panel, `Ctrl+R` query history, `Ctrl+N` Up Next (cached TVmaze air dates; `Shift+R` refreshes).
 - **Filter & sort**: `f` toggle filter panel (`SEARCH` re-runs on `Enter`; `REFINE` updates live; `Space` toggles checkboxes), `p` protocol, `s` sort, `l` hide/show owned releases, `e` English-only, `v` resolution, `0` reset.
 - **Pick & grab**: `j`/`k` navigate, `z` expand/collapse encodes, `Enter` release details, `Space` pick, `a`/`A` pick all / clear picks, `d` grab, `D` grab log, `?` help, `q` quit.
 
-`find-torrent --tui` opens the fullscreen interface. Esc or Ctrl+G backs
+The startup screen focuses the query. Type to search, or press Ctrl+G
+then `b` to browse. Esc or Ctrl+G backs
 out one level: it closes a dialog, leaves a field, or cancels a search. On
 Unix the interface requests explicit Esc reporting (kitty keyboard flag 1)
 without sending a capability query. It pops that flag before handing the
@@ -74,6 +80,13 @@ Ctrl+Z is not a fullscreen key binding. When a search lands or fails, or
 the startup check fails, a field your last key or paste left you in
 (typing, recalling history, or moving there) keeps focus, so typing there
 stays text; otherwise focus moves to the results.
+
+Cancelling a replacement search or dismissing its error restores your
+previous picks, expanded groups, cursor, table position and open details.
+Picks made only in the cancelled search are discarded. If a filter hides a
+pick, change the filter or clear picks with `A` before grabbing.
+
+![Review of the picked release with Cancel selected](docs/images/review.png)
 
 **Review before sending.** Press `d` and wait for the question and choices.
 Only then does lowercase `y` or Enter on the confirm button submit. Cancel
