@@ -80,6 +80,138 @@ fn tvmaze_requests(fake: &Fake) -> usize {
     fake.state().tvmaze_requests
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pending_shows_are_not_counted_as_caught_up_or_ended() {
+    let fake = Fake::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for n in 0..85 {
+        let name = if n == 0 {
+            "American Horror Story".into()
+        } else {
+            format!("Series {n:02}")
+        };
+        let folder = root.path().join(&name);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("{name} S13E10.mkv")), []).unwrap();
+    }
+    let library = rescan(&root);
+    let mut h = Harness::new(&fake, true, 80, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    let initial = h.text();
+    assert!(initial.contains("Unchecked (85)"), "{initial}");
+    assert!(!initial.contains("caught up") && !initial.contains("ended"));
+    assert!(!initial.contains("search all") && !initial.contains("i dates"));
+    h.press(&[ch('i'), ch('a')]);
+    assert_eq!(
+        h.text(),
+        initial,
+        "no dates or searches for a pending heading"
+    );
+
+    // Hold the worker and deliver a deterministic partial run via its mailbox.
+    fake.hold_tvmaze();
+    h.press(&[ch('r')]);
+    let check = dialog(&h).checking.as_ref().unwrap().id;
+    for row in 0..25 {
+        let name = &dialog(&h).library.rows[row].name;
+        let schedule = if row == 0 {
+            ShowSchedule::new(
+                name,
+                (1..=123)
+                    .map(|n| Episode::new(1, n))
+                    .chain((10..=13).map(|n| Episode::new(13, n)))
+                    .map(|ep| (ep, today()))
+                    .collect(),
+                Some("Running".into()),
+                Default::default(),
+            )
+        } else {
+            ShowSchedule::new(
+                name,
+                Default::default(),
+                Some("Ended".into()),
+                Default::default(),
+            )
+        };
+        h.workflows.apply(WorkflowMsg::UpNext(UpNextMsg::Checked {
+            check,
+            row,
+            result: Ok(Some(schedule)),
+            n: row + 1,
+            total: 85,
+        }));
+    }
+    let partial = h.text();
+    for label in [
+        "Checked 25/85",
+        "60 pending",
+        "Unchecked (60)",
+        "24 ended",
+        "Ctrl+G/Esc cancel",
+        "READY American Horror Story · S13E11–E13",
+        "123 older gaps",
+    ] {
+        assert!(partial.contains(label), "missing {label}: {partial}");
+    }
+    assert!(!partial.contains("S01E01") && !partial.contains("ready S13"));
+    assert!(!partial.contains("search all") && !partial.contains("Enter search"));
+    h.press(&[key(KeyCode::Enter), ch('a'), key(KeyCode::Esc)]);
+    assert!(fake.search_queries().is_empty() && fake.posts().is_empty());
+    let cancelled = h.text();
+    assert!(
+        cancelled.contains("60 pending") && cancelled.contains("Enter search"),
+        "{cancelled}"
+    );
+    h.press(&[ch('i')]);
+    assert!(h.text().contains("S01E01"));
+    h.press(&[ch('G')]);
+    assert!(h.text().contains("S01E123"));
+    h.press(&[key(KeyCode::Enter), ch('j')]);
+    let heading = h.text();
+    assert!(heading.contains("Enter/Space/z expand"), "{heading}");
+    assert!(!heading.contains("i dates") && !heading.contains("Enter search"));
+    h.press(&[ch(' '), ch('j')]);
+    assert_eq!(dialog(&h).highlighted_row().unwrap().name, "Series 25");
+    h.press(&[ch('z'), ch('j'), key(KeyCode::Enter), ch('j')]);
+    assert_eq!(dialog(&h).highlighted_row().unwrap().name, "Series 01");
+    assert!(!h.text().contains("Series 25"), "unchecked stays collapsed");
+    fake.tvmaze_permits.add_permits(1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selected_series_survives_regrouping_and_forced_refresh() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('j'), ch('j'), ch('r')]);
+    h.until(|h| !checking(h)).await;
+    assert_eq!(dialog(&h).highlighted_row().unwrap().name, "Bravo");
+
+    // The selected show moves out of READY when its status changes. Its
+    // neighbours must not inherit Enter's search or open action.
+    fake.state().tvmaze_catalog[1]["status"] = json!("Ended");
+    h.press(&[ch('R')]);
+    let refreshing = h.text();
+    assert!(
+        refreshing.contains("6 to refresh") && !refreshing.contains("Unchecked"),
+        "{refreshing}"
+    );
+    h.until(|h| !checking(h)).await;
+    assert_eq!(dialog(&h).highlighted_row().unwrap().name, "Bravo");
+    let refreshed = h.text();
+    assert!(
+        refreshed.contains("2 ended") && refreshed.contains("i dates"),
+        "{refreshed}"
+    );
+    assert!(!refreshed.contains("Enter search") && !refreshed.contains("Enter open"));
+    h.press(&[key(KeyCode::Enter)]);
+    assert!(!dialog(&h).busy() && h.effects.is_empty());
+    assert!(fake.search_queries().is_empty() && fake.posts().is_empty());
+}
+
 // Oracle: test_up_next_searches_only_ready_shows_and_keeps_exact_listings.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn up_next_checks_dates_then_searches_only_ready_shows() {
@@ -92,7 +224,8 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
             .open_up_next(Some(&library), false, today(), None)
             .is_empty()
     );
-    assert!(h.text().contains("search all ready"));
+    assert!(h.text().contains("Unchecked (6)"));
+    assert!(!h.text().contains("search all ready"));
     assert_eq!(tvmaze_requests(&fake), 0, "opening never contacts TVmaze");
 
     // Persistent 429 retries bounded times and stops cleanly.
@@ -115,11 +248,11 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     let text = h.text();
     for label in [
         "READY Alpha",
-        "ready S01E04",
-        "older gaps: S01E02",
+        "S01E04 · 1 older gap",
         "upcoming S01E05",
         "READY Bravo",
-        "Caught up / ended / other (4)",
+        "Other (4) · 1 caught up · 1 ended · 2 issues",
+        "a search all ready",
     ] {
         assert!(text.contains(label), "{label}: {text}");
     }
@@ -143,7 +276,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
         h.workflows.modals().top(),
         Some(Modal::ScheduleDetails(_))
     ));
-    assert!(h.text().contains("2026-12-10"));
+    assert!(h.text().contains("2026-12-10") && h.text().contains("S01E02"));
     h.press(&[key(KeyCode::Esc), ch('a')]);
     h.until(|h| !dialog(h).busy()).await;
     assert_eq!(fake.search_queries(), ["Alpha S01E04", "Bravo S01E04"]);
@@ -155,6 +288,8 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     );
     assert!(h.text().contains("1 indexer(s) failed"));
     assert!(h.text().contains("SEARCHED Alpha"));
+    assert!(!h.text().contains("search all ready"));
+    assert!(h.text().contains("Enter open results"));
     assert!(fake.posts().is_empty());
 
     h.press(&[key(KeyCode::Enter)]);
@@ -208,7 +343,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     let rescanned = rescan(&root);
     h.workflows
         .open_up_next(Some(&rescanned), false, today(), None);
-    assert!(!h.text().contains("ready S01E04"));
+    assert!(!h.text().contains("S01E04"));
 }
 
 // Oracle: test_up_next_disabled_never_contacts_tvmaze_or_prowlarr_search.
@@ -285,12 +420,12 @@ async fn esc_cancels_a_date_check_and_ignores_its_late_replies() {
     fake.hold_tvmaze();
     h.press(&[ch('r')]);
     fake.wait_tvmaze(1).await;
-    assert!(h.text().contains("Esc cancels"));
+    assert!(h.text().contains("Ctrl+G/Esc cancel"));
     h.press(&[key(KeyCode::Esc)]);
     assert!(h.text().contains("Schedule check cancelled"));
     fake.tvmaze_permits.add_permits(64);
     h.settle().await;
-    assert!(!h.text().contains("ready S01E04"));
+    assert!(!h.text().contains("S01E04"));
     assert_eq!(
         tvmaze_requests(&fake),
         1,
@@ -386,10 +521,10 @@ fn other_section_orders_by_standing_not_note_text() {
         .into_iter()
         .filter_map(|item| match item {
             DisplayItem::Show(i) => Some(lib.rows[i].name.to_lowercase()),
-            DisplayItem::OtherToggle { .. } => None,
+            DisplayItem::Heading { .. } => None,
         })
         .collect();
-    assert_eq!(order, ["caught", "ended", "fresh", "aired", "broken"]);
+    assert_eq!(order, ["fresh", "caught", "ended", "aired", "broken"]);
     assert!(!lib.checkable(&lib.rows[index(&lib, "Broken")]));
 }
 
@@ -473,7 +608,11 @@ async fn an_episode_past_u32_searches_and_lands_an_openable_empty_result() {
         .open_up_next(Some(&library), false, today(), None);
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
-    assert!(h.text().contains("ready S01E9999999999"), "{}", h.text());
+    assert!(
+        h.text().contains("READY Huge · S01E9999999999"),
+        "{}",
+        h.text()
+    );
     h.press(&[ch('a')]);
     h.until(|h| !dialog(h).busy()).await;
     assert_eq!(fake.search_queries(), ["Huge S01E9999999999"]);
@@ -510,10 +649,11 @@ fn view(h: &mut Harness) -> (usize, usize) {
 }
 
 // Compact footer-styled hints fit on one line at 80×24, giving the list
-// 16 rows of 71 cells (3 rows per show), so pages land on 5, 10, then 4;
-// a resize keeps the scroll row.
+// 16 rows of 71 cells (one heading then 3 rows per show), so pages land
+// on 6, 11, then 5.
+// A resize keeps the highlighted show in view even if its height changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
+async fn up_next_pages_by_rendered_rows_and_keeps_selection_visible_on_resize() {
     let fake = Fake::start().await;
     let (_root, library) = dotted_library();
     let mut h = Harness::new(&fake, true, 80, 24);
@@ -528,19 +668,21 @@ async fn up_next_pages_by_the_rows_textual_renders_and_keeps_them_on_resize() {
         h.press(&[key(code)]);
         trail.push(view(&mut h));
     }
-    assert_eq!(trail, [(5, 1), (10, 16), (5, 13)]);
+    assert_eq!(trail, [(6, 3), (11, 18), (5, 13)]);
     h.press(&[key(KeyCode::Esc)]);
 
     let mut h = Harness::new(&fake, true, 100, 24);
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     h.press(&[key(KeyCode::End)]);
-    assert_eq!(view(&mut h), (30, 45));
+    // Unchecked names no longer repeat a status, so they fit one per row.
+    assert_eq!(view(&mut h), (30, 15));
     h.cx = crate::tui::dialogs::ModalCx {
         width: 80,
         height: 24,
     };
-    assert_eq!(view(&mut h), (30, 45), "Textual keeps the scroll row");
+    assert!(h.text().contains("Q29"), "the highlight stays in view");
+    assert_eq!(dialog(&h).highlighted(), 30);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -588,8 +730,16 @@ async fn multi_episode_ready_shows_all_aired_and_uses_season_pack_fallback() {
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
     let screen = h.text();
-    assert!(screen.contains("ready S04E08–E09 (2 aired)"), "{screen}");
-    assert!(screen.contains("ready S04E08–E10 (3 aired)"), "{screen}");
+    assert!(screen.contains("S04E08–E09 (2 aired)"), "{screen}");
+    assert!(screen.contains("S04E08–E10 (3 aired)"), "{screen}");
+    let column = |name: &str| {
+        screen
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap()
+            .find("S04")
+    };
+    assert_eq!(column("READY Duo"), column("READY Trio"));
 
     // Details for Trio note the season-pack fallback.
     h.press(&[key(KeyCode::Down), ch('i')]);
@@ -789,6 +939,10 @@ async fn failed_refresh_clears_stale_search_outcome() {
     let after_err = h.text();
     assert!(!after_err.contains("SEARCHED Alpha"), "{after_err}");
     assert!(after_err.contains("HTTP 500"), "{after_err}");
+    assert!(
+        after_err.contains("6 failed") && !after_err.contains("pending"),
+        "{after_err}"
+    );
     assert_eq!(
         h.workflows
             .up_next_ready_count(Some(&library), today(), None),
@@ -892,7 +1046,7 @@ async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details()
         .open_up_next(Some(&library), false, today(), None);
     h.press(&[ch('r')]);
     h.until(|h| !checking(h)).await;
-    assert!(h.text().contains("↵ open"));
+    assert!(h.text().contains("Enter search"));
 
     // Hold search so we can verify the inline SEARCHING row indicator.
     fake.hold_searches();
@@ -904,6 +1058,16 @@ async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details()
         "{searching_screen}"
     );
     assert!(!searching_screen.contains("0 queued"), "{searching_screen}");
+    assert!(searching_screen.contains("Ctrl+G/Esc cancel"));
+    for invalid in [
+        "search all ready",
+        "Enter search",
+        "Enter open",
+        "R refresh",
+        "r check dates",
+    ] {
+        assert!(!searching_screen.contains(invalid), "{searching_screen}");
+    }
 
     // Releasing the search auto-opens Alpha's results in one Enter press.
     fake.search_permits.add_permits(64);
@@ -929,7 +1093,7 @@ async fn enter_shows_inline_searching_auto_opens_and_stays_on_empty_or_details()
     assert!(h.workflows.is_open(), "0 listings should stay in Up Next");
     assert!(h.text().contains("0 exact listings"), "{}", h.text());
     assert!(
-        h.text().contains("0 listings · Enter opens empty results"),
+        h.text().contains("0 listings") && h.text().contains("Enter open results"),
         "{}",
         h.text()
     );
@@ -1223,7 +1387,7 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
     let after_s1 = h.text();
     assert!(
         after_s1.contains("READY Alpha")
-            && after_s1.contains("ready S02E01")
+            && after_s1.contains("· S02E01")
             && after_s1.contains("submitted S01E02–E04"),
         "{after_s1}"
     );
@@ -1233,7 +1397,7 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
     assert_eq!(&fake.search_queries()[before_s2..], ["Alpha S02E01"]);
 
     // Season 2 pack covers the final outstanding episode -> ✓ Alpha · grabbed, 0 ready,
-    // idle dialog status updates to `0 ready`, and completed row/details no longer say `ready S02E01`.
+    // idle dialog status updates to `0 ready`, and completed row/details no longer say READY.
     let s2_pack =
         crate::library::release_coverage("Alpha S02 Complete 1080p WEB-DL").expect("S02 pack");
     h.workflows.mark_up_next_grabbed(&[s2_pack]);
@@ -1242,13 +1406,13 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
         done.contains("✓ Alpha")
             && done.contains("grabbed")
             && done.contains("0 ready")
-            && !done.contains("ready S02E01"),
+            && !done.contains("READY Alpha"),
         "{done}"
     );
     h.press(&[ch('i')]);
     let done_details = h.text();
     assert!(
-        !done_details.contains("ready S02E01") && done_details.contains("Submitted (this session)"),
+        !done_details.contains("Ready (aired") && done_details.contains("Submitted (this session)"),
         "{done_details}"
     );
     h.press(&[key(KeyCode::Esc)]);
@@ -1260,7 +1424,7 @@ async fn partial_episode_and_season_pack_grabs_keep_outstanding_ready_actionable
     assert!(
         refreshed_done.contains("✓ Alpha")
             && refreshed_done.contains("grabbed")
-            && !refreshed_done.contains("ready S02E01"),
+            && !refreshed_done.contains("READY Alpha"),
         "{refreshed_done}"
     );
     assert_eq!(

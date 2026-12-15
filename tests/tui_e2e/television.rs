@@ -275,7 +275,11 @@ async fn up_next(fake: &FakeProwlarr, root: &TempDir) -> TuiDriver {
     let splash = visible(&mut driver, "library index ready").await;
     assert!(splash.contains("^n up next"), "{splash}");
     driver.press_ctrl('n');
-    assert!(driver.paint().contains("search all ready"));
+    let initial = driver.paint();
+    assert!(
+        initial.contains("Unchecked (6)") && !initial.contains("search all ready"),
+        "{initial}"
+    );
     assert_tvmaze_has_no_key(fake, 0);
     driver
 }
@@ -288,7 +292,7 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     // Persistent 429 retries up to 3 times (4 total requests) then stops cleanly.
     fake.lock().tvmaze_status = 429;
     driver.press_char('r');
-    visible(&mut driver, "resumes unchecked").await;
+    visible(&mut driver, "try again later").await;
     assert_tvmaze_has_no_key(&fake, 4);
     assert!(fake.raw_search_calls().is_empty());
     // Transient 429 waits, retries automatically, and finishes without pressing r again.
@@ -301,11 +305,11 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     let schedule = visible(&mut driver, "Schedule check complete").await;
     for expected in [
         "READY Alpha",
-        "ready S01E04",
-        "older gaps: S01E02",
+        "S01E04 · 1 older gap",
         "upcoming S01E05",
         "READY Bravo",
-        "Caught up / ended / other",
+        "1 caught up · 1 ended · 2 issues",
+        "a search all ready",
     ] {
         assert!(
             schedule.contains(expected),
@@ -351,7 +355,11 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     driver.press_char('n');
     // Esc returns directly to Up Next from results opened via Up Next.
     driver.press(Esc);
-    assert!(driver.paint().contains("search all ready"));
+    let reopened = driver.paint();
+    assert!(
+        reopened.contains("Enter open results") && !reopened.contains("search all ready"),
+        "{reopened}"
+    );
     driver.press(Down);
     driver.press(Enter);
     let bravo = driver.paint();

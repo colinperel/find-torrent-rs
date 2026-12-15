@@ -123,15 +123,16 @@ async fn up_next_opens_only_exact_episode_results_from_cache() {
     app.event(key(KeyCode::Esc)).unwrap(); // move from the splash query to the pane
     open_protocol_with_drafts(&mut app, &mut screen);
     app.event(ctrl('n')).unwrap();
-    assert!(paint(&mut app, &mut screen).contains("search all ready"));
-    app.event(key(KeyCode::Esc)).unwrap();
+    let initial = paint(&mut app, &mut screen);
+    assert!(initial.contains("Unchecked (1)") && !initial.contains("search all ready"));
+    app.event(ctrl('g')).unwrap();
     assert_protocol_resumed(&mut app, &mut screen);
     assert_eq!(dates.load(Ordering::SeqCst), 0);
     assert!(queries.lock().unwrap().is_empty());
     app.event(ctrl('n')).unwrap();
     app.event(key(KeyCode::Char('r'))).unwrap();
     expect_text(&mut app, &mut screen, "Schedule check complete").await;
-    assert!(paint(&mut app, &mut screen).contains("ready S01E02"));
+    assert!(paint(&mut app, &mut screen).contains("READY Alpha · S01E02"));
     assert!(queries.lock().unwrap().is_empty());
     // First Enter searches Alpha S01E02 and auto-opens the results table.
     app.event(key(KeyCode::Enter)).unwrap();

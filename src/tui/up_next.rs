@@ -32,7 +32,7 @@ use crate::airdates::{
     fetch_schedule_with_retry_after,
 };
 use crate::client::ProwlarrClient;
-use crate::formatting::terminal_text;
+use crate::formatting::{measure_cells, terminal_text};
 use crate::library::up_next::{
     CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding,
 };
@@ -81,10 +81,22 @@ fn same_search_target(a: &UpNextSearchPlan, b: &UpNextSearchPlan) -> bool {
     }
 }
 
+const BACK_KEYS: &str = "Ctrl+G/Esc";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Section {
+    Unchecked,
+    Other,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DisplayItem {
     Show(usize),
-    OtherToggle { count: usize, expanded: bool },
+    Heading {
+        section: Section,
+        count: usize,
+        expanded: bool,
+    },
 }
 
 /// One library series and what Up Next learned about it this session.
@@ -117,8 +129,7 @@ impl ShowRow {
         let schedule = self.show.schedule();
         self.note = match self.show.standing() {
             UpNextStanding::Ready => {
-                let summary = format_ready_summary(&self.show.outstanding()).unwrap_or_default();
-                format!("ready {summary}")
+                format_ready_summary(&self.show.outstanding()).unwrap_or_default()
             }
             UpNextStanding::Submitted => {
                 let summary = format_episode_ranges(&self.show.submitted()).join(", ");
@@ -168,8 +179,12 @@ impl ShowRow {
         self.is_ready() || self.is_searched()
     }
 
-    fn is_primary(&self) -> bool {
-        self.is_ready() || self.is_searched() || self.is_grabbed()
+    fn section(&self) -> Option<Section> {
+        match self.show.standing() {
+            UpNextStanding::Ready | UpNextStanding::Submitted => None,
+            UpNextStanding::NotChecked => Some(Section::Unchecked),
+            _ => Some(Section::Other),
+        }
     }
 
     fn mark_grabbed(&mut self, coverages: &[ReleaseCoverage]) -> bool {
@@ -196,44 +211,35 @@ impl ShowRow {
         self.refresh_note();
     }
 
-    pub fn describe(&self, searching: Option<&str>) -> Line<'static> {
+    fn describe(&self, searching: Option<&str>, name_width: usize) -> Line<'static> {
+        let name = terminal_text(&self.name);
         let mut text = Line::default();
-        if let Some(progress) = searching {
-            text.push_span(Span::styled("SEARCHING ", ACCENT.patch(BOLD)));
-            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-            text.push_span(Span::styled(" · ", MUTED));
-            text.push_span(Span::styled(terminal_text(progress), ACCENT));
+        let (badge, style) = if searching.is_some() {
+            ("SEARCHING", ACCENT)
         } else if self.is_ready() {
-            text.push_span(Span::styled("READY ", SUCCESS.patch(BOLD)));
-            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-            text.push_span(Span::styled(" · ", MUTED));
-            text.push_span(Span::styled(terminal_text(&self.note), SUCCESS));
+            ("READY", SUCCESS)
         } else if self.is_grabbed() {
-            text.push_span(Span::styled(
-                format!("{GRABBED_GLYPH} "),
-                SUCCESS.patch(BOLD),
-            ));
-            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-            text.push_span(Span::styled(" · ", MUTED));
-            text.push_span(Span::styled("grabbed", SUCCESS));
-            text.push_span(Span::styled(
-                format!(" · {}", terminal_text(&self.note)),
-                MUTED,
-            ));
+            (GRABBED_GLYPH, SUCCESS)
         } else if self.is_searched() {
-            text.push_span(Span::styled("SEARCHED ", ACCENT.patch(BOLD)));
-            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-            text.push_span(Span::styled(" · ", MUTED));
-            text.push_span(Span::styled(terminal_text(&self.note), ACCENT));
+            ("SEARCHED", ACCENT)
+        } else if self.section() == Some(Section::Unchecked) {
+            return Line::styled(format!("  {name}"), MUTED);
+        } else if self.show.standing().group() == UpNextGroup::Issue {
+            (" ", WARNING)
         } else {
-            text.push_span(Span::styled(terminal_text(&self.name), BOLD));
-            let note_style = match self.show.standing().group() {
-                UpNextGroup::Issue => WARNING,
-                _ => MUTED,
-            };
-            text.push_span(Span::styled(" · ", MUTED));
-            text.push_span(Span::styled(terminal_text(&self.note), note_style));
+            (" ", MUTED)
+        };
+        text.push_span(Span::styled(format!("{badge} "), style.patch(BOLD)));
+        let pad = name_width.saturating_sub(measure_cells(name.chars()));
+        text.push_span(Span::styled(name, BOLD));
+        text.push_span(Span::styled(format!("{} · ", " ".repeat(pad)), MUTED));
+        if self.is_grabbed() {
+            text.push_span(Span::styled("grabbed · ", SUCCESS));
         }
+        text.push_span(Span::styled(
+            terminal_text(searching.unwrap_or(&self.note)),
+            style,
+        ));
         let submitted = self.show.submitted();
         if !submitted.is_empty() && !self.is_grabbed() {
             let summary = format_episode_ranges(&submitted).join(", ");
@@ -243,14 +249,11 @@ impl ShowRow {
         if let Some(progress) = self.show.progress() {
             let gaps = &progress.backlog;
             if !gaps.is_empty() {
-                let shown: Vec<_> = gaps.iter().take(3).map(episode_label).collect();
+                let label = if gaps.len() == 1 { "gap" } else { "gaps" };
                 text.push_span(Span::styled(
-                    format!(" · older gaps: {}", shown.join(", ")),
+                    format!(" · {} older {label}", gaps.len()),
                     MUTED,
                 ));
-                if gaps.len() > 3 {
-                    text.push_span(Span::styled(format!(" (+{})", gaps.len() - 3), MUTED));
-                }
             }
             if let Some((day, episode)) = progress.future() {
                 text.push_span(Span::styled(
@@ -311,8 +314,9 @@ pub struct UpNextLibrary {
     pub rows: Vec<ShowRow>,
     pub cursor: usize,
     selected_tokens: Option<Vec<String>>,
-    /// `None` auto-expands the non-actionable section until actionable shows
-    /// exist; explicit `z`/toggle locks `Some(bool)`.
+    /// Sections auto-expand until actionable shows exist, unless the user
+    /// toggles them or we keep a highlighted show visible across a refresh.
+    unchecked_expanded: Option<bool>,
     other_expanded: Option<bool>,
     checked_any: bool,
 }
@@ -342,6 +346,7 @@ impl UpNextLibrary {
             rows,
             cursor: 0,
             selected_tokens: None,
+            unchecked_expanded: None,
             other_expanded: None,
             checked_any: false,
         })
@@ -407,14 +412,18 @@ impl UpNextLibrary {
         }
     }
 
-    fn other_expanded(&self, has_actionable: bool) -> bool {
-        self.other_expanded.unwrap_or(!has_actionable)
+    fn expansion(&mut self, section: Section) -> &mut Option<bool> {
+        match section {
+            Section::Unchecked => &mut self.unchecked_expanded,
+            Section::Other => &mut self.other_expanded,
+        }
     }
 
     fn display_items(&self) -> Vec<DisplayItem> {
         let mut ready = Vec::new();
         let mut searched = Vec::new();
         let mut grabbed = Vec::new();
+        let mut unchecked = Vec::new();
         let mut other = Vec::new();
         for (i, row) in self.rows.iter().enumerate() {
             if row.is_ready() {
@@ -423,6 +432,8 @@ impl UpNextLibrary {
                 searched.push(i);
             } else if row.is_grabbed() {
                 grabbed.push(i);
+            } else if row.section() == Some(Section::Unchecked) {
+                unchecked.push(i);
             } else {
                 other.push(i);
             }
@@ -434,22 +445,23 @@ impl UpNextLibrary {
             .chain(grabbed)
             .map(DisplayItem::Show)
             .collect();
-        if !other.is_empty() {
-            let expanded = self.other_expanded(has_actionable);
-            items.push(DisplayItem::OtherToggle {
-                count: other.len(),
+        for (section, mut shows, expansion) in [
+            (Section::Unchecked, unchecked, self.unchecked_expanded),
+            (Section::Other, other, self.other_expanded),
+        ] {
+            if shows.is_empty() {
+                continue;
+            }
+            let expanded = expansion.unwrap_or(!has_actionable);
+            items.push(DisplayItem::Heading {
+                section,
+                count: shows.len(),
                 expanded,
             });
             if expanded {
-                other.sort_by(|&a, &b| {
-                    self.rows[a]
-                        .show
-                        .standing()
-                        .group()
-                        .cmp(&self.rows[b].show.standing().group())
-                        .then_with(|| self.rows[a].name.cmp(&self.rows[b].name))
-                });
-                items.extend(other.into_iter().map(DisplayItem::Show));
+                // Stable: the library is already sorted by name.
+                shows.sort_by_key(|&i| self.rows[i].show.standing().group());
+                items.extend(shows.into_iter().map(DisplayItem::Show));
             }
         }
         items
@@ -636,7 +648,6 @@ impl UpNextHost {
     ) {
         if let Some(up_next) = open {
             let prefer = up_next.highlighted_item();
-            let before_ready = up_next.library.ready_count();
             let current = up_next.current;
             let prev_plan = current.and_then(|i| up_next.library.rows[i].show.search_plan());
             up_next.library.mark_grabbed(coverages);
@@ -657,10 +668,6 @@ impl UpNextHost {
                     }
                     up_next.start_next();
                 }
-            }
-            let after_ready = up_next.library.ready_count();
-            if !up_next.busy() && before_ready != after_ready {
-                up_next.status = format!("{after_ready} ready · r checks remaining · R refreshes");
             }
             up_next.sync_highlight(prefer);
         }
@@ -688,18 +695,8 @@ impl UpNextHost {
             .cache
             .take()
             .filter(|cached| cached.matches(library, today, indexer));
-        let (library, status) = match cached {
-            Some(cached) => {
-                let status = if cached.checked_any {
-                    format!(
-                        "{} ready · r checks remaining · R refreshes",
-                        cached.ready_count()
-                    )
-                } else {
-                    "r checks library series names with TVmaze; no downloads.".into()
-                };
-                (cached, status)
-            }
+        let (library, loaded) = match cached {
+            Some(cached) => (cached, 0),
             None => {
                 let mut lib =
                     UpNextLibrary::new(library.clone(), today, indexer.map(str::to_owned))
@@ -712,25 +709,20 @@ impl UpNextHost {
                         lib.hydrate_from_cache(&disk, &tvmaze_url)
                     })
                     .unwrap_or(0);
-                let status = if loaded > 0 {
-                    let unchecked = lib.rows.iter().filter(|r| lib.checkable(r)).count();
-                    let ready = lib.ready_count();
-                    if unchecked == 0 {
-                        format!(
-                            "Loaded {loaded} cached schedule{} · {ready} ready · R refreshes",
-                            if loaded == 1 { "" } else { "s" }
-                        )
-                    } else {
-                        format!(
-                            "Loaded {loaded} cached schedule{} · {ready} ready · r checks {unchecked} remaining",
-                            if loaded == 1 { "" } else { "s" }
-                        )
-                    }
-                } else {
-                    "r checks library series names with TVmaze; no downloads.".into()
-                };
-                (lib, status)
+                (lib, loaded)
             }
+        };
+        let status = if loaded > 0 {
+            format!(
+                "Loaded {loaded} cached schedule{}",
+                if loaded == 1 { "" } else { "s" }
+            )
+        } else if library.checked_any {
+            String::new()
+        } else if library.rows.iter().any(|row| row.show.is_eligible()) {
+            "Check library series names with TVmaze; no downloads.".into()
+        } else {
+            "No eligible series to check.".into()
         };
         self.next_screen += 1;
         let screen = self.next_screen;
@@ -856,7 +848,7 @@ impl UpNextHost {
                     up_next.filter(|u| u.checking.as_ref().is_some_and(|c| c.id == check))
                 {
                     up_next.status = format!(
-                        "TVmaze rate limit ({n}/{total}) · waiting {wait_secs}s before retry {attempt}/{max} · Esc cancels"
+                        "TVmaze rate limit ({n}/{total}) · waiting {wait_secs}s before retry {attempt}/{max}"
                     );
                 }
             }
@@ -865,8 +857,7 @@ impl UpNextHost {
                     up_next.filter(|u| u.checking.as_ref().is_some_and(|c| c.id == check))
                 {
                     up_next.checking = None;
-                    let ready = up_next.library.ready_count();
-                    up_next.status = format!("{message} · {ready} ready");
+                    up_next.status = message.into();
                 }
             }
         }
@@ -880,18 +871,21 @@ impl UpNextHost {
             KeyCode::Char('r') => self.check(up_next, false),
             KeyCode::Char('R') => self.check(up_next, true),
             KeyCode::Char('i') => {
-                if let Some(row) = up_next.highlighted_row() {
+                if let Some(row) = up_next
+                    .highlighted_row()
+                    .filter(|row| row.show.schedule().is_some())
+                {
                     return UpNextReply::Details(ScheduleDetails::new(row));
                 }
             }
             KeyCode::Char('a') => up_next.all_ready(),
-            KeyCode::Char('z') => up_next.toggle_other(),
+            KeyCode::Char('z') => up_next.toggle_section(),
             KeyCode::Char(' ') => {
                 if matches!(
                     up_next.highlighted_item(),
-                    Some(DisplayItem::OtherToggle { .. })
+                    Some(DisplayItem::Heading { .. })
                 ) {
-                    up_next.toggle_other();
+                    up_next.toggle_section();
                 }
             }
             KeyCode::Esc => return up_next.back(),
@@ -907,7 +901,7 @@ impl UpNextHost {
     }
 
     fn check(&mut self, up_next: &mut UpNext, force: bool) {
-        if up_next.checking.is_some() || up_next.current.is_some() {
+        if up_next.busy() {
             return;
         }
         let Some(url) = self.tvmaze_url.clone() else {
@@ -929,8 +923,6 @@ impl UpNextHost {
             .map(|(i, row)| (i, row.name.clone()))
             .collect();
         if unchecked.is_empty() {
-            up_next.status =
-                "No unchecked series · R refreshes from TVmaze · L rescans library".into();
             return;
         }
         self.next_check += 1;
@@ -938,7 +930,7 @@ impl UpNextHost {
             id: self.next_check,
             cancel: CancellationToken::new(),
         };
-        up_next.status = format!("Checking dates for {} shows · Esc cancels", unchecked.len());
+        up_next.status = format!("Checking dates with TVmaze · 0/{}", unchecked.len());
         let (id, cancel, post) = (check.id, check.cancel.clone(), self.post.clone());
         let cache_path = self.tvmaze_cache_path.clone();
         up_next.checking = Some(check);
@@ -1029,7 +1021,7 @@ async fn check_worker(
                     persist_cache(disk_cache, cache_path, cache_dirty).await;
                     send(UpNextMsg::CheckedAll {
                         check,
-                        message: "TVmaze rate limit · r resumes unchecked shows later",
+                        message: "TVmaze rate limit · try again later",
                     });
                     return;
                 }
@@ -1072,7 +1064,7 @@ impl UpNext {
     fn highlighted_row(&self) -> Option<&ShowRow> {
         match self.highlighted_item()? {
             DisplayItem::Show(index) => self.library.rows.get(index),
-            DisplayItem::OtherToggle { .. } => None,
+            DisplayItem::Heading { .. } => None,
         }
     }
 
@@ -1087,47 +1079,56 @@ impl UpNext {
             self.list.reset(None);
             return;
         }
-        let target = prefer
-            .and_then(|wanted| {
-                items.iter().position(|item| match (item, wanted) {
-                    (DisplayItem::Show(a), DisplayItem::Show(b)) => *a == b,
-                    (DisplayItem::OtherToggle { .. }, DisplayItem::OtherToggle { .. }) => true,
-                    _ => false,
-                })
-            })
-            .unwrap_or_else(|| self.highlighted().min(items.len() - 1));
-        self.list.reset(Some(target));
+        let heading = |wanted| {
+            items.iter().position(
+                |item| matches!(item, DisplayItem::Heading { section, .. } if *section == wanted),
+            )
+        };
+        // A hidden show belongs on its own heading, never a nearby
+        // actionable row. If a heading vanished prefer another heading.
+        let target = match prefer {
+            Some(DisplayItem::Show(i)) => items
+                .iter()
+                .position(|item| *item == DisplayItem::Show(i))
+                .or_else(|| self.library.rows[i].section().and_then(heading)),
+            Some(DisplayItem::Heading { section, .. }) => heading(section).or_else(|| {
+                items
+                    .iter()
+                    .position(|item| matches!(item, DisplayItem::Heading { .. }))
+            }),
+            None => None,
+        }
+        .unwrap_or_else(|| self.highlighted().min(items.len() - 1));
+        self.list.highlight(Some(target));
     }
 
     fn busy(&self) -> bool {
         self.checking.is_some() || self.current.is_some()
     }
 
-    fn toggle_other(&mut self) {
+    /// Within a section, `z` toggles that section. From a primary show,
+    /// preserve the shortcut to Other, falling back to Unchecked if alone.
+    fn toggle_target(&self, items: &[DisplayItem]) -> Option<(Section, bool)> {
+        let selected = match *items.get(self.highlighted())? {
+            DisplayItem::Heading {
+                section, expanded, ..
+            } => return Some((section, expanded)),
+            DisplayItem::Show(i) => self.library.rows[i].section(),
+        };
+        items.iter().rev().find_map(|item| match *item {
+            DisplayItem::Heading {
+                section, expanded, ..
+            } if selected.is_none_or(|s| s == section) => Some((section, expanded)),
+            _ => None,
+        })
+    }
+
+    fn toggle_section(&mut self) {
         let items = self.library.display_items();
-        let Some(expanded) = items.iter().find_map(|item| match item {
-            DisplayItem::OtherToggle { expanded, .. } => Some(*expanded),
-            DisplayItem::Show(_) => None,
-        }) else {
-            return;
-        };
-        let current = self.highlighted_item();
-        let next = !expanded;
-        self.library.other_expanded = Some(next);
-        let prefer = if !next {
-            match current {
-                Some(DisplayItem::Show(i)) if !self.library.rows[i].is_primary() => {
-                    Some(DisplayItem::OtherToggle {
-                        count: 0,
-                        expanded: false,
-                    })
-                }
-                other => other,
-            }
-        } else {
-            current
-        };
-        self.sync_highlight(prefer);
+        if let Some((section, expanded)) = self.toggle_target(&items) {
+            *self.library.expansion(section) = Some(!expanded);
+            self.sync_highlight(items.get(self.highlighted()).copied());
+        }
     }
 
     fn checked(
@@ -1137,8 +1138,14 @@ impl UpNext {
         n: usize,
         total: usize,
     ) {
-        let had_actionable = self.library.rows.iter().any(ShowRow::is_primary);
         let previous = self.highlighted_item();
+        let awaiting_first = matches!(
+            previous,
+            Some(DisplayItem::Heading {
+                section: Section::Unchecked,
+                ..
+            })
+        ) && self.highlighted() == 0;
         match result {
             Ok(schedule) => {
                 self.library.record_schedule(index, schedule);
@@ -1152,14 +1159,19 @@ impl UpNext {
                 row.note = error.to_string();
             }
         }
-        let has_actionable = self.library.rows.iter().any(ShowRow::is_primary);
-        if !had_actionable && has_actionable {
-            // Jump to the top READY row as soon as the first actionable show appears.
-            self.list.reset(Some(0));
+        if awaiting_first && self.library.rows[index].is_ready() {
+            // Jump from the initial heading to the first READY result, but
+            // don't steal selection from a show the user is following.
+            self.list.highlight(Some(0));
         } else {
+            if let Some(DisplayItem::Show(i)) = previous
+                && let Some(section) = self.library.rows[i].section()
+            {
+                self.library.expansion(section).get_or_insert(true);
+            }
             self.sync_highlight(previous);
         }
-        self.status = format!("Checked {n}/{total} · Esc cancels");
+        self.status = format!("Checked {n}/{total}");
     }
 
     fn all_ready(&mut self) {
@@ -1175,8 +1187,6 @@ impl UpNext {
             .map(|(i, _)| i);
         self.queue.extend(ready);
         if self.queue.is_empty() {
-            self.status =
-                "No unsearched ready episodes · r checks dates · Enter opens results".into();
             return;
         }
         self.single_search = false;
@@ -1192,27 +1202,26 @@ impl UpNext {
             return UpNextReply::Stay;
         };
         match item {
-            DisplayItem::OtherToggle { .. } => {
-                self.toggle_other();
+            DisplayItem::Heading { .. } => {
+                self.toggle_section();
                 UpNextReply::Stay
             }
             DisplayItem::Show(index) => {
                 let Some(row) = self.library.rows.get(index) else {
                     return UpNextReply::Stay;
                 };
+                if row.outcome.is_none() && !row.is_ready() {
+                    return UpNextReply::Stay;
+                }
                 self.library.cursor = display_index;
                 self.library.selected_tokens = Some(row.tokens.clone());
                 if let Some(outcome) = &row.outcome {
                     self.opened = true;
                     return UpNextReply::Open(Box::new(outcome.clone()));
                 }
-                if row.show.target().is_some() {
-                    self.single_search = true;
-                    self.queue.push_back(index);
-                    self.start_next();
-                } else {
-                    self.status = terminal_text(&row.note);
-                }
+                self.single_search = true;
+                self.queue.push_back(index);
+                self.start_next();
                 UpNextReply::Stay
             }
         }
@@ -1257,7 +1266,7 @@ impl UpNext {
         }
         self.current = None;
         self.single_search = false;
-        self.status = "Search complete · Enter opens a show's results".into();
+        self.status = "Search complete".into();
     }
 
     fn active_search_progress(&self) -> Option<String> {
@@ -1279,13 +1288,10 @@ impl UpNext {
             _ => "finding indexers".to_owned(),
         };
         self.status = if self.queue.is_empty() {
-            format!(
-                "{} · {progress} · Esc cancels",
-                terminal_text(&state.request.query),
-            )
+            format!("{} · {progress}", terminal_text(&state.request.query))
         } else {
             format!(
-                "{} · {progress} · {} queued · Esc cancels",
+                "{} · {progress} · {} queued",
                 terminal_text(&state.request.query),
                 self.queue.len()
             )
@@ -1340,12 +1346,9 @@ impl UpNext {
                     }
                     self.sync_highlight(Some(DisplayItem::Show(index)));
                     self.status = if let Some(query) = empty_query {
-                        format!(
-                            "{} · 0 listings · Enter opens empty results",
-                            terminal_text(&query)
-                        )
+                        format!("{} · 0 listings", terminal_text(&query))
                     } else {
-                        "Search complete · Enter opens a show's results".into()
+                        "Search complete".into()
                     };
                 } else {
                     self.sync_highlight(previous);
@@ -1382,7 +1385,7 @@ impl UpNext {
     fn back(&mut self) -> UpNextReply {
         if let Some(check) = self.checking.take() {
             check.cancel.cancel();
-            self.status = "Schedule check cancelled · r resumes".into();
+            self.status = "Schedule check cancelled".into();
         } else if self.current.is_some() {
             self.queue.clear();
             self.search.cancel();
@@ -1398,50 +1401,97 @@ impl UpNext {
 
     // ── drawing ─────────────────────────────────────────────────────
 
-    fn hints_line(&self, items: &[DisplayItem]) -> Line<'static> {
-        let mut hints: Vec<(&'static str, &'static str)> = vec![("r", "check dates")];
-        if self.library.checked_any {
-            hints.push(("R", "refresh"));
+    fn hints_line(&self, items: &[DisplayItem], can_check: bool) -> Line<'static> {
+        let mut hints = Vec::new();
+        let busy = self.busy();
+        if busy {
+            hints.push((BACK_KEYS, "cancel"));
+        } else {
+            if can_check {
+                hints.push(("r", "check dates"));
+            }
+            if self.library.checked_any {
+                hints.push(("R", "refresh"));
+            }
+            if self.library.rows.iter().any(ShowRow::is_ready) {
+                hints.push(("a", "search all ready"));
+            }
         }
-        hints.push(("a", "search all ready"));
-        hints.push(("↵", "open"));
-        hints.push(("i", "dates"));
-        if let Some(expanded) = items.iter().find_map(|item| match item {
-            DisplayItem::OtherToggle { expanded, .. } => Some(*expanded),
-            DisplayItem::Show(_) => None,
-        }) {
-            hints.push((
-                "z",
-                if expanded {
-                    "collapse other"
-                } else {
-                    "expand other"
-                },
-            ));
+        match items.get(self.highlighted()) {
+            Some(DisplayItem::Show(i)) => {
+                let row = &self.library.rows[*i];
+                if !busy {
+                    if row.outcome.is_some() {
+                        hints.push(("Enter", "open results"));
+                    } else if row.is_ready() {
+                        hints.push(("Enter", "search"));
+                    }
+                }
+                if row.show.schedule().is_some() {
+                    hints.push(("i", "dates"));
+                }
+                if let Some((section, expanded)) = self.toggle_target(items) {
+                    hints.push((
+                        "z",
+                        match (section, expanded) {
+                            (Section::Unchecked, true) => "collapse unchecked",
+                            (Section::Unchecked, false) => "expand unchecked",
+                            (Section::Other, true) => "collapse other",
+                            (Section::Other, false) => "expand other",
+                        },
+                    ));
+                }
+            }
+            Some(DisplayItem::Heading { expanded, .. }) => {
+                let keys = if busy { "Space/z" } else { "Enter/Space/z" };
+                hints.push((keys, if *expanded { "collapse" } else { "expand" }));
+            }
+            None => {}
         }
-        hints.push(("esc", "back"));
+        if !busy {
+            hints.push((BACK_KEYS, "back"));
+        }
         key_hints(hints)
     }
 
-    fn describe_item(&self, item: DisplayItem) -> Line<'static> {
+    fn describe_item(&self, item: DisplayItem, name_width: usize) -> Line<'static> {
         match item {
             DisplayItem::Show(i) => {
                 let searching = (self.current == Some(i))
                     .then(|| self.active_search_progress())
                     .flatten();
-                self.library.rows[i].describe(searching.as_deref())
+                self.library.rows[i].describe(searching.as_deref(), name_width)
             }
-            DisplayItem::OtherToggle { count, expanded } => {
+            DisplayItem::Heading {
+                section,
+                count,
+                expanded,
+            } => {
                 let arrow = if expanded { "▾" } else { "▸" };
-                let action = if expanded { "collapse" } else { "expand" };
-                Line::from(vec![
-                    Span::styled(
-                        format!("{arrow} Caught up / ended / other ({count}) · "),
-                        MUTED,
-                    ),
-                    Span::styled("z", BOLD),
-                    Span::styled(format!(" {action}"), MUTED),
-                ])
+                if section == Section::Unchecked {
+                    return Line::styled(format!("{arrow} Unchecked ({count})"), BOLD);
+                }
+                let mut caught = 0;
+                let mut ended = 0;
+                for row in &self.library.rows {
+                    match row.show.standing() {
+                        UpNextStanding::CaughtUp(_) => caught += 1,
+                        UpNextStanding::Ended => ended += 1,
+                        _ => {}
+                    }
+                }
+                let issues = count - caught - ended;
+                let mut line = Line::styled(format!("{arrow} Other ({count})"), BOLD);
+                for (n, label) in [
+                    (caught, "caught up"),
+                    (ended, "ended"),
+                    (issues, if issues == 1 { "issue" } else { "issues" }),
+                ] {
+                    if n > 0 {
+                        line.push_span(Span::styled(format!(" · {n} {label}"), MUTED));
+                    }
+                }
+                line
             }
         }
     }
@@ -1458,13 +1508,56 @@ impl UpNext {
         };
         let cells = usize::from(content.width);
         let items = self.library.display_items();
+        // An interrupted forced refresh keeps previously checked rows usable.
+        // Don't count their last known statuses as never-checked schedules.
+        let (mut pending, mut refresh, mut failed) = (0, 0, 0);
+        for row in self
+            .library
+            .rows
+            .iter()
+            .filter(|row| self.library.checkable(row))
+        {
+            match row.show.standing() {
+                UpNextStanding::NotChecked => pending += 1,
+                UpNextStanding::Issue(Issue::LookupFailed) => failed += 1,
+                _ => refresh += 1,
+            }
+        }
+        let mut title = Line::styled("Up Next", BOLD);
+        if self.library.checked_any {
+            title.push_span(Span::styled(
+                format!(" · {} ready", self.library.ready_count()),
+                SUCCESS,
+            ));
+        }
+        for (n, label) in [
+            (pending, "pending"),
+            (refresh, "to refresh"),
+            (failed, "failed"),
+        ] {
+            if n > 0 {
+                title.push_span(Span::styled(format!(" · {n} {label}"), MUTED));
+            }
+        }
         let status = wrap_content(&Line::raw(terminal_text(&self.status)), cells);
-        let hints = wrap_content(&self.hints_line(&items), cells);
+        let can_check = pending + refresh + failed > 0;
+        let hints = wrap_content(&self.hints_line(&items, can_check), cells);
+        let name_width = items
+            .iter()
+            .filter_map(|item| match *item {
+                DisplayItem::Show(i) => Some(measure_cells(
+                    terminal_text(&self.library.rows[i].name).chars(),
+                )),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            .min(cells / 3);
         let list_rows = usize::from(content.height).saturating_sub(1 + status.len() + hints.len());
         let wrap = |w: usize| -> Vec<Vec<Line<'static>>> {
             items
                 .iter()
-                .map(|&item| wrap_content(&self.describe_item(item), w.max(1)))
+                .map(|&item| wrap_content(&self.describe_item(item, name_width), w.max(1)))
                 .collect()
         };
         let mut options = wrap(cells);
@@ -1474,6 +1567,7 @@ impl UpNext {
         UpNextLayout {
             rect,
             content,
+            title,
             status,
             hints,
             list_rows,
@@ -1498,7 +1592,7 @@ impl UpNext {
             draw_lines(buf, band, lines, 0);
             *y = y.saturating_add(rows(lines.len()));
         };
-        band(&[Line::styled("Up Next", BOLD)], &mut y);
+        band(&[layout.title], &mut y);
         band(&layout.status, &mut y);
         let list = Rect {
             y,
@@ -1506,6 +1600,9 @@ impl UpNext {
             ..area
         }
         .intersection(area);
+        // Status, hints and row heights can all change without a keypress.
+        // Keep the selection in view with the least possible scrolling.
+        self.list.highlight(self.list.highlighted());
         self.list.draw(buf, list, &layout.options, HIGHLIGHT);
         let hints = Rect {
             y: y.saturating_add(rows(layout.list_rows)),
@@ -1520,6 +1617,7 @@ impl UpNext {
 struct UpNextLayout {
     rect: Rect,
     content: Rect,
+    title: Line<'static>,
     status: Vec<Line<'static>>,
     hints: Vec<Line<'static>>,
     list_rows: usize,
@@ -1543,10 +1641,6 @@ impl ScheduleDetails {
         }
     }
 
-    pub fn title(&self) -> String {
-        format!("{} · Esc back", terminal_text(&self.name))
-    }
-
     fn sheet(&self, screen: Rect) -> Sheet {
         let spec = SheetSpec {
             width: default_width(screen.width),
@@ -1554,10 +1648,13 @@ impl ScheduleDetails {
             gutter: false,
             title: Vec::new(),
             body_cap: percent(screen.height, 60),
-            footer: Vec::new(),
+            footer: vec![key_hints([(format!("{BACK_KEYS} or Enter"), "back")])],
         };
-        // One title row: a long name is cut, as in the oracle.
-        let title = wrap_text(&Line::styled(self.title(), BOLD), spec.content_width());
+        // Keep the keys visible even if the show name needs truncation.
+        let title = wrap_text(
+            &Line::styled(terminal_text(&self.name), BOLD),
+            spec.content_width(),
+        );
         let title = title.into_iter().take(1).collect();
         SheetSpec { title, ..spec }.layout(screen, |w| {
             let mut lines = vec![Line::default()];

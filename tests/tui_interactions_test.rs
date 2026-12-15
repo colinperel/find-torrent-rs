@@ -635,11 +635,11 @@ async fn up_next_shows_schedule_cancels_a_ready_queue_and_opens_cached_results()
             screen.contains("Schedule check complete")
         })
         .await;
-    assert!(schedule.contains("ready S01E02"));
+    assert!(schedule.contains("READY Alpha · S01E02"));
     tui.press_char('i');
     let details = tui.paint();
     assert!(
-        details.contains("Alpha · Esc back") && details.contains("2099-01-01"),
+        details.contains("Ctrl+G/Esc or Enter back") && details.contains("2099-01-01"),
         "{details}"
     );
     tui.press(KeyCode::Esc);
@@ -651,7 +651,7 @@ async fn up_next_shows_schedule_cancels_a_ready_queue_and_opens_cached_results()
     tokio::time::timeout(Duration::from_secs(5), started)
         .await
         .unwrap();
-    tui.press(KeyCode::Esc);
+    tui.press_ctrl('g');
     assert!(tui.paint().contains("Search cancelled"));
     gate.release();
     tui.press_char('a');

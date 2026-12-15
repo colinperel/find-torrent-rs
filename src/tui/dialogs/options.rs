@@ -40,7 +40,7 @@ impl OptionList {
         *self = Self::new(highlighted);
     }
 
-    fn highlight(&mut self, highlighted: Option<usize>) {
+    pub(crate) fn highlight(&mut self, highlighted: Option<usize>) {
         self.highlighted = highlighted;
         self.follow = true;
     }
