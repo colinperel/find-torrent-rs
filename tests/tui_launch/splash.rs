@@ -172,25 +172,40 @@ async fn up_next_is_offered_only_when_it_can_open_and_otherwise_says_why() {
         let mut cfg = settings(&fixture.url, root.path());
         cfg.tvmaze_url = tvmaze_url;
         cfg.tv_dir = tv_dir;
+        let scans = cfg.tvmaze_url.is_some() && cfg.tv_dir.is_some();
         let mut app = app(cfg, "");
-        let mut screen = Terminal::new(TestBackend::new(100, 24)).unwrap();
-        app.mount(Rect::new(0, 0, 100, 24)).unwrap();
+        // Wide enough that the footer would show the ^n hint.
+        let mut screen = Terminal::new(TestBackend::new(160, 24)).unwrap();
+        app.mount(Rect::new(0, 0, 160, 24)).unwrap();
+        let offered = |painted: &str| {
+            let footer = painted.lines().last().unwrap();
+            (painted.contains("Ctrl+N"), footer.contains("^n up next"))
+        };
+        if scans {
+            // The scan's result waits in the mailbox until update().
+            let pending = paint(&mut app, &mut screen);
+            assert!(
+                pending.contains("Up Next — opens after the library scan"),
+                "{pending}"
+            );
+            assert_eq!(offered(&pending), (false, false), "{pending}");
+        }
         let painted = settle(&mut app, &mut screen, ready).await;
         assert!(painted.contains(expected), "{expected}: {painted}");
-        if !expected.starts_with("Ctrl+N") {
-            assert!(!painted.contains("Ctrl+N"), "{expected}: {painted}");
-            assert!(!painted.contains("check running shows"), "{painted}");
+        if expected.starts_with("Ctrl+N") {
+            assert_eq!(offered(&painted), (true, true), "{painted}");
+            continue;
         }
-        if expected.contains("TV library ") {
-            // Set up but unusable: Ctrl+N still explains itself.
-            app.event(Event::Key(KeyEvent::new(
-                KeyCode::Char('n'),
-                KeyModifiers::CONTROL,
-            )))
-            .unwrap();
-            let explained = paint(&mut app, &mut screen);
-            assert!(explained.contains("Up Next needs"), "{explained}");
-        }
+        assert_eq!(offered(&painted), (false, false), "{expected}: {painted}");
+        assert!(!painted.contains("check running shows"), "{painted}");
+        // Unhinted, Ctrl+N still runs and says why it cannot open.
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char('n'),
+            KeyModifiers::CONTROL,
+        )))
+        .unwrap();
+        let explained = paint(&mut app, &mut screen);
+        assert!(explained.contains("Up Next needs"), "{explained}");
     }
 }
 

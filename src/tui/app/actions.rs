@@ -69,7 +69,8 @@ impl App {
             grab_running: self.workflows.grabs().running(),
             has_grab_log: !self.workflows.grabs().reports().is_empty(),
             return_to_up_next: self.session.from_up_next(),
-            up_next_available: !matches!(self.up_next_cue(), UpNextCue::Off(_)),
+            // Only hides the hint: Ctrl+N still runs and says why it cannot open.
+            up_next_available: self.up_next_cue() == UpNextCue::Offer,
             group_expanded: row.and_then(|r| r.group.as_ref().map(|_| r.expanded)),
         }
     }

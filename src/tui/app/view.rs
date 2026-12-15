@@ -260,9 +260,9 @@ impl App {
         } else if library.is_none() || self.jobs.rescanning {
             lines::UpNextCue::AfterScan
         } else if episodes.is_none() {
-            lines::UpNextCue::Unusable("TV library is not readable")
+            lines::UpNextCue::Off("TV library is not readable")
         } else if episodes.is_some_and(|e| e.series().is_empty()) {
-            lines::UpNextCue::Unusable("TV library has no series folders")
+            lines::UpNextCue::Off("TV library has no series folders")
         } else {
             lines::UpNextCue::Offer
         }
