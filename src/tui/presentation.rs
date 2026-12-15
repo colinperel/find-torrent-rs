@@ -387,19 +387,24 @@ pub fn dialog_width(screen: usize) -> usize {
     }
 }
 
+/// Canonical quality labels are ASCII, separated by a single space.
+pub(super) fn quality_width(labels: &QualityLabels) -> usize {
+    labels
+        .values()
+        .map(|label| label.len() + 1)
+        .sum::<usize>()
+        .saturating_sub(1)
+}
+
 fn shown_quality(
     labels: &QualityLabels,
     width: usize,
 ) -> (Vec<(&'static str, &'static str)>, bool) {
+    let mut used = quality_width(labels);
     let mut labels: Vec<_> = QUALITY_ROLES
         .into_iter()
         .filter_map(|role| labels.get(role).map(|&label| (role, label)))
         .collect();
-    let mut used = labels
-        .iter()
-        .map(|(_, label)| label.len() + 1)
-        .sum::<usize>()
-        .saturating_sub(1);
     if used <= width {
         return (labels, false);
     }

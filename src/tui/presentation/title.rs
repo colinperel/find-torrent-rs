@@ -371,6 +371,9 @@ fn fit_title(
     let text = &title.text;
     let capped = title.capped;
     let body = text.strip_prefix(prefix).unwrap_or(text);
+    // A leading field separator looks like a second not-grabbable mark.
+    // Keep attached hyphens (including negative numbers and release groups).
+    let body = body.strip_prefix("- ").unwrap_or(body);
     let offset = text.len() - body.len();
     let found = &title.spans.tokens;
     let group = group_start(text, found);
@@ -443,7 +446,9 @@ fn fit_title(
     let head = words
         .first()
         .map_or(shown.as_str(), |&(_, end)| &shown[..end]);
-    if capped {
+    // A first word that exactly fills the cell still hides the rest of
+    // the title. Ellipsizing that word alone would signal no cut at all.
+    if capped || cell_len(head) == limit {
         if limit > 1 {
             ellipsize(&(head.to_owned() + "…"), limit)
         } else {
@@ -576,6 +581,12 @@ mod tests {
         assert_eq!(film.resolution.as_deref(), Some("480p"));
         assert_eq!(display_title(&film, "", 48, None), "架空.2024.WEB-DL-GRP");
         assert_eq!(display_title(&film, "", 48, Some(30)), "架空.2024-GRP");
+    }
+
+    #[test]
+    fn a_first_word_filling_the_entire_budget_still_signals_a_missing_suffix() {
+        let title = AnalyzedTitle::new("SingleWord 2024 1080p-GROUP");
+        assert_eq!(display_title(&title, "", 10, Some(30)), "SingleWor…");
     }
 
     #[test]

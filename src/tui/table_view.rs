@@ -1,10 +1,13 @@
 //! The aligned results table. The controller owns identities, cursor and picks.
 
+#[cfg(test)]
+mod tests;
+
 use super::presentation::{
     ACCENT, AnalyzedTitle, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED,
     NOT_GRABBABLE_GLYPH, REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING,
     color_style, draw_line, ellipsize_line, line_width, protocol_text, quality_from_labels,
-    seed_style, sort_header,
+    quality_width, seed_style, sort_header,
 };
 use super::state::ResultRow;
 use crate::{
@@ -79,50 +82,51 @@ pub struct Columns {
     pub indexer: usize,
 }
 
+const QUALITY_HEADER: &str = "Quality";
+const INDEXER_HEADER: &str = "Indexer";
+
 impl TableView<'_> {
     /// Streaming widths are fixed at their baseline until the search settles.
     pub fn columns(&self, width: usize) -> Columns {
         let mut layout = ColumnLayout::for_width(width, self.show_protocol, self.show_library);
         let mut quality = TuiWidth::QUALITY_CELLS;
         let mut indexer = TuiWidth::INDEXER_CELLS;
-        if self.settled && width > TuiWidth::QUALITY {
+        if self.settled && !self.rows.is_empty() && width > TuiWidth::QUALITY && layout.show_indexer
+        {
+            // Reserve room for sort arrows even on unsorted columns. Return
+            // unused metadata space to Title before fitting any row.
+            let wanted_indexer = self
+                .rows
+                .iter()
+                .map(|row| cell_len(&terminal_text(&row.release.indexer)))
+                .max()
+                .unwrap_or_default()
+                .clamp(INDEXER_HEADER.len() + 1, TuiWidth::INDEXER_MAX_CELLS);
             let title_min = if layout.show_quality {
                 TuiWidth::QUALITY_TITLE_MIN
             } else {
                 TuiWidth::TITLE_FLOOR
             };
-            let mut spare = layout.title.saturating_sub(title_min);
+            let mut spare = layout.title - title_min + indexer;
             if layout.show_quality {
-                let measured = self
+                // As before, grow Quality before Indexer, without taking
+                // Indexer's baseline when its contents need that much.
+                spare += quality;
+                let limit = spare - indexer.min(wanted_indexer);
+                quality = self
                     .rows
                     .iter()
-                    .map(|row| {
-                        line_width(&quality_from_labels(row.title.facts.labels(), usize::MAX))
-                    })
+                    .map(|row| quality_width(row.title.facts.labels()))
                     .max()
-                    .unwrap_or_default();
-                let extra = measured
-                    .saturating_sub(quality)
-                    .min(spare)
-                    .min(TuiWidth::QUALITY_MAX_CELLS - quality);
-                quality += extra;
-                spare -= extra;
-                layout.title -= extra;
+                    .unwrap_or_default()
+                    .clamp(
+                        QUALITY_HEADER.len() + 1,
+                        limit.min(TuiWidth::QUALITY_MAX_CELLS),
+                    );
+                spare -= quality;
             }
-            if layout.show_indexer {
-                let measured = self
-                    .rows
-                    .iter()
-                    .map(|row| cell_len(&terminal_text(&row.release.indexer)))
-                    .max()
-                    .unwrap_or_default();
-                let extra = measured
-                    .saturating_sub(indexer)
-                    .min(spare)
-                    .min(TuiWidth::INDEXER_MAX_CELLS - indexer);
-                indexer += extra;
-                layout.title -= extra;
-            }
+            indexer = spare.min(wanted_indexer);
+            layout.title = title_min + spare - indexer;
         }
         Columns {
             layout,
@@ -262,14 +266,14 @@ impl TableColumns {
         }
         Cell::left(label("Title", "title"), self.title_width).add_to(&mut line);
         let quality = if layout.show_quality {
-            label("Quality", "quality")
+            label(QUALITY_HEADER, "quality")
         } else {
             // The composite quality order isn't a resolution sort.
             Line::raw("Res")
         };
         Cell::left(quality, self.quality_width()).add_to(&mut line);
         if layout.show_indexer {
-            Cell::left(label("Indexer", "indexer"), self.columns.indexer).add_to(&mut line);
+            Cell::left(label(INDEXER_HEADER, "indexer"), self.columns.indexer).add_to(&mut line);
         }
         if self.protocol {
             Cell::left(
@@ -464,13 +468,15 @@ impl TableView<'_> {
             .max()
             .unwrap_or_default()
             .max("Title".len() + usize::from(self.sort_order == SortOrder::Title));
-        let narrow = !self.rows.is_empty() && width <= TuiWidth::QUALITY;
+        // Measure the entire prepared set, never just the viewport. Wide
+        // streaming tables keep their fixed baseline until the final reply.
+        let fit_title = !self.rows.is_empty() && (self.settled || width <= TuiWidth::QUALITY);
         let table = TableColumns {
             columns,
             protocol: self.show_protocol,
             library: self.show_library,
             sort: self.sort_order,
-            title_width: if narrow {
+            title_width: if fit_title {
                 columns.layout.title.min(measured)
             } else {
                 columns.layout.title
