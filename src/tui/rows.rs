@@ -388,6 +388,7 @@ impl RowModel {
                         .then_some(&marked as &dyn Fn(&Release) -> bool),
                 },
                 Some(&facts),
+                filters.preferred_title(&outcome.request).as_ref(),
             )
         };
         use ExclusionReason as Reason;
@@ -944,6 +945,110 @@ mod tests {
             view.derive(Some(snapshot), modes.live());
             assert_eq!(titles(&view), expected, "browse={browse} sort={chosen:?}");
         }
+    }
+
+    #[test]
+    fn automatic_quality_promotes_title_and_year_without_filtering_or_changing_cli_positions() {
+        use crate::models::ConfigDefaults;
+        use crate::results::{LaunchFilters, filter_results};
+
+        let titles_by_quality = [
+            "The.Man.from.Toronto.2022.2160p",
+            "The.Girl.From.Plainville.S01.1080p",
+            "From.2023.S01E03.1080p",
+            "From.2022.S01E02.1080p",
+            "FROM 2022 S01E03 720p",
+            "From.2022.S01E04.2160p.BluRay.FRENCH",
+        ];
+        let releases: Vec<_> = titles_by_quality
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Release {
+                size_bytes: Some((10u64 << 30).into()),
+                ..release(t, &i.to_string(), 20 - i as u64, None)
+            })
+            .collect();
+        let launch = LaunchFilters::resolve(
+            &ConfigDefaults::default(),
+            &ConfigDefaults::default(),
+            false,
+            false,
+            None,
+        );
+        let cli = filter_results(&releases, &launch.filters, Overlays::default());
+        assert_eq!(cli.kept, [0, 1, 2, 3, 4, 5]);
+        let mut filters = TuiFilters::from_launch(&launch, false);
+        let mut snapshot = SearchOutcome::new(
+            SearchRequest::new("From (2022)", false, None, None),
+            releases,
+            None,
+        );
+        let mut view = model();
+        view.derive(Some(snapshot.clone()), &filters);
+        let order = |indices: [usize; 6]| indices.map(|i| titles_by_quality[i]);
+        assert_eq!(titles(&view), order([3, 4, 0, 1, 2, 5]));
+        assert!(view.hidden_reasons.is_empty());
+        assert!(view.set_selected(0, true));
+        filters.sort_explicit = true;
+        view.derive(Some(snapshot.clone()), &filters);
+        assert_eq!(titles(&view), order([5, 0, 1, 2, 3, 4]));
+        assert!(view.row(4).unwrap().selected);
+        filters.sort_explicit = false;
+        snapshot.request.query = "From 2023".into();
+        view.derive(Some(snapshot.clone()), &filters);
+        assert_eq!(titles(&view), order([2, 0, 1, 3, 4, 5]));
+        for query in [
+            "From",
+            "2022",
+            "From (2022) S01",
+            "From S01 2022",
+            "Unrelated 2022",
+        ] {
+            snapshot.request.query = query.into();
+            view.derive(Some(snapshot.clone()), &filters);
+            assert_eq!(titles(&view), titles_by_quality, "{query}");
+        }
+    }
+
+    #[test]
+    fn title_preference_is_bounded_and_requires_an_automatic_quality_search() {
+        let mut filters = filters();
+        let mut request = SearchRequest::new("From (2022)", false, None, None);
+        assert!(filters.preferred_title(&request).is_none()); // seeders
+        filters.sort_order = SortOrder::Quality;
+        request.browse = true;
+        assert!(filters.preferred_title(&request).is_none());
+        request.browse = false;
+        for query in [
+            "From",
+            "2022",
+            "From S01 2022",
+            "From (2022) S01",
+            "From.2022p",
+            "From 1899",
+        ] {
+            request.query = query.into();
+            assert!(filters.preferred_title(&request).is_none(), "{query}");
+        }
+        request.query = format!("{} 2022x", "a".repeat(crate::titles::TITLE_PARSE_CHARS - 5));
+        assert!(filters.preferred_title(&request).is_none());
+        request.query = "Café C++ (2022)".into();
+        let mut view = model();
+        view.derive(
+            Some(SearchOutcome::new(
+                request,
+                vec![
+                    release("Café.C.2022.2160p", "wrong", 40, None),
+                    release("CAFE\u{301}_C++.[2022].720p", "match", 10, None),
+                ],
+                None,
+            )),
+            &filters,
+        );
+        assert_eq!(
+            titles(&view),
+            ["CAFE\u{301}_C++.[2022].720p", "Café.C.2022.2160p"]
+        );
     }
 
     #[test]

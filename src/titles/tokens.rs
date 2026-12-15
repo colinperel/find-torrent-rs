@@ -28,6 +28,16 @@ pub(super) fn normalized_name(value: &str) -> String {
 }
 
 pattern!(pub(super) WORD_TOKEN: regex = r"[\pL\pN]+");
+pattern!(pub(super) YEAR: fancy_regex = r"(?<![\pL\pN])(?:19|20)[0-9]{2}(?![\pL\pN])");
+pattern!(NAME_SEPARATORS: regex = r"[\s._-]+");
+
+pub(super) fn media_name(value: &str) -> String {
+    // Keep punctuation unrelated to release-name separators: C++ is not C.
+    NAME_SEPARATORS
+        .replace_all(&normalized_name(value), " ")
+        .trim()
+        .to_owned()
+}
 
 /// Casefolds and NFC-normalizes the bounded prefix, then returns runs of
 /// Unicode letters and numbers in order. Underscores separate tokens.

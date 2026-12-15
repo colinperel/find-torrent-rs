@@ -41,6 +41,7 @@ pub fn suspicion(
 #[derive(Debug)]
 pub(crate) struct ListingFacts {
     quality: QualityFacts,
+    title_year: Option<titles::TitleYear>,
     foreign: bool,
     seasons: titles::SeasonEvidence,
     pub(crate) identity: Option<titles::EncodeIdentity>,
@@ -51,6 +52,7 @@ impl ListingFacts {
     pub(crate) fn analyze(title: &str, tokens: &[titles::QualityToken]) -> Self {
         Self {
             quality: QualityFacts::parse(title),
+            title_year: titles::TitleYear::release(title),
             foreign: titles::language_evidence(title).foreign_audio(),
             seasons: titles::SeasonEvidence::parse(title),
             identity: titles::encode_from_tokens(title, tokens),
@@ -123,12 +125,16 @@ fn rank(
     releases: &[&Release],
     filters: &Filters,
     facts: Option<&[&ListingFacts]>,
+    preferred_title: Option<&titles::TitleYear>,
 ) {
     match filters.sort_order {
         SortOrder::Prowlarr => (),
         SortOrder::Quality => indices.sort_by_cached_key(|&i| {
             let r = releases[i];
             Reverse((
+                preferred_title
+                    .zip(facts)
+                    .is_some_and(|(title, facts)| facts[i].title_year.as_ref() == Some(title)),
                 facts.map_or_else(
                     || QualityFacts::parse(&r.title).rank(r, &filters.ranking),
                     |facts| facts[i].quality.rank(r, &filters.ranking),
@@ -434,7 +440,7 @@ pub fn filter_listings(
     f: &Filters,
     overlays: Overlays<'_>,
 ) -> FilteredResults {
-    filter_with_facts(releases, f, overlays, None)
+    filter_with_facts(releases, f, overlays, None, None)
 }
 
 /// Streaming callers supply the immutable facts in the same order as the releases.
@@ -443,6 +449,7 @@ pub(crate) fn filter_with_facts(
     f: &Filters,
     overlays: Overlays<'_>,
     facts: Option<&[&ListingFacts]>,
+    preferred_title: Option<&titles::TitleYear>,
 ) -> FilteredResults {
     use ExclusionReason::*;
     let mut c = Candidates {
@@ -523,7 +530,7 @@ pub(crate) fn filter_with_facts(
                 )
                 .is_none_or(|r| !f.resolution.contains(r))
     });
-    rank(&mut c.rows, releases, f, facts);
+    rank(&mut c.rows, releases, f, facts, preferred_title);
     if f.prefer_english && f.ranking.prefer_english {
         c.rows.sort_by_key(|i| foreign.contains(i));
     }

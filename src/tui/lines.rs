@@ -18,8 +18,7 @@ use crate::{
     formatting::{cell_len, ellipsize, grouped, human_age, human_size, terminal_text},
     library::LibraryScan,
     models::{
-        IndexerRef, ProtocolFilter, RESOLUTIONS, Release, SortOrder, categories_label,
-        invalid_rows_note,
+        IndexerRef, ProtocolFilter, RESOLUTIONS, Release, categories_label, invalid_rows_note,
     },
     results::Suspicion,
     titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
@@ -205,12 +204,16 @@ pub fn owned_show_banner(width: usize, status: &str, hidden: usize) -> Line<'sta
 }
 
 pub(super) fn results_heading(
-    sort: SortOrder,
+    filters: &TuiFilters,
     request: &SearchRequest,
     matched: Option<&[IndexerRef]>,
     width: usize,
 ) -> String {
-    let mut heading = format!("sort {sort}");
+    let mut heading = if filters.preferred_title(request).is_some() {
+        "sort title match + quality".to_owned()
+    } else {
+        format!("sort {}", filters.sort_order)
+    };
     if let Some(browse) = request.browse_heading() {
         heading.push_str(&format!(" · {browse}"));
     } else if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {

@@ -34,6 +34,49 @@ pub use tokens::{
     ARCHIVE_TOKENS, TITLE_PARSE_CHARS, archive_token, casefold, parsed_title, title_tokens,
 };
 
+/// A ranking hint, not an identity: a year can belong to a movie or a series.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TitleYear(String, u16);
+
+impl TitleYear {
+    /// Use the last year as in film identities, so `1917 (2019)` retains its title.
+    fn split(value: &str) -> Option<(Self, &str)> {
+        if parsed_title(value).len() != value.len() {
+            return None;
+        }
+        let year = tokens::YEAR.find_iter(value).last()?.ok()?;
+        let before = &value[..year.start()];
+        let after = &value[year.end()..];
+        let (title, suffix) = if let Some(title) = before.strip_suffix('(') {
+            (title, after.strip_prefix(')')?)
+        } else if let Some(title) = before.strip_suffix('[') {
+            (title, after.strip_prefix(']')?)
+        } else {
+            (before, after)
+        };
+        let name = tokens::media_name(title);
+        if !tokens::WORD_TOKEN.is_match(&name) {
+            return None;
+        }
+        Some((Self(name, year.as_str().parse().ok()?), suffix))
+    }
+
+    pub(crate) fn query(query: &str) -> Option<Self> {
+        let (key, suffix) = Self::split(query)?;
+        if !suffix.is_empty()
+            || !season_markers(query).0.is_empty()
+            || kind::has_loose_episode(query)
+        {
+            return None;
+        }
+        Some(key)
+    }
+
+    pub(crate) fn release(title: &str) -> Option<Self> {
+        Self::split(title).map(|(key, _)| key)
+    }
+}
+
 // In this static regex vocabulary, `\b` is outside character classes.
 // Python word characters are letters, numbers and underscore. Rust's regex
 // word class also includes combining marks/joiners and drops some numbers.

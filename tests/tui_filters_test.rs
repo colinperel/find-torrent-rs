@@ -33,6 +33,28 @@ fn browse(driver: &mut TuiDriver, categories: &str) {
 }
 
 #[tokio::test]
+async fn heading_distinguishes_title_preference_from_explicit_quality() {
+    let fake = FakeProwlarr::start().await;
+    let setup = || {
+        TuiDriver::builder(&fake.url)
+            .query("Movie (2012)")
+            .no_color(true)
+            .size(100, 30)
+    };
+    let mut automatic = setup().build();
+    let screen = automatic.wait_loaded().await;
+    assert_shows(&screen, &["sort title match + quality"]);
+    assert!(screen.find("Movie.2012").unwrap() < screen.find("Flagged.Film").unwrap());
+    assert_eq!(fake.search_queries(), ["Movie (2012)"]);
+    let mut explicit = setup()
+        .sort(find_torrent::models::SortOrder::Quality)
+        .build();
+    let screen = explicit.wait_loaded().await;
+    assert_shows(&screen, &["sort quality"]);
+    assert!(screen.find("Flagged.Film").unwrap() < screen.find("Movie.2012").unwrap());
+}
+
+#[tokio::test]
 async fn default_and_launch_chips_track_live_protocol() {
     let fake = FakeProwlarr::start().await;
     let mut plain = TuiDriver::builder(&fake.url)

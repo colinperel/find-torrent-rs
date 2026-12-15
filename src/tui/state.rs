@@ -16,7 +16,7 @@ use crate::models::{
 };
 use crate::python::python_strip;
 use crate::results::{LaunchFilters, Suspicion, effective_sort};
-use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, query_kind};
+use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, TitleYear, query_kind};
 use crate::tui::presentation::AnalyzedTitle;
 
 pub const SORT_CYCLE: [SortOrder; 4] = [
@@ -115,6 +115,18 @@ impl TuiFilters {
             season_only: launch.season_only,
             sort_explicit: launch.sort_explicit,
         }
+    }
+
+    /// Only the fullscreen automatic quality sort prefers a matching title and year.
+    pub(crate) fn preferred_title(&self, request: &SearchRequest) -> Option<TitleYear> {
+        if self.sort_explicit
+            || self.sort_order != SortOrder::Quality
+            || request.browse
+            || request.episode_target.is_some()
+        {
+            return None;
+        }
+        TitleYear::query(&request.query)
     }
 
     /// Update only defaults: explicit choices stay put across requests and protocols.

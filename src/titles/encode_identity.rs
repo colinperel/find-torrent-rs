@@ -1,14 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::kind::has_loose_episode;
-use super::tokens::{WORD_TOKEN, normalized_name};
+use super::tokens::{WORD_TOKEN, YEAR, media_name};
 use super::{
     EPISODE_PATTERN, Kind, decimal, indexed_episodes, parsed_title, pattern, quality_tokens,
     release_episodes, release_kind, season_markers,
 };
 
-pattern!(NAME_SEPARATORS: regex = r"[\s._-]+");
-pattern!(YEAR: fancy_regex = r"(?<![\pL\pN])(?:19|20)[0-9]{2}(?![\pL\pN])");
 pattern!(EXTRA_CONTENT: fancy_regex = concat!(
     r"(?i)(?<![\pL\pN_])(?:\d{1,2}x\d{1,3}|(?:parts?|pt|vol(?:ume)?s?|d[iİı]s[ck]s?|cd)[0-9]*|",
     r"spec[iİı]als?|extras?|bonus|collect[iİı]on|anthology|complete|",
@@ -21,14 +19,6 @@ const MARKER_SEPARATORS: [char; 8] = [' ', '.', '_', '-', '(', ')', '[', ']'];
 /// Casefolded, NFC name with normalized separators; season (or film year);
 /// and exact episodes (empty for films). Other name punctuation is preserved.
 pub type EncodeIdentity = (String, u32, Vec<u32>);
-
-fn name(value: &str) -> String {
-    // Keep punctuation unrelated to release-name separators: C++ is not C.
-    NAME_SEPARATORS
-        .replace_all(&normalized_name(value), " ")
-        .trim()
-        .to_owned()
-}
 
 fn plain_suffix(tail: &str) -> bool {
     if !matches!(EXTRA_CONTENT.is_match(&tail.replace('_', " ")), Ok(false))
@@ -84,7 +74,7 @@ pub(crate) fn encode_from_tokens(
         {
             return None;
         }
-        return Some((name(&title[..marker.start()]), season, span));
+        return Some((media_name(&title[..marker.start()]), season, span));
     }
     if release_kind(title) == Kind::Pack || has_loose_episode(title) {
         return None;
@@ -93,7 +83,7 @@ pub(crate) fn encode_from_tokens(
     if first_video < year.start() || !metadata_follows(year.end()) {
         return None;
     }
-    let name = name(title[..year.start()].trim_end_matches(MARKER_SEPARATORS));
+    let name = media_name(title[..year.start()].trim_end_matches(MARKER_SEPARATORS));
     if !WORD_TOKEN.is_match(&name) {
         return None;
     }

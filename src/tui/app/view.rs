@@ -343,14 +343,8 @@ impl App {
             self.rows.clock_today(),
             self.session.request().indexer.as_deref(),
         );
-        let heading = (!self.session.on_splash()).then(|| {
-            lines::results_heading(
-                f.sort_order,
-                req,
-                self.session.matched_indexers(),
-                self.width(),
-            )
-        });
+        let heading = (!self.session.on_splash())
+            .then(|| lines::results_heading(f, req, self.session.matched_indexers(), self.width()));
         Chrome {
             pane,
             details,
