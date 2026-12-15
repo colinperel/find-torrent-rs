@@ -452,11 +452,11 @@ pub fn search_progress(
     let text = if matches!(searching.phase, SearchPhase::Resolving) {
         if comfortable {
             format!(
-                "resolving indexer names · {elapsed}s elapsed · {}s timeout · Esc cancels",
+                "resolving indexer names · {elapsed}s elapsed · {}s timeout",
                 INDEXER_RESOLVE_TIMEOUT.as_secs()
             )
         } else {
-            format!("resolving indexers · {elapsed}s · Esc cancels")
+            format!("resolving indexers · {elapsed}s")
         }
     } else {
         let verb = if searching.request.browse {
@@ -469,7 +469,7 @@ pub fn search_progress(
         });
         let long = if comfortable { " elapsed" } else { "" };
         format!(
-            "{verb}{progress} · {elapsed}s{long} · {}s timeout · Esc cancels",
+            "{verb}{progress} · {elapsed}s{long} · {}s timeout",
             REQUEST_TIMEOUT.as_secs()
         )
     };
@@ -936,16 +936,11 @@ pub fn zero_results_text(
 }
 
 pub fn error_text(error: &str, can_restore: bool) -> Vec<Line<'static>> {
-    vec![
-        Line::styled(format!("✗ {}", terminal_text(error)), ERROR),
-        Line::default(),
-        Line::styled(
-            if can_restore {
-                "r retry · / edit query · Esc back to previous results · q quit"
-            } else {
-                "r retry · / edit query · q quit"
-            },
-            MUTED,
-        ),
-    ]
+    // The footer owns retry and back: while editing, those keys do
+    // something else and should not be advertised as result actions.
+    let mut lines = vec![Line::styled(format!("✗ {}", terminal_text(error)), ERROR)];
+    if can_restore {
+        lines.push(Line::styled("Previous results are still available.", MUTED));
+    }
+    lines
 }

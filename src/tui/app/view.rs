@@ -179,6 +179,14 @@ impl App {
                     Instant::now().saturating_duration_since(s.phase_started),
                     self.comfortable(),
                 );
+                if !self.workflows.is_open()
+                    && matches!(
+                        self.controls.focus(),
+                        layout::Focus::Results | layout::Focus::Pane
+                    )
+                {
+                    status.push_span(" · Esc cancels");
+                }
             } else if news {
                 if let Some(s) = &self.status {
                     status = s.line.clone();

@@ -198,6 +198,11 @@ async fn replacement_clears_marks_and_cancel_restores_cached_request() {
     driver.type_text(" ad");
     assert!(fake.posts().is_empty());
     driver.press_char('/');
+    let editing = driver.paint();
+    assert!(
+        editing.contains("searching") && !editing.contains("Esc cancels"),
+        "{editing}"
+    );
     driver.press(Esc);
     assert!(driver.paint().contains("Esc cancels"));
     driver.press(Esc);
@@ -226,6 +231,9 @@ async fn failed_replacement_retries_the_failed_query_not_the_cached_one() {
     );
     assert!(query(&failed).contains("nothing"));
     assert!(driver.footer().contains("r retry"));
+    driver.press_char('/');
+    assert!(!driver.paint().contains("r retry"));
+    driver.press(Esc);
     driver.type_text(" dr");
     landed(&mut driver, "0 of 0").await;
     assert_eq!(fake.search_queries(), ["movie", "nothing", "nothing"]);
