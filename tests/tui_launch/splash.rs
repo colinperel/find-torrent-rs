@@ -71,16 +71,17 @@ async fn recent_queries_show_newest_first_bounded_sanitized_and_only_with_histor
         app.mount(Rect::new(0, 0, 80, 24)).unwrap();
         let painted = settle(&mut app, &mut screen, ready).await;
         let lines: Vec<_> = painted.lines().collect();
-        assert!(painted.contains("Ctrl+R history"), "{painted}");
+        assert_eq!(painted.matches("find-torrent").count(), 1, "{painted}");
         if !enabled {
-            assert!(!painted.contains("recent"), "{painted}");
+            assert!(!painted.contains("Recent searches"), "{painted}");
             assert!(!painted.contains("newest"), "{painted}");
             continue;
         }
         let at = lines
             .iter()
-            .position(|l| l.trim() == "recent")
+            .position(|l| l.trim() == "Recent searches")
             .expect(&painted);
+        assert!(lines[at - 1].trim().is_empty(), "{painted}");
         let shown: Vec<_> = lines[at + 1..=at + 3].iter().map(|l| l.trim()).collect();
         assert_eq!(shown[0], "newest");
         assert!(
@@ -101,10 +102,7 @@ async fn recent_queries_show_newest_first_bounded_sanitized_and_only_with_histor
         .unwrap();
         let covered = paint(&mut app, &mut screen);
         assert!(covered.contains("Search history"), "{covered}");
-        assert!(
-            !covered.lines().any(|l| l.contains(" recent ")),
-            "{covered}"
-        );
+        assert!(!covered.contains("Recent searches"), "{covered}");
         app.event(key(KeyCode::Esc)).unwrap();
         let back = paint(&mut app, &mut screen);
         assert!(!back.contains("Search history"), "{back}");
@@ -240,9 +238,11 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
                 assert!(painted.contains("✓ prowlarr ok · 1 indexer ·"), "{case}");
             }
             assert!(painted.contains("library check off"), "{case}");
-            assert!(painted.contains("Enter search"), "{case}");
-            assert!(painted.contains("Ctrl+R history"), "{case}");
-            assert!(painted.contains("Esc/Ctrl+G back"), "{case}");
+            assert!(painted.contains("search — Enter runs it"), "{case}");
+            assert!(
+                painted.contains("Ctrl+G then b browse a category"),
+                "{case}"
+            );
             assert!(painted.contains("Up Next off"), "{case}");
             if height >= 24 {
                 assert!(painted.contains("██████   ██████"), "{case}");

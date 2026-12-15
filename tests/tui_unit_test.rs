@@ -800,11 +800,11 @@ async fn no_color_removes_palette_styles_but_not_focus_and_emphasis() {
                 .any(|cell| cell.fg != Color::Reset || cell.bg != Color::Reset),
             !no_color
         );
-        assert!(
-            cells
-                .iter()
-                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
-        );
+        assert!(cells.iter().any(|cell| if no_color {
+            cell.modifier.contains(Modifier::REVERSED)
+        } else {
+            cell.bg == Color::DarkGray
+        }));
         assert!(
             cells
                 .iter()

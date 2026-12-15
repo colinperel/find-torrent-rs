@@ -2,9 +2,9 @@
 
 use super::{
     presentation::{
-        ACCENT, BOLD, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, REVERSED, SELECTED_GLYPH,
-        SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING, ellipsize_line, hanging_indent, line_width,
-        release_meta, release_quality, suspect_warning, wrap_text,
+        ACCENT, BOLD, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, SELECTED_GLYPH, SPINNER_FRAMES,
+        SUCCESS, TuiWidth, WARNING, ellipsize_line, hanging_indent, line_width, release_meta,
+        release_quality, suspect_warning, wrap_text,
     },
     rows::RowModel,
     search::INDEXER_RESOLVE_TIMEOUT,
@@ -56,7 +56,12 @@ pub(super) fn header_line(
     row_position: Option<String>,
     up_next_ready: Option<usize>,
 ) -> Line<'static> {
-    let mut header = Line::from(Span::styled(APP_NAME, BOLD));
+    // The splash already has the FT wordmark beside the logo.
+    let mut header = if splash {
+        Line::default()
+    } else {
+        Line::from(Span::styled(APP_NAME, BOLD))
+    };
     let mut context = Line::default();
     if !splash && let Some(heading) = results_heading {
         if let Some(position) = row_position {
@@ -319,11 +324,8 @@ pub(super) fn filters_line(
     let room = width.saturating_sub(2);
     let mut used = chips.iter().map(|s| cell_len(s) + 1).sum::<usize>() - 1;
     let total = chips.len();
-    let gap = if used + 2 * (total - 1) <= room {
-        " · "
-    } else {
-        " "
-    };
+    let separated = used + 2 * (total - 1);
+    let gap = if separated <= room { " · " } else { " " };
     if used > room {
         while let Some(last) = chips.pop() {
             used = used.saturating_sub(cell_len(&last) + 1);
@@ -335,16 +337,17 @@ pub(super) fn filters_line(
         }
     }
     let mut line = Line::default();
-    for chip in chips {
-        // Emphasize the protocol without creating a second full-width
-        // reverse-video band competing with the cursor in monochrome.
-        let style = if line.spans.is_empty() {
-            REVERSED
-        } else {
+    // These are applied values, not focusable controls. Give the label
+    // only spare space so it never forces a filter out of view.
+    const LABEL: &str = "Filters: ";
+    if LABEL.len() + separated <= room {
+        line.push_span(Span::styled(LABEL, ACCENT.patch(BOLD)));
+    }
+    for (i, chip) in chips.into_iter().enumerate() {
+        if i > 0 {
             line.push_span(Span::styled(gap, MUTED));
-            BOLD
-        };
-        line.push_span(Span::styled(chip, style.fg(Color::Reset)));
+        }
+        line.push_span(Span::styled(chip, BOLD.fg(Color::Reset)));
     }
     line
 }
@@ -362,26 +365,27 @@ pub struct Summary<'a> {
 pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
     let mut line = Line::from(vec![
         Span::styled(grouped(summary.visible), BOLD),
-        Span::raw(format!(" of {}", grouped(summary.received))),
+        Span::raw(format!(" of {} shown", grouped(summary.received))),
     ]);
     let width = width.saturating_sub(2);
-    let folded = (summary.folded > 0).then(|| {
-        format!(
-            "{} encode{} folded (z)",
-            grouped(summary.folded),
-            if summary.folded == 1 { "" } else { "s" }
-        )
-    });
-    for reason in folded.as_ref().into_iter().chain(summary.reasons) {
-        let needed = 3 + cell_len(reason);
-        if line_width(&line) + needed > width {
-            if line_width(&line) + 2 <= width {
-                line.push_span(Span::styled(" …", MUTED));
-            }
-            break;
-        }
-        line.push_span(Span::styled(" · ", MUTED));
-        line.push_span(Span::raw(reason.clone()));
+    // Folded alternates still belong to the table. Count only listings
+    // outside it as exclusions, and reserve room for that total first.
+    let excluded = summary.received - summary.visible - summary.folded;
+    let divider = if excluded > 0 {
+        format!(" │ {} excluded", grouped(excluded))
+    } else {
+        String::new()
+    };
+    let shown_room = width.saturating_sub(cell_len(&divider));
+    if summary.folded > 0 {
+        let count = grouped(summary.folded);
+        let plural = if summary.folded == 1 { "" } else { "s" };
+        let folded = format!(" · {count} encode{plural} folded (z)");
+        line.push_span(if line_width(&line) + cell_len(&folded) <= shown_room {
+            folded
+        } else {
+            format!(" · {count} folded")
+        });
     }
     for (shown, detail, style) in [
         (
@@ -400,11 +404,23 @@ pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
             MUTED,
         ),
     ] {
-        if shown && line_width(&line) + cell_len(&detail) <= width {
+        if shown && line_width(&line) + cell_len(&detail) <= shown_room {
             line.push_span(Span::styled(detail, style));
         }
     }
-    line
+    if excluded > 0 {
+        line.push_span(Span::styled(divider, BOLD));
+        for (i, reason) in summary.reasons.iter().enumerate() {
+            let separator = if i == 0 { ": " } else { " · " };
+            if line_width(&line) + cell_len(separator) + cell_len(reason) > width {
+                line.push_span(Span::styled(" …", MUTED));
+                break;
+            }
+            line.push_span(Span::styled(separator, MUTED));
+            line.push_span(Span::raw(reason.clone()));
+        }
+    }
+    ellipsize_line(&line, width)
 }
 
 pub fn waiting_summary(searching: &Searching, comfortable: bool) -> Line<'static> {
@@ -753,16 +769,6 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
         ),
     }));
     lines.push(status);
-    lines.push(Line::from(vec![
-        key("Enter"),
-        label(" search · ".into()),
-        key("Ctrl+R"),
-        label(" history · ".into()),
-        key("Esc"),
-        label("/".into()),
-        key("Ctrl+G"),
-        label(" back".into()),
-    ]));
     lines.push(match splash.up_next {
         UpNextCue::Offer => Line::from(vec![
             key("Ctrl+N"),
@@ -781,7 +787,8 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
         label(" help".into()),
     ]));
     if !splash.recent.is_empty() {
-        lines.push(Line::styled("recent", MUTED));
+        lines.push(Line::default());
+        lines.push(Line::styled("Recent searches", BOLD));
         let room = splash.width.saturating_sub(2).max(1);
         lines.extend(
             splash

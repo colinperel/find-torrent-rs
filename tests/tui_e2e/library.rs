@@ -13,7 +13,10 @@ async fn search_renders_library_mark_and_local_filter_changes_do_not_refetch() {
         .size(150, 40)
         .build();
     let loaded = landed(&mut driver, "1 owned").await;
-    assert!(loaded.contains("3 of 5 · 1 non-torrent (p) · 1 under 5 seeders · 1 owned"));
+    assert!(
+        loaded
+            .contains("3 of 5 shown · 1 owned │ 2 excluded: 1 non-torrent (p) · 1 under 5 seeders")
+    );
     assert!(row(&loaded, "Flagged.Film").contains('◆'));
     assert!(!row(&loaded, "SECOND").contains('◆') && !row(&loaded, "NOGUID").contains('◆'));
     driver.press_char('p');

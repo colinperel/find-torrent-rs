@@ -122,7 +122,7 @@ async fn season_filter_keeps_unmarked_releases_and_toggles_without_network() {
             "S11E01",
             "Complete",
             "season 11",
-            "2 of 4 · 2 other seasons",
+            "2 of 4 shown │ 2 excluded: 2 other seasons",
         ],
     );
     assert!(
@@ -150,7 +150,7 @@ async fn season_filter_keeps_unmarked_releases_and_toggles_without_network() {
             "S11E01",
             "Complete",
             "season 11 only",
-            "2 of 4 · 2 other seasons",
+            "2 of 4 shown │ 2 excluded: 2 other seasons",
         ],
     );
     assert!(

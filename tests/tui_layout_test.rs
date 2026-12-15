@@ -178,6 +178,24 @@ async fn closed_filters_show_live_defaults_and_signal_overflow_without_cutting_c
             assert!(screen.contains(label), "{label}: {screen}");
         }
     }
+    let frame = tui.paint();
+    let y = frame
+        .lines()
+        .position(|row| row.contains("protocol torrent"))
+        .unwrap();
+    assert!(
+        frame
+            .lines()
+            .nth(y)
+            .unwrap()
+            .trim_start()
+            .starts_with("Filters: ")
+    );
+    let buffer = tui.buffer();
+    assert!(
+        (0..buffer.area.width)
+            .all(|x| !buffer[(x, y as u16)].modifier.contains(Modifier::REVERSED))
+    );
     tui.resize(80, 16);
     tui.press_char('p');
     assert!(tui.paint().contains("sort newest"));
@@ -353,10 +371,18 @@ async fn tall_details_scroll_under_a_steady_footer_then_restore_the_cursor() {
         tui.press(KeyCode::Esc);
         tui.press(KeyCode::Esc);
         assert!(!tui.paint().contains("HASH-END"));
-        let buffer = tui.buffer();
-        assert!(
-            (0..buffer.area.height).any(|y| buffer[(4, y)].modifier.contains(Modifier::REVERSED))
-        );
+        // Check the release itself, not a reverse-video chip elsewhere.
+        let y = tui
+            .lines()
+            .iter()
+            .position(|line| line.contains("Rich.Film"))
+            .unwrap();
+        let cursor = tui.cell(4, y as u16);
+        if no_color {
+            assert!(cursor.modifier.contains(Modifier::REVERSED));
+        } else {
+            assert_eq!(cursor.bg, Color::DarkGray);
+        }
     }
 }
 

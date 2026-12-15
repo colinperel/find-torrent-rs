@@ -237,7 +237,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     .unwrap();
     let plan = measured.unwrap();
     let buf = term.backend().buffer();
-    assert!(row(buf, plan.summary.y).contains("1 of 3 · 2 encodes folded (z) · 1 owned"));
+    assert!(row(buf, plan.summary.y).contains("1 of 3 shown · 2 encodes folded (z) · 1 owned"));
     assert!(row(buf, plan.body.y).contains("Res"));
     assert!(!row(buf, plan.body.y).contains("Res▼"));
     let result_y = plan.body.y + 1;
@@ -693,6 +693,39 @@ fn details_hide_unknown_audio_languages_but_keep_subtitles_and_named_audio() {
         text_named.contains("audio languages: English"),
         "{text_named}"
     );
+}
+
+#[test]
+fn folded_rows_are_not_exclusions_even_when_reasons_overflow() {
+    let reasons = ["174 under 5 seeders", "100 duplicates", "18 foreign (e)"].map(String::from);
+    for width in [80, 205] {
+        let line = lines::summary_line(
+            width,
+            Summary {
+                visible: 253,
+                received: 589,
+                folded: 44,
+                reasons: &reasons,
+                in_library: 0,
+                suspects: 0,
+                airdates_failed: false,
+            },
+        );
+        let text = line.to_string();
+        assert!(line.width() <= width - 2);
+        assert!(
+            text.starts_with("253 of 589 shown · 44 encodes folded (z) │ 292 excluded"),
+            "{text}"
+        );
+        if width == 205 {
+            assert!(
+                text.ends_with("174 under 5 seeders · 100 duplicates · 18 foreign (e)"),
+                "{text}"
+            );
+        } else {
+            assert!(text.ends_with('…'), "{text}");
+        }
+    }
 }
 
 #[test]

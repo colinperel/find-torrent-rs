@@ -455,7 +455,13 @@ impl RowModel {
         }
         let groups = encode_groups(releases, &filtered.kept, &facts);
         let show = self.show_limit;
-        let over = groups.len().saturating_sub(show);
+        // The cap applies to groups, but every other exclusion (and the
+        // received total) counts releases, including alternate encodes.
+        let over = groups
+            .iter()
+            .skip(show)
+            .map(|(_, members)| members.len())
+            .sum::<usize>();
         if over > 0 {
             self.hidden_reasons
                 .push(format!("{} over row cap (+)", grouped(over)));
@@ -1217,6 +1223,20 @@ mod tests {
         model.derive(Some(full), &filters);
         model.derive(None, &filters);
         assert!(!model.has_packs_and_episodes && model.prepared().is_none());
+    }
+
+    #[test]
+    fn row_cap_counts_all_encodes_in_excluded_groups() {
+        let releases = vec![
+            release("Other Film 2024 1080p WEB-DL", "top", 100, None),
+            release("Fixture Film 2024 1080p WEB-DL x264-BEST", "a", 80, None),
+            release("Fixture Film 2024 720p WEB-DL x265-ALT", "b", 40, None),
+        ];
+        let mut model = RowModel::new(1, true);
+        model.derive(Some(outcome(releases, false)), &filters());
+        assert_eq!(model.len(), 1);
+        assert_eq!(model.folded_count(), 0);
+        assert_eq!(model.hidden_reasons, ["2 over row cap (+)"]);
     }
 
     #[test]

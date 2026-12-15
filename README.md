@@ -63,14 +63,28 @@ find-torrent --tui --browse -c movies      # browse a named category
 This example uses synthetic releases. The pick stays on row 2 when the
 cursor moves to row 3. Press `d` to review the picked release.
 
+**Reading the results.** The filter line shows what applies now. Open
+`f` to see any values that didn't fit. The summary counts folded encodes
+separately from exclusions: “253 of 589 shown” with 44 folded and 292
+excluded means 297 releases made it into the table. Use `z` on a group
+to inspect its other encodes.
+
+**Title and year.** Indexers can return loose matches. For a search like
+`From (2022)`, automatic quality sorting in the TUI favors releases
+starting with the same title and year. This applies within each audio
+preference tier. Other matches remain eligible. A missing year or a
+leading release group can prevent a match. To use quality alone, choose
+it explicitly. Browse, exact Up Next episode searches and CLI ranking
+(including `--grab-top`) are unchanged.
+
 Quick keys:
 - **Search & browse**: `/` focus query, `b` browse by category, `↓` pick category or indexer in the filter panel, `Ctrl+R` query history, `Ctrl+N` Up Next (cached TVmaze air dates; `Shift+R` refreshes).
 - **Filter & sort**: `f` toggle filter panel (`SEARCH` re-runs on `Enter`; `REFINE` updates live; `Space` toggles checkboxes), `p` protocol, `s` sort, `l` hide/show owned releases, `e` English-only, `v` resolution, `0` reset.
 - **Pick & grab**: `j`/`k` navigate, `z` expand/collapse encodes, `Enter` release details, `Space` pick, `a`/`A` pick all / clear picks, `d` grab, `D` grab log, `?` help, `q` quit.
 
 The startup screen focuses the query. Type to search, or press Ctrl+G
-then `b` to browse. Esc or Ctrl+G backs
-out one level: it closes a dialog, leaves a field, or cancels a search. On
+then `b` to browse. Ctrl+G or Esc backs out one level: it closes a dialog,
+leaves a field, or cancels a search. On
 Unix the interface requests explicit Esc reporting (kitty keyboard flag 1)
 without sending a capability query. It pops that flag before handing the
 terminal back. On a legacy terminal, a bare Esc remains pending: the next
