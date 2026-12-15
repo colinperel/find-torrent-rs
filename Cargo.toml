@@ -2,6 +2,8 @@
 name = "find-torrent"
 version = "2.22.2"
 edition = "2024"
+rust-version.workspace = true
+license.workspace = true
 publish = false
 description = "Search Prowlarr and select releases from the terminal"
 
@@ -44,7 +46,7 @@ termina = { version = "=0.3.3", default-features = false }
 [features]
 default = ["readline"]
 # Line editing in the find-torrent program with the system's GNU Readline
-# (GPL-3.0-or-later; private use, see crates/readline-ffi/README.md). The
+# (GPL-3.0-or-later; see crates/readline-ffi/README.md). The
 # library never uses it, so a program depending on the library alone can
 # turn default features off and neither build nor link Readline.
 readline = ["dep:readline-ffi"]
@@ -75,6 +77,10 @@ vt100 = "0.18"
 
 [workspace]
 members = ["crates/readline-ffi"]
+
+[workspace.package]
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
 
 # Keep cold Unicode rule compilation from stalling the first TUI row in debug.
 [profile.dev.package.regex-automata]

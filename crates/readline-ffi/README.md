@@ -1,6 +1,6 @@
 # readline-ffi
 
-A private binding to the installed GNU Readline 8 for find-torrent's
+A binding to the installed GNU Readline 8 for find-torrent's
 selection and confirmation prompts. It is the only crate in the workspace
 that uses `unsafe`; the application crate forbids it. The design and safety
 rules are at the top of `src/lib.rs`. Its `signals` module also answers two
@@ -185,9 +185,7 @@ stay installed where the binary runs. Check with `otool -L` (macOS) or
 ## License
 
 GNU Readline is licensed under the GNU General Public License, version 3
-or later. find-torrent is a private program that is not distributed; the
-GPL's conditions apply when a program is conveyed to others, not to
-private use. If a binary that links Readline is ever given to anyone else,
-the whole program must then be offered under GPL-3.0-or-later terms, with
-its complete corresponding source and the license text. This crate carries
-no license of its own and is not published (`publish = false`).
+or later. This binding and the original find-torrent code are licensed
+under [GPL-3.0-or-later](../../LICENSE). Before distributing linked
+binaries, see the [corresponding source checklist](../../docs/release-readiness.md).
+The crate is not published to a registry (`publish = false`).

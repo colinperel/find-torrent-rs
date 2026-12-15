@@ -1,7 +1,7 @@
 # Third-party notices
 
-The crate's own code carries no license here. These notices cover the parts
-adapted from other projects.
+Original project code is [GPL-3.0-or-later](../LICENSE). These notices
+cover material adapted from other projects; retain their terms and attribution.
 
 ## Rich cell width tables
 
