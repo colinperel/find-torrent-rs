@@ -105,6 +105,7 @@ async fn progressive_picks_post_the_exact_listing_for_each_hash_relationship() {
                 let filtered = driver.paint();
                 assert!(!filtered.contains(&picked));
                 assert!(!row(&filtered, &other).contains('▪'));
+                assert!(!driver.footer().contains("d grab"));
                 driver.press_char('d');
                 assert!(driver.paint().contains("picked listings unavailable"));
                 assert!(fake.posts().is_empty());

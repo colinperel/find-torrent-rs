@@ -150,14 +150,14 @@ use Command::{Effect as Run, Tab as Traverse, *};
 use KeyCode::*;
 
 const QUIT_SHORTCUTS: &[Binding] = &[
-    binding!(ctrl 'q', Run(Effect::Quit); Quit, "^q", "quit"),
+    binding!(ctrl 'q', Run(Effect::Quit); Quit, "Ctrl+Q", "quit"),
     binding!(ctrl 'c', Run(Effect::Quit)),
 ];
 const SCREEN: &[Binding] = &[
     binding!(Esc, Escape; Back, BACK_KEYS, "back"),
-    binding!(ctrl 'r', HistorySearch; OpenHistorySearch, "^r", "history"),
-    binding!(ctrl 'n', Run(Effect::UpNext); OpenUpNext, "^n", "up next"),
-    binding!(KeyCode::Tab, Traverse(true); FocusNext, "tab", "next"),
+    binding!(ctrl 'r', HistorySearch; OpenHistorySearch, "Ctrl+R", "history"),
+    binding!(ctrl 'n', Run(Effect::UpNext); OpenUpNext, "Ctrl+N", "up next"),
+    binding!(KeyCode::Tab, Traverse(true); FocusNext, "Tab", "next"),
     binding!(BackTab, Traverse(false)),
 ];
 const NON_EDITING: &[Binding] = &[
@@ -165,33 +165,33 @@ const NON_EDITING: &[Binding] = &[
     binding!(Char('?'), Run(Effect::Help); Help, "?", "help"),
 ];
 const QUERY: &[Binding] = &[
-    binding!(Enter, Submit; Submit, "enter", "search"),
-    binding!(Up, Recall(true); History, "↑", "earlier queries"),
+    binding!(Enter, Submit; Submit, "Enter", "search"),
+    binding!(Up, Recall(true); History, "↑↓", "recall"),
     binding!(Down, Recall(false)),
 ];
 const CATEGORIES: &[Binding] = &[
-    binding!(Enter, Submit; Submit, "enter", "search"),
+    binding!(Enter, Submit; Submit, "Enter", "search"),
     binding!(Down, OpenDropdown; ShowOverlay, "↓", "categories"),
     binding!(Up, OpenDropdown),
 ];
 const INDEXER: &[Binding] = &[
-    binding!(Enter, Submit; Submit, "enter", "search"),
+    binding!(Enter, Submit; Submit, "Enter", "search"),
     binding!(Down, OpenDropdown; ShowOverlay, "↓", "indexers"),
     binding!(Up, OpenDropdown),
     binding!(Char(' '), OpenDropdown),
 ];
 const LOCAL_SELECT: &[Binding] = &[
-    binding!(Enter, OpenDropdown; ShowOverlay, "enter", "open"),
+    binding!(Enter, OpenDropdown; ShowOverlay, "Enter", "open"),
     binding!(Down, OpenDropdown),
     binding!(Up, OpenDropdown),
     binding!(Char(' '), OpenDropdown),
 ];
 const LOCAL_CHECKBOX: &[Binding] = &[
-    binding!(Char(' '), ToggleCheckbox; Select, "space", "toggle"),
+    binding!(Char(' '), ToggleCheckbox; Select, "Space", "toggle"),
     binding!(Enter, ToggleCheckbox),
 ];
 const DROPDOWN: &[Binding] = &[
-    binding!(Enter, PickDropdown; Select, "enter", "pick"),
+    binding!(Enter, PickDropdown; Select, "Enter", "pick"),
     binding!(Up, Highlight(RegionMove::Line(-1))),
     binding!(Down, Highlight(RegionMove::Line(1)); CursorDown, "↑↓", "highlight"),
     binding!(PageUp, Highlight(RegionMove::Page(-1))),
@@ -232,10 +232,10 @@ const RESULTS: &[Binding] = &[
     binding!(ctrl 'd', Page(1)),
     binding!(ctrl 'u', Page(-1)),
     binding!(Char('z'), Run(Effect::Group); ToggleGroup, "z", "expand"),
-    binding!(Char(' '), Run(Effect::Pick); ToggleSelect, "space", "pick"),
+    binding!(Char(' '), Run(Effect::Pick); ToggleSelect, "Space", "pick"),
     binding!(Char('a'), Run(Effect::SelectAll); SelectAll, "a", "all"),
     binding!(Char('A'), Run(Effect::ClearPicks); ClearSelection, "A", "none"),
-    binding!(Enter, Run(Effect::Details); SelectCursor, "↵", "details"),
+    binding!(Enter, Run(Effect::Details); SelectCursor, "Enter", "details"),
     binding!(Char('c'), Run(Effect::Copy); CopyLink, "c", "copy link"),
     binding!(Char('o'), Run(Effect::Open); OpenInfo, "o", "open"),
     binding!(Char('+'), BumpShow(1)),
@@ -346,6 +346,13 @@ impl Controls {
                 command = Back(step);
                 Some(step.label())
             }
+            Submit
+                if self.focus == Focus::Query
+                    && self.query.value().trim().is_empty()
+                    && !self.categories.value().trim().is_empty() =>
+            {
+                Some("browse")
+            }
             Submit if self.focus != Focus::Query && self.categories_submit_browses() => {
                 Some("browse")
             }
@@ -416,7 +423,7 @@ impl Controls {
                 _ => None,
             },
             Move(_) | Page(_) | FullPage(_) if !context.real_rows => return None,
-            HistorySearch if self.focus != Focus::Query => {
+            HistorySearch if !matches!(self.focus, Focus::Query | Focus::Results | Focus::Pane) => {
                 hint = None;
                 None
             }

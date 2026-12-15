@@ -4,15 +4,15 @@
 use crossterm::event::KeyCode;
 use ratatui::{
     layout::Rect,
-    style::Modifier,
     text::{Line, Span},
 };
 
 use super::chrome::{Scroll, Sheet, SheetSpec, default_width};
 use crate::formatting::cell_len;
+use crate::tui::footer::BACK_KEYS;
 use crate::tui::presentation::{
-    BOLD, GRABBED_GLYPH, LIB_GLYPH, NOT_GRABBABLE_GLYPH, SELECTED_GLYPH, SUSPECT_GLYPH, key_hints,
-    line_width, wrap_text,
+    ACCENT, BOLD, GRABBED_GLYPH, LIB_GLYPH, NOT_GRABBABLE_GLYPH, SELECTED_GLYPH, SUSPECT_GLYPH,
+    key_hints, line_width, wrap_text,
 };
 
 /// Cells between the two columns of groups.
@@ -28,7 +28,7 @@ const WORKFLOW: [Group; 3] = [
         &[
             ("/", "Focus query; Enter searches"),
             ("b", "Browse by category"),
-            ("↑ ↓", "Recall matching queries in input"),
+            ("↑↓", "Recall matching queries in input"),
             ("Ctrl+R", "Search query history"),
             ("Ctrl+N", "Up Next for running shows"),
             ("↓", "Pick category or indexer in field"),
@@ -38,10 +38,10 @@ const WORKFLOW: [Group; 3] = [
     (
         "Navigate results",
         &[
-            ("j ↓ · k ↑", "Move down / up"),
-            ("g G", "First / last row"),
-            ("Ctrl+D Ctrl+U", "Half page down / up"),
-            ("+ = · - _", "Show more / fewer rows"),
+            ("j/↓ · k/↑", "Move down / up"),
+            ("g/G", "First / last row"),
+            ("Ctrl+D/Ctrl+U", "Half page down / up"),
+            ("+/= · -/_", "Show more / fewer rows"),
             ("z", "Toggle encodes"),
             ("Enter", "Full title and details"),
             ("c", "Copy download link"),
@@ -52,10 +52,10 @@ const WORKFLOW: [Group; 3] = [
     (
         "Pick & grab",
         &[
-            ("Space", "Pick row and move down"),
-            ("a A", "Pick grabbable rows / clear picks"),
-            ("d", "Review picks or show progress"),
-            ("y n", "Confirm / cancel grab"),
+            ("Space", "Toggle pick and move down"),
+            ("a/A", "Pick grabbable rows / clear picks"),
+            ("d", "Review picks or row; show progress"),
+            ("y/n", "Confirm / cancel grab"),
             ("D", "Open session grab log"),
         ],
     ),
@@ -83,9 +83,9 @@ const REFERENCE: [Group; 3] = [
         "General",
         &[
             ("?", "Show help"),
-            ("Ctrl+G / Esc", "Back (Ctrl+G is immediate)"),
+            (BACK_KEYS, "Back (Ctrl+G is immediate)"),
             ("q", "Quit from results"),
-            ("Ctrl+Q Ctrl+C", "Quit, including while typing"),
+            ("Ctrl+Q/Ctrl+C", "Quit, including while typing"),
         ],
     ),
     (
@@ -115,10 +115,8 @@ fn group_width((heading, rows): &Group) -> usize {
 fn column(groups: &[Group], width: usize, last_blank: bool) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for (index, (heading, rows)) in groups.iter().enumerate() {
-        lines.push(Line::styled(
-            *heading,
-            BOLD.add_modifier(Modifier::UNDERLINED),
-        ));
+        // A line style would also apply to the gap and the other column.
+        lines.push(Line::from(Span::styled(*heading, ACCENT.patch(BOLD))));
         let keys = rows.iter().map(|(key, _)| cell_len(key)).max().unwrap_or(0);
         let label_width = width.saturating_sub(keys + KEY_GAP).max(1);
         for (key, label) in rows.iter() {
@@ -175,7 +173,7 @@ pub fn help_keymap(width: usize) -> Vec<Line<'static>> {
     let widths = [left + COLUMN_GAP, right];
     let extra = ratio_distribute(width - left - COLUMN_GAP - right, &widths);
     let left_cells = widths[0] + extra[0];
-    let workflow = column(&WORKFLOW, left, true);
+    let workflow = column(&WORKFLOW, left, false);
     let reference = column(&REFERENCE, right, false);
     (0..workflow.len().max(reference.len()))
         .map(|row| {
@@ -199,25 +197,36 @@ pub struct Help {
 impl Help {
     pub(super) fn sheet(&self, screen: Rect) -> Sheet {
         let width = default_width(screen.width);
-        let mut title = Line::styled("Keyboard shortcuts", BOLD);
-        title.push_span("   ");
-        title
-            .spans
-            .extend(key_hints([("↑↓", "scroll"), ("Esc", "close")]).spans);
-        let spec = SheetSpec {
-            width,
-            pad: (1, 1),
-            gutter: false,
-            title: Vec::new(),
-            body_cap: usize::MAX,
-            footer: Vec::new(),
+        let layout = |scrolls: bool| {
+            let mut title = Line::from(Span::styled("Keyboard shortcuts", BOLD));
+            title.push_span("   ");
+            let hints = scrolls
+                .then_some(("↑↓", "scroll"))
+                .into_iter()
+                .chain([(BACK_KEYS, "close")]);
+            title.spans.extend(key_hints(hints).spans);
+            let mut spec = SheetSpec {
+                width,
+                pad: (1, 1),
+                gutter: false,
+                title: Vec::new(),
+                body_cap: usize::MAX,
+                footer: Vec::new(),
+            };
+            spec.title = wrap_text(&title, spec.content_width());
+            spec.layout(screen, |w| {
+                let mut body = vec![Line::default()];
+                body.extend(help_keymap(w));
+                body
+            })
         };
-        let title = wrap_text(&title, spec.content_width());
-        SheetSpec { title, ..spec }.layout(screen, |w| {
-            let mut body = vec![Line::default()];
-            body.extend(help_keymap(w));
-            body
-        })
+        // Don't let a wrapping scroll hint create its own overflow.
+        let sheet = layout(false);
+        if sheet.body_len() > sheet.body_rows() {
+            layout(true)
+        } else {
+            sheet
+        }
     }
 
     /// `true` when the key closes the dialog.

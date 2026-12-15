@@ -84,7 +84,7 @@ async fn reopening_confirmation_keeps_both_buttons_visible_without_results_short
         "{screen}"
     );
     assert!(!screen.contains("nothing grabbed"), "{screen}");
-    assert_eq!(driver.footer().trim(), "Ctrl+G/esc back", "{screen}");
+    assert_eq!(driver.footer().trim(), "Ctrl+G/Esc back", "{screen}");
     // A flush at a size that clips the choices is not a usable review.
     driver.resize(16, 16);
     assert!(!driver.paint().contains("y grab 3"));
@@ -108,7 +108,20 @@ async fn bulk_and_single_pick_skip_ungrabbable_rows_without_posting() {
     assert!(picked.contains("1 not grabbable skipped"));
     assert!(row(&picked, "Flagged.Film").contains('▪') && row(&picked, "SECOND").contains('▪'));
     assert!(row(&picked, "NOGUID").contains('–'));
-    driver.type_text("G ");
+    driver.resize(80, 24);
+    let footer = driver.footer();
+    for hint in ["Space unpick", "Enter details", "f filters", "d grab"] {
+        assert!(footer.contains(hint), "missing {hint}: {footer}");
+    }
+    driver.press_char('G');
+    let footer = driver.footer();
+    assert!(
+        !footer.contains("Space") && footer.contains("d grab"),
+        "{footer}"
+    );
+    driver.press_char('A');
+    assert!(!driver.footer().contains("d grab"));
+    driver.press_char(' ');
     let skipped = driver.paint();
     assert!(skipped.contains("cannot be grabbed"));
     assert!(row(&skipped, "NOGUID").contains('–'));
@@ -384,7 +397,7 @@ async fn overlapping_listing_cancels_replacement_mark_without_disturbing_active_
         .insert("2".into(), search_hold.clone());
     submit(&mut driver, "beta");
     let partial = visible(&mut driver, "Overlap.Film").await;
-    assert!(partial.contains("esc cancel search"), "{partial}");
+    assert!(partial.contains("Ctrl+G/Esc cancel search"), "{partial}");
     driver.press_char(' ');
     assert!(row(&driver.paint(), "Overlap.Film").contains('▪'));
 

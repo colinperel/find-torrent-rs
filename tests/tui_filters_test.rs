@@ -1034,6 +1034,14 @@ async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
         .build();
     let loaded = driver.wait_loaded().await;
     assert!(!loaded.contains("history could not"), "{loaded}");
+    driver.press_char('/');
+    let footer = driver.footer();
+    assert!(
+        !footer.contains("Ctrl+R") && !footer.contains("recall"),
+        "{footer}"
+    );
+    assert!(footer.contains("Enter browse"), "{footer}");
+    driver.press(Esc);
     driver.press_ctrl('r');
     assert_shows(&driver.paint(), &["query history is empty"]);
     assert!(!dir.exists());
@@ -1078,8 +1086,8 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
                 &results,
                 &[
                     "↑↓ move",
-                    "↵ details",
-                    "space pick",
+                    "Enter details",
+                    "Space pick",
                     "d grab",
                     "f filters",
                     "/ search",
@@ -1107,13 +1115,13 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
                 ],
             );
             let back = if width < 80 {
-                "^g back"
+                "Ctrl+G back"
             } else {
-                "Ctrl+G/esc close filters"
+                "Ctrl+G/Esc close filters"
             };
             assert_shows(
                 &driver.footer(),
-                &["↓ categories", back, "tab next", "^q quit"],
+                &["↓ categories", back, "Tab next", "Ctrl+Q quit"],
             );
         }
         driver.resize(80, 16);
@@ -1121,9 +1129,9 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
         let menu = driver.footer();
         assert_shows(
             &menu,
-            &["enter pick", "↑↓ highlight", "Ctrl+G/esc close dropdown"],
+            &["Enter pick", "↑↓ highlight", "Ctrl+G/Esc close dropdown"],
         );
-        assert!(!menu.contains("enter search"));
+        assert!(!menu.contains("Enter search"));
         driver.press_ctrl('g');
         driver.press_ctrl('u');
         assert!(!driver.paint().contains("pending changes"));
@@ -1133,11 +1141,17 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
         }
         assert_shows(
             &driver.footer(),
-            &["↑↓ move", "space pick", "d grab", "/ search", "^g back"],
+            &[
+                "↑↓ move",
+                "Space pick",
+                "d grab",
+                "/ search",
+                "Ctrl+G/Esc close filters",
+            ],
         );
         driver.press_ctrl('g');
         driver.press_char('?');
-        assert_eq!(driver.footer().trim(), "Ctrl+G/esc back");
+        assert_eq!(driver.footer().trim(), "Ctrl+G/Esc back");
         assert_eq!(fake.raw_search_calls(), before);
     }
 }
@@ -1162,7 +1176,7 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
             "SEARCH · Enter re-runs network search",
             "REFINE · live on current results",
             "size ≤ │none",
-            "enter browse",
+            "Enter browse",
         ],
     );
     driver.press(Down);

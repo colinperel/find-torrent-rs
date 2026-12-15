@@ -23,12 +23,40 @@ fn help_keymap_matches_the_oracle_layout() {
     assert!(!side(89) && side(90), "both columns need 44 + 3 + 43 cells");
 }
 
+#[tokio::test]
+async fn help_headings_do_not_style_the_opposite_column() {
+    use ratatui::style::Modifier;
+
+    let fake = Fake::start().await;
+    let mut h = Harness::new(&fake, false, 120, 40);
+    h.workflows.open_help();
+    let buffer = h.buffer();
+    let screen = h.screen();
+    let (y, row) = screen
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.contains("Navigate results"))
+        .unwrap();
+    let cell = |needle: &str| {
+        let x = row.split_once(needle).unwrap().0.chars().count();
+        &buffer[(x as u16, y as u16)]
+    };
+    assert!(cell("Navigate results").modifier.contains(Modifier::BOLD));
+    assert!(!cell("All seasons").modifier.contains(Modifier::BOLD));
+    assert!(
+        !buffer
+            .content
+            .iter()
+            .any(|c| c.modifier.contains(Modifier::UNDERLINED))
+    );
+}
+
 // Oracle: test_help_groups_shortcuts_and_keeps_them_keyboard_reachable and
 // test_enter_closes_the_help_dialog.
 #[tokio::test]
 async fn help_groups_shortcuts_scrolls_and_closes() {
     let fake = Fake::start().await;
-    for (width, height) in [(80u16, 24u16), (100, 40), (120, 50), (236, 52)] {
+    for (width, height) in [(80u16, 24u16), (100, 40), (120, 24), (120, 50), (236, 52)] {
         let mut h = Harness::new(&fake, false, width, height);
         h.workflows.open_help();
         let lines = h.screen();
@@ -45,6 +73,13 @@ async fn help_groups_shortcuts_scrolls_and_closes() {
                 .iter()
                 .any(|l| l.contains("Keyboard shortcuts") && l.contains("close"))
         );
+        let scrolls = lines.iter().any(|l| l.contains('█'));
+        assert_eq!(
+            lines.iter().any(|l| l.contains("↑↓ scroll")),
+            scrolls,
+            "{width}×{height}"
+        );
+        assert!(lines.iter().any(|l| l.contains("Ctrl+G/Esc close")));
         let search = lines
             .iter()
             .find(|l| l.contains("Search & browse"))
@@ -93,6 +128,8 @@ async fn history_lists_newest_first_and_runs_the_chosen_query() {
     h.workflows.open_history(&entries, "");
     assert_eq!(history(&h).options(), ["movie", "other [bold]"]);
     assert!(h.text().contains("other [bold]"));
+    assert!(h.text().contains("Enter runs"));
+    assert!(h.text().contains("Ctrl+G/Esc closes"));
     h.press(&[key(KeyCode::Down), key(KeyCode::Esc)]);
     assert!(!h.workflows.is_open() && h.effects.is_empty());
     h.workflows.open_history(&entries, "");
@@ -123,6 +160,7 @@ async fn history_filters_by_casefolded_substring_from_the_query_text() {
     h.press(&[ch('x')]);
     assert!(history(&h).options().is_empty() && history(&h).highlighted().is_none());
     assert!(h.text().contains("no matching queries"));
+    assert!(!h.text().contains("Enter runs"));
     h.press(&[key(KeyCode::Enter)]);
     assert!(h.workflows.is_open() && h.effects.is_empty());
     h.press(&[key(KeyCode::Esc)]);
@@ -765,30 +803,29 @@ const ORACLE_HELP_92: &[&str] = &[
     "Search & browse                                  Filter & sort",
     "/       Focus query; Enter searches              f       Open or close filters",
     "b       Browse by category                       Ctrl+F  Filter visible titles",
-    "↑ ↓     Recall matching queries in input         p       Change protocol",
+    "↑↓      Recall matching queries in input         p       Change protocol",
     "Ctrl+R  Search query history                     s       Change sort order",
     "Ctrl+N  Up Next for running shows                l       Hide or show owned releases",
     "↓       Pick category or indexer in field        L       Rescan libraries",
     "r       Retry or repeat request                  x       Hide or show suspect releases",
     "                                                 e       Toggle English-only results",
     "Navigate results                                 t       All seasons / query season",
-    "j ↓ · k ↑      Move down / up                    m       All kinds / packs / episodes",
-    "g G            First / last row                  v       Cycle resolution",
-    "Ctrl+D Ctrl+U  Half page down / up               0       Restore launch filters",
-    "+ = · - _      Show more / fewer rows",
+    "j/↓ · k/↑      Move down / up                    m       All kinds / packs / episodes",
+    "g/G            First / last row                  v       Cycle resolution",
+    "Ctrl+D/Ctrl+U  Half page down / up               0       Restore launch filters",
+    "+/= · -/_      Show more / fewer rows",
     "z              Toggle encodes                    General",
     "Enter          Full title and details            ?              Show help",
-    "c              Copy download link                Ctrl+G / Esc   Back (Ctrl+G is immediate)",
+    "c              Copy download link                Ctrl+G/Esc     Back (Ctrl+G is immediate)",
     "o              Open page (SSH: copy)             q              Quit from results",
-    "Tab            Next field or scrollable pane     Ctrl+Q Ctrl+C  Quit, including while typing",
+    "Tab            Next field or scrollable pane     Ctrl+Q/Ctrl+C  Quit, including while typing",
     "",
     "Pick & grab                                      Row marks",
-    "Space  Pick row and move down                    ▪  Picked",
-    "a A    Pick grabbable rows / clear picks         ◆  Owned",
-    "d      Review picks or show progress             ✓  Grabbed",
-    "y n    Confirm / cancel grab                     !  Suspect",
+    "Space  Toggle pick and move down                 ▪  Picked",
+    "a/A    Pick grabbable rows / clear picks         ◆  Owned",
+    "d      Review picks or row; show progress        ✓  Grabbed",
+    "y/n    Confirm / cancel grab                     !  Suspect",
     "D      Open session grab log                     –  Not grabbable",
-    "",
 ];
 
 /// Rich layout at 60 columns, with the fullscreen Ctrl+G shortcut.
@@ -796,17 +833,17 @@ const ORACLE_HELP_60: &[&str] = &[
     "Search & browse",
     "/       Focus query; Enter searches",
     "b       Browse by category",
-    "↑ ↓     Recall matching queries in input",
+    "↑↓      Recall matching queries in input",
     "Ctrl+R  Search query history",
     "Ctrl+N  Up Next for running shows",
     "↓       Pick category or indexer in field",
     "r       Retry or repeat request",
     "",
     "Navigate results",
-    "j ↓ · k ↑      Move down / up",
-    "g G            First / last row",
-    "Ctrl+D Ctrl+U  Half page down / up",
-    "+ = · - _      Show more / fewer rows",
+    "j/↓ · k/↑      Move down / up",
+    "g/G            First / last row",
+    "Ctrl+D/Ctrl+U  Half page down / up",
+    "+/= · -/_      Show more / fewer rows",
     "z              Toggle encodes",
     "Enter          Full title and details",
     "c              Copy download link",
@@ -814,10 +851,10 @@ const ORACLE_HELP_60: &[&str] = &[
     "Tab            Next field or scrollable pane",
     "",
     "Pick & grab",
-    "Space  Pick row and move down",
-    "a A    Pick grabbable rows / clear picks",
-    "d      Review picks or show progress",
-    "y n    Confirm / cancel grab",
+    "Space  Toggle pick and move down",
+    "a/A    Pick grabbable rows / clear picks",
+    "d      Review picks or row; show progress",
+    "y/n    Confirm / cancel grab",
     "D      Open session grab log",
     "",
     "Filter & sort",
@@ -836,9 +873,9 @@ const ORACLE_HELP_60: &[&str] = &[
     "",
     "General",
     "?              Show help",
-    "Ctrl+G / Esc   Back (Ctrl+G is immediate)",
+    "Ctrl+G/Esc     Back (Ctrl+G is immediate)",
     "q              Quit from results",
-    "Ctrl+Q Ctrl+C  Quit, including while typing",
+    "Ctrl+Q/Ctrl+C  Quit, including while typing",
     "",
     "Row marks",
     "▪  Picked",

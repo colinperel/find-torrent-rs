@@ -5,7 +5,7 @@ use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     style::{Color, Modifier, Style},
-    text::Line,
+    text::{Line, Span},
 };
 
 use super::chrome::{centered, default_width, draw_lines, frame_box, percent, wrap_content};
@@ -14,8 +14,9 @@ use crate::formatting::terminal_text;
 use crate::python::python_strip;
 use crate::titles::casefold;
 use crate::tui::controls::{Edit, logical_key};
+use crate::tui::footer::BACK_KEYS;
 use crate::tui::layout::input_line;
-use crate::tui::presentation::{ACCENT, BOLD, MUTED};
+use crate::tui::presentation::{ACCENT, BOLD, MUTED, key_hints};
 
 const PLACEHOLDER: &str = "filter history…";
 const EMPTY: &str = "no matching queries";
@@ -167,10 +168,18 @@ impl HistorySearch {
     fn layout(&self, screen: Rect) -> Layout {
         let width = default_width(screen.width);
         let content = width.saturating_sub(4);
-        let title = wrap_content(
-            &Line::styled("Search history (enter runs · esc closes)", BOLD),
-            content,
-        );
+        let mut title = Line::from(Span::styled("Search history", BOLD));
+        title.push_span("   ");
+        let mut hints = Vec::new();
+        if self.matches.len() > 1 {
+            hints.push(("↑↓", "move"));
+        }
+        if !self.matches.is_empty() {
+            hints.push(("Enter", "runs"));
+        }
+        hints.push((BACK_KEYS, "closes"));
+        title.spans.extend(key_hints(hints).spans);
+        let title = wrap_content(&title, content);
         let cap = percent(screen.height, 50).max(1);
         let wrap = |w: usize| -> Vec<Vec<Line<'static>>> {
             if self.matches.is_empty() {

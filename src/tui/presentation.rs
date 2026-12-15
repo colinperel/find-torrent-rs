@@ -191,10 +191,17 @@ pub fn sort_header(order: SortOrder) -> Option<(&'static str, &'static str)> {
 pub fn key_hints(
     hints: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
 ) -> Line<'static> {
+    spaced_key_hints(hints, "  ")
+}
+
+pub(super) fn spaced_key_hints(
+    hints: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    gap: &'static str,
+) -> Line<'static> {
     let mut text = Line::default();
     for (key, label) in hints {
         if !text.spans.is_empty() {
-            text.push_span("  ");
+            text.push_span(gap);
         }
         text.push_span(Span::styled(key.into(), BOLD));
         let label = label.into();

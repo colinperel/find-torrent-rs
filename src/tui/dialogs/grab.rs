@@ -22,6 +22,7 @@ use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
 use crate::titles::{MediaKind, duplicate_media_counts};
+use crate::tui::footer::BACK_KEYS;
 use crate::tui::grabbing::{GrabBatch, RepeatGrabs, failure_reason, grab_row_label};
 use crate::tui::presentation::{
     BOLD, ERROR, LIB_GLYPH, MUTED, REVERSED, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING,
@@ -433,9 +434,9 @@ impl GrabProgress {
             if !self.batch.shared().is_empty() {
                 summary += &format!(" · {}", shared_target_omissions(self.batch.shared().len()));
             }
-            format!("{summary} — Enter / Esc closes")
+            format!("{summary} — Enter or {BACK_KEYS} closes")
         } else {
-            "Esc hides this — the batch keeps running, d brings it back".to_owned()
+            format!("{BACK_KEYS} hides this — the batch keeps running, d in results reopens it")
         };
         text.extend(wrap_text(&Line::styled(footer, MUTED), inner));
         text
@@ -509,7 +510,10 @@ impl GrabLog {
     }
 
     pub(super) fn sheet(&self, screen: Rect) -> Sheet {
-        let title = Line::styled("Session grab log — Esc / Enter closes", BOLD);
+        let title = Line::styled(
+            format!("Session grab log — Enter or {BACK_KEYS} closes"),
+            BOLD,
+        );
         grab_spec(screen, title, Vec::new()).layout(screen, |w| self.body(w))
     }
 
@@ -555,13 +559,13 @@ impl QuitGuard {
                 "q",
                 format!("quit now — the in-flight request finishes, {dropped}"),
             ),
-            ("Esc", "keep working".to_owned()),
+            (BACK_KEYS, "keep working".to_owned()),
         ] {
-            // An 8-cell key column; a label that still does not fit hangs
-            // under itself rather than under the key.
+            // Hang wrapped labels under the label, not the key.
+            let key_width = BACK_KEYS.len() + 2;
             body.push(Line::default());
             body.extend(hanging_indent(
-                &Line::styled(format!("{key:<8}"), BOLD),
+                &Line::styled(format!("{key:<key_width$}"), BOLD),
                 &Line::raw(label),
                 inner,
             ));

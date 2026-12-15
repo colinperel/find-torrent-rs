@@ -273,7 +273,7 @@ async fn up_next(fake: &FakeProwlarr, root: &TempDir) -> TuiDriver {
         .size(120, 35)
         .build();
     let splash = visible(&mut driver, "library index ready").await;
-    assert!(splash.contains("^n up next"), "{splash}");
+    assert!(splash.contains("Ctrl+N up next"), "{splash}");
     driver.press_ctrl('n');
     let initial = driver.paint();
     assert!(
@@ -349,7 +349,7 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     assert!(query(&alpha).contains("Alpha S01E04") && alpha.contains("1 of 3"));
     assert!(alpha.contains("indexer YTS failed") && !alpha.contains("Bravo"));
     assert!(alpha.contains("Up Next: 2 ready"), "{alpha}");
-    assert!(alpha.contains("esc up next"), "{alpha}");
+    assert!(alpha.contains("Ctrl+G/Esc up next"), "{alpha}");
     driver.press_char('d');
     assert!(driver.paint().contains("Grab 1 release?"));
     driver.press_char('n');
@@ -389,7 +389,7 @@ async fn up_next_retries_rate_limit_and_searches_only_ready_then_reuses_cache() 
     hold.release();
     let restored = driver.settle(Duration::from_millis(150)).await;
     assert!(restored.contains("Bravo S01E04"), "{restored}");
-    assert!(restored.contains("esc up next"), "{restored}");
+    assert!(restored.contains("Ctrl+G/Esc up next"), "{restored}");
     driver.press(Esc);
     let back_in_up_next = driver.paint();
     assert!(

@@ -182,7 +182,7 @@ async fn printable_bindings_are_text_in_every_editor_and_control_g_is_back() {
     tui.type_text(printable);
     assert!(query_row(&mut tui).contains(printable));
     assert!(!tui.app.exiting());
-    assert!(tui.footer().contains("enter search"));
+    assert!(tui.footer().contains("Enter search"));
     tui.press_ctrl('g');
     tui.press_char('f');
     tui.type_text(printable);
@@ -339,7 +339,16 @@ async fn history_picker_casefolds_preserves_draft_and_executes_the_highlight() {
     tui.press(KeyCode::Up);
     tui.press(KeyCode::Esc);
     assert!(query_row(&mut tui).contains("  strasse"));
-    assert!(tui.footer().contains("enter search"));
+    tui.resize(80, 24);
+    let footer = tui.footer();
+    for hint in [
+        "Enter search",
+        "Ctrl+R history",
+        "Ctrl+G/Esc leave box",
+        "Ctrl+Q quit",
+    ] {
+        assert!(footer.contains(hint), "missing {hint}: {footer}");
+    }
     assert_eq!(server.searches(), calls);
     tui.press(KeyCode::Esc);
     tui.press_ctrl('r');

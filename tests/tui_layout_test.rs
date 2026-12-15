@@ -332,11 +332,11 @@ async fn tall_details_scroll_under_a_steady_footer_then_restore_the_cursor() {
         let footer = tui.footer();
         for hint in [
             "↑↓ move",
-            "space pick",
+            "Space pick",
             "d grab",
             "/ search",
-            "tab details",
-            "^g back",
+            "Tab details",
+            "Ctrl+G/Esc back",
         ] {
             assert!(footer.contains(hint), "missing {hint}: {footer}");
         }
@@ -715,7 +715,7 @@ async fn query_edit_caret_and_result_cursor_survive_resize() {
         tui.resize(width, height);
         assert_bounded(&mut tui, width, height);
         assert!(tui.lines()[1].contains("draft beta"));
-        assert!(tui.footer().contains("enter search"));
+        assert!(tui.footer().contains("Enter search"));
         // With only one visible row, a retained cursor can be offscreen
         // while the editor owns focus. The details after leaving it prove
         // which listing the cursor still identifies.

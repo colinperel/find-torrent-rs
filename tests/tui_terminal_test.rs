@@ -278,7 +278,7 @@ impl Session {
     fn open(mode: &str, split: Option<Split>, env: &[(&str, &OsStr)]) -> Self {
         let mut session = Self::launch(mode, split, env, GRID, GRID);
         if !mode.starts_with("background") {
-            session.until("the first frame", |s| s.contains("^q quit"));
+            session.until("the first frame", |s| s.contains("ctrl+q quit"));
         }
         session
     }
@@ -884,9 +884,9 @@ impl Session {
             .nth(usize::from(rows) - 1)
             .unwrap_or_default();
         if screen.contents().to_lowercase().contains(HELP) {
-            last.trim() == "Ctrl+G/esc back"
+            last.trim() == "Ctrl+G/Esc back"
         } else {
-            last.contains("q quit")
+            last.contains("q quit") || last.contains("Ctrl+Q quit")
         }
     }
 

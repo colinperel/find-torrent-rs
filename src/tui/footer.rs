@@ -1,10 +1,10 @@
 //! Rank and fit the controller's advertised, currently active bindings.
 
-use super::presentation::{key_hints, line_width};
+use super::presentation::{line_width, spaced_key_hints};
 use ratatui::text::Line;
 
 /// Ctrl+G takes the same Back step without waiting for an escape sequence.
-pub(super) const BACK_KEYS: &str = "Ctrl+G/esc";
+pub(super) const BACK_KEYS: &str = "Ctrl+G/Esc";
 
 /// Declaration order is display order, independent of priority under pressure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,8 +50,8 @@ impl Action {
         match self {
             ShowGrabLog | SelectAll | ClearSelection | Browse | CycleKind | CycleResolution
             | ResetFilters => 0,
-            CycleProtocol | CycleSort | ToggleHideLibrary => 1,
-            History | OpenHistorySearch | OpenUpNext | ToggleSuspect | ToggleEnglishOnly => 2,
+            CycleProtocol | CycleSort | ToggleHideLibrary | History => 1,
+            OpenHistorySearch | OpenUpNext | ToggleSuspect | ToggleEnglishOnly => 2,
             ToggleGroup | CopyLink | OpenInfo => 3,
             ToggleFilterBar | SelectCursor => 4,
             FocusNext => 5,
@@ -86,27 +86,27 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
     let mut kept = hints.to_vec();
     kept.sort_by_key(|hint| hint.action);
     kept.dedup_by_key(|hint| hint.action);
-    let render = |hints: &[Hint<'_>], short: bool| {
-        key_hints(hints.iter().map(|hint| {
-            (
-                hint.key,
-                if short {
-                    hint.action.short().unwrap_or(hint.label)
-                } else {
-                    hint.label
-                },
-            )
-        }))
+    let render = |hints: &[Hint<'_>], gap| {
+        spaced_key_hints(hints.iter().map(|hint| (hint.key, hint.label)), gap)
     };
     let budget = width.saturating_sub(2);
-    let full = render(&kept, false);
+    let full = render(&kept, "  ");
     if line_width(&full) <= budget {
         return full;
     }
+    for hint in &mut kept {
+        hint.label = hint.action.short().unwrap_or(hint.label);
+    }
     loop {
-        let line = render(&kept, true);
-        if line_width(&line) <= budget {
+        let line = render(&kept, "  ");
+        let used = line_width(&line);
+        if used <= budget {
             return line;
+        }
+        // At 80 columns all core result hints fit with full key names if
+        // the gap shrinks by one cell. Keep the keys bold in either case.
+        if used - budget < kept.len() {
+            return render(&kept, " ");
         }
         let remove = kept
             .iter()
@@ -123,8 +123,11 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
                 .iter_mut()
                 .find(|hint| hint.action == Action::Back && hint.key == BACK_KEYS)
         {
-            back.key = "^g";
-            back.label = "back";
+            if back.label == "back" {
+                back.key = "Ctrl+G";
+            } else {
+                back.label = "back";
+            }
         } else {
             kept.remove(i);
         }

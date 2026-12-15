@@ -37,6 +37,7 @@ pub(super) struct Chrome {
 
 struct Picks {
     count: usize,
+    can_select_all: bool,
     line: Line<'static>,
     outside_batch: usize,
 }
@@ -123,6 +124,10 @@ impl App {
         };
         Picks {
             count: picks.len(),
+            can_select_all: self
+                .rows
+                .rows()
+                .any(|r| !r.selected && r.release.can_grab()),
             line: lines::selection_text(&releases, flagged),
             outside_batch,
         }
@@ -358,6 +363,39 @@ impl App {
             open,
         }
     }
+    fn footer_hints(&self, chrome: &Chrome) -> Vec<Hint<'static>> {
+        if self.workflows.is_open() {
+            return vec![Hint {
+                action: HintAction::Back,
+                key: BACK_KEYS,
+                label: "back",
+            }];
+        }
+        let cx = self.context(self.session.request(), (chrome.copy, chrome.open));
+        let mut hints = self.controls.hints(&cx, &self.filters);
+        // These keys still dispatch to explain unavailable actions. Advertise
+        // only what the current session, picks and cursor can actually do.
+        let row = self.rows.row(self.cursor);
+        let pickable = row.is_some_and(|r| r.release.can_grab());
+        hints.retain_mut(|hint| match hint.action {
+            HintAction::History | HintAction::OpenHistorySearch => {
+                !self.history.entries().is_empty()
+            }
+            HintAction::ToggleSelect => {
+                if row.is_some_and(|r| r.selected) {
+                    hint.label = "unpick";
+                }
+                pickable
+            }
+            HintAction::ClearSelection => self.rows.has_marks(),
+            HintAction::SelectAll => chrome.picks.can_select_all,
+            HintAction::Grab => {
+                cx.grab_running || chrome.picks.count > 0 || (pickable && !self.rows.has_marks())
+            }
+            _ => true,
+        });
+        hints
+    }
     fn with_view<R>(
         &self,
         chrome: &Chrome,
@@ -366,7 +404,6 @@ impl App {
         use_view: impl FnOnce(&View<'_>) -> R,
     ) -> R {
         let req = self.session.request();
-        let cx = self.context(req, (chrome.copy, chrome.open));
         let body = match self.table.as_ref().filter(|_| self.table_visible()) {
             Some(table) => Body::Table {
                 table,
@@ -376,15 +413,7 @@ impl App {
             None => Body::Pane(&chrome.pane),
         };
         let covered = self.workflows.is_open();
-        let hints = if covered {
-            vec![Hint {
-                action: HintAction::Back,
-                key: BACK_KEYS,
-                label: "back",
-            }]
-        } else {
-            self.controls.hints(&cx, &self.filters)
-        };
+        let hints = self.footer_hints(chrome);
         let fields = self
             .controls
             .filter_bar_open()

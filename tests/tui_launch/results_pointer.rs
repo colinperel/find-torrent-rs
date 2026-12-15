@@ -895,7 +895,7 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     let open = |f: &mut Fixture| {
         f.paint()
             .last()
-            .is_some_and(|l| l.contains("esc close dropdown"))
+            .is_some_and(|l| l.contains("Ctrl+G/Esc close dropdown"))
     };
     assert!(open(&mut f), "the sort dropdown");
     let menu = f.state();
@@ -936,7 +936,7 @@ async fn an_open_dropdown_covers_only_its_own_cells() {
     assert!(
         f.paint()
             .last()
-            .is_some_and(|l| l.contains("esc close filters")),
+            .is_some_and(|l| l.contains("Ctrl+G/Esc close filters")),
         "and focuses the table"
     );
     f.pointer(Up(Left), 20, 24);

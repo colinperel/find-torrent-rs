@@ -254,7 +254,7 @@ async fn restore_without_refetch() {
     app.event(key(KeyCode::Char('/'))).unwrap();
     app.event(key(KeyCode::Esc)).unwrap();
     let pending = paint(&mut app, &mut screen);
-    assert!(pending.contains("esc cancel search"));
+    assert!(pending.contains("Ctrl+G/Esc cancel search"));
     assert!(!pending.contains("Applied Fixture"));
     app.event(key(KeyCode::Esc)).unwrap();
     let restored = paint(&mut app, &mut screen);
@@ -316,7 +316,7 @@ async fn ctrl_g_back() {
         (KeyCode::Enter, "infohash"),
         (KeyCode::Char('d'), "Grab 1 release?"),
         (KeyCode::Char('?'), "Keyboard shortcuts"),
-        (KeyCode::Char('/'), "esc leave box"),
+        (KeyCode::Char('/'), "Ctrl+G/Esc leave box"),
     ];
     for (open, shown) in layers {
         app.event(key(open)).unwrap();

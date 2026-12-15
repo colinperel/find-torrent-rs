@@ -174,12 +174,15 @@ async fn up_next_is_offered_only_when_it_can_open_and_otherwise_says_why() {
         cfg.tv_dir = tv_dir;
         let scans = cfg.tvmaze_url.is_some() && cfg.tv_dir.is_some();
         let mut app = app(cfg, "");
-        // Wide enough that the footer would show the ^n hint.
+        // Wide enough that the footer would show the Ctrl+N hint.
         let mut screen = Terminal::new(TestBackend::new(160, 24)).unwrap();
         app.mount(Rect::new(0, 0, 160, 24)).unwrap();
         let offered = |painted: &str| {
             let footer = painted.lines().last().unwrap();
-            (painted.contains("Ctrl+N"), footer.contains("^n up next"))
+            (
+                painted.contains("Ctrl+N"),
+                footer.contains("Ctrl+N up next"),
+            )
         };
         if scans {
             // The scan's result waits in the mailbox until update().
