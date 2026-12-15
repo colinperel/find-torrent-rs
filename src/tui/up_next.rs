@@ -47,6 +47,7 @@ use crate::tui::dialogs::chrome::{
 };
 use crate::tui::dialogs::options::OptionList;
 use crate::tui::dialogs::{Mailbox, WorkflowMsg};
+use crate::tui::footer::BACK_KEYS;
 use crate::tui::presentation::{
     ACCENT, BOLD, GRABBED_GLYPH, MUTED, SUCCESS, WARNING, key_hints, wrap_text,
 };
@@ -80,8 +81,6 @@ fn same_search_target(a: &UpNextSearchPlan, b: &UpNextSearchPlan) -> bool {
         _ => false,
     }
 }
-
-const BACK_KEYS: &str = "Ctrl+G/Esc";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
