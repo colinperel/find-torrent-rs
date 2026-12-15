@@ -123,6 +123,8 @@ snapshot exceeds 1 MiB, saving fails with a warning and the last saved file
 stays intact. Recall still works in memory. Concurrent sessions add their
 queries to the shared file, serialized through the empty `history.lock`
 beside it; a session recalls only what it loaded plus its own queries.
+Exit waits at most 2 seconds for pending saves, then warns on stderr
+that history may not have been saved.
 
 Up Next caches confirmed schedule lookups in `tvmaze-cache.json` for 18
 hours. Both live under `$XDG_STATE_HOME/find-torrent/` (default

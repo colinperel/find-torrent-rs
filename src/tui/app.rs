@@ -608,8 +608,9 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         self.stop_interface_work();
+        // Silent: only `run` has a restored terminal to warn on.
         if let Some(writer) = self.writer.take() {
-            writer.close();
+            let _ = writer.close();
         }
     }
 }
@@ -637,6 +638,12 @@ pub async fn run(mut app: App) -> io::Result<u8> {
         }
     }
     let report = app.report(&mut io::stdout().lock());
+    // The terminal is restored; say so if queued history may be lost.
+    if let Some(writer) = app.writer.take()
+        && !writer.close()
+    {
+        let _ = writeln!(io::stderr().lock(), "{}", super::history::FLUSH_WARNING);
+    }
     match screen {
         Ok(result) => {
             result.and(report)?;

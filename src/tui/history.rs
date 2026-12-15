@@ -14,6 +14,7 @@ const LIMIT: usize = 200;
 const MAX_HISTORY_BYTES: u64 = 1024 * 1024;
 pub const LOAD_WARNING: &str = "Query history could not be loaded; starting empty.";
 pub const SAVE_WARNING: &str = "Query history could not be saved.";
+pub const FLUSH_WARNING: &str = "warning: query history may not have been saved";
 
 #[derive(Default)]
 pub struct QueryHistory {
@@ -81,7 +82,10 @@ impl QueryHistory {
             Err(e) => return Err(e),
         };
         // Validate the entire file before accepting even its first query.
-        for entry in serde_json::from_slice::<Vec<String>>(&data)? {
+        // serde_json reports empty or truncated input as UnexpectedEof.
+        let entries = serde_json::from_slice::<Vec<String>>(&data)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        for entry in entries {
             history.remember(&entry);
         }
         Ok(history)
@@ -213,10 +217,22 @@ impl HistoryWriter {
             .remember(query);
         let _ = self.wake.try_send(());
     }
-    /// Called on TUI exit: drain, but a stalled filesystem cannot hold the terminal.
-    pub fn close(self) {
-        drop(self.wake);
-        let _ = self.finished.recv_timeout(Duration::from_secs(2));
+    /// Called on TUI exit: drain, but a stalled filesystem or another
+    /// session's lock cannot hold the terminal. False unless every queued
+    /// query was saved.
+    pub fn close(self) -> bool {
+        let Self {
+            pending,
+            wake,
+            finished,
+        } = self;
+        drop(wake);
+        finished.recv_timeout(Duration::from_secs(2)).is_ok()
+            && pending
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entries()
+                .is_empty()
     }
 }
 
@@ -310,11 +326,14 @@ mod tests {
         worker.enqueue("final");
         worker.enqueue("second");
         resume.send(()).unwrap();
-        worker.close();
+        assert!(worker.close());
         assert_eq!(
             seen.into_iter().collect::<Vec<_>>(),
             [vec!["first", "final", "second"]]
         );
+        let failing = HistoryWriter::worker(|_| false).unwrap();
+        failing.enqueue("lost");
+        assert!(!failing.close());
     }
 
     fn session(path: &Path) -> (QueryHistory, HistoryWriter) {
@@ -332,13 +351,25 @@ mod tests {
         let (_, a) = session(&path);
         let (_, b) = session(&path);
         a.enqueue("First");
-        a.close();
+        assert!(a.close());
         b.enqueue("Second");
-        b.close();
+        assert!(b.close());
         assert_eq!(
             QueryHistory::load(&path).unwrap().entries(),
             ["older", "First", "Second"]
         );
+    }
+
+    #[test]
+    fn empty_or_truncated_snapshots_are_replaced() {
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("history");
+        for invalid in [b"".as_slice(), b"[\"a\",", b"[", b"[\"unterminated"] {
+            fs::write(&path, invalid).unwrap();
+            assert_eq!(QueryHistory::load(&path).err(), Some(LOAD_WARNING));
+            merge(&path, &["recovered".into()]).unwrap();
+            assert_eq!(QueryHistory::load(&path).unwrap().entries(), ["recovered"]);
+        }
     }
 
     #[test]
@@ -420,7 +451,7 @@ mod tests {
         let (_, writer) = session(&path);
         writer.enqueue("First");
         let started = std::time::Instant::now();
-        writer.close();
+        assert!(!writer.close());
         assert!(started.elapsed() < Duration::from_secs(4));
         assert_eq!(QueryHistory::load(&path).unwrap().entries(), ["older"]);
         drop(lock);

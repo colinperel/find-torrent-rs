@@ -85,14 +85,14 @@ struct Pty {
 
 impl Pty {
     fn start(url: &str, query: Option<&str>) -> Self {
+        Self::start_with_config(url, query, "airdates = false\nhistory = false\n")
+    }
+
+    fn start_with_config(url: &str, query: Option<&str>, toml: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
         fs::create_dir_all(config.join("find-torrent")).unwrap();
-        fs::write(
-            config.join("find-torrent/config.toml"),
-            "airdates = false\nhistory = false\n",
-        )
-        .unwrap();
+        fs::write(config.join("find-torrent/config.toml"), toml).unwrap();
         let media = root.path().join("media");
         let movies = media.join("Movies");
         let tv = media.join("TV Shows");
@@ -555,6 +555,41 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
         serde_json::from_slice::<Value>(&grabs[0]).unwrap(),
         json!({"guid": GUID, "indexerId": 1})
     );
+    assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quit_with_history_locked_elsewhere_restores_then_warns() {
+    let (server, requests) = fixture().await;
+    let mut tui = Pty::start_with_config(&server.url, None, "airdates = false\nhistory = true\n");
+    tui.until("idle splash", |screen| screen.contains("prowlarr ok"));
+    // Another session holds the history lock for the rest of this test.
+    let state = tui.root.path().join("state/find-torrent");
+    fs::create_dir_all(&state).unwrap();
+    let snapshot = br#"["older"]"#;
+    fs::write(state.join("history"), snapshot).unwrap();
+    let lock = File::create(state.join("history.lock")).unwrap();
+    lock.lock().unwrap();
+    tui.send("success\r");
+    tui.until_by(
+        Instant::now() + COLD_RESULT_DEADLINE,
+        "search results",
+        |screen| {
+            let screen = screen.contents().to_lowercase();
+            screen.contains("witness.film.2024") && !screen.contains("searching")
+        },
+    );
+    // Exits 0 with the terminal restored, without waiting for the lock.
+    tui.send("q");
+    let status = tui.wait_for_exit("quit");
+    assert!(status.success(), "exit {status}: {}", tui.diagnostic());
+    assert!(tui.terminal_restored(), "{}", tui.diagnostic());
+    let stderr = fs::read_to_string(tui.root.path().join("stderr")).unwrap();
+    assert_eq!(
+        stderr.trim(),
+        "warning: query history may not have been saved"
+    );
+    assert_eq!(fs::read(state.join("history")).unwrap(), snapshot);
     assert_eq!(*requests.searches.lock().unwrap(), ["success"]);
 }
 
