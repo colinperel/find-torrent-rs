@@ -29,7 +29,7 @@ fn parse_datetime(v: &Value) -> Option<DateTime<Utc>> {
 
 impl Release {
     /// Validate a parsed row. For untrusted bytes, decode the JSON with
-    /// [`crate::wire_json::from_slice`] to preserve numeric token types.
+    /// [`crate::decode_provider_json`] to preserve numeric token types.
     pub fn from_payload(v: &Value) -> Option<Self> {
         let text = |k: &str| wire_text(&v[k]).map(str::to_owned);
         let count = |k: &str| Magnitude::from_json(&v[k]);
@@ -99,7 +99,7 @@ fn parse_rows<T>(
 }
 
 /// Validate a parsed search payload. Decode untrusted bytes with
-/// [`crate::wire_json::from_slice`] before calling this function.
+/// [`crate::decode_provider_json`] before calling this function.
 pub fn parse_search_payload(v: &Value) -> Result<ParsedRows<Release>, String> {
     parse_search_for_indexers(v, &[])
 }
@@ -122,7 +122,7 @@ pub(super) fn parse_search_for_indexers(
 }
 
 /// Validate a parsed indexer payload. Decode untrusted bytes with
-/// [`crate::wire_json::from_slice`] before calling this function.
+/// [`crate::decode_provider_json`] before calling this function.
 pub fn parse_indexer_payload(v: &Value) -> Result<ParsedRows<IndexerRef>, String> {
     parse_rows(v, "indexer", "indexer", |v| {
         Some(IndexerRef {

@@ -1,6 +1,4 @@
 //! Validated domain records and shared option parsers.
-// Keep the original parser entry points available to library callers.
-pub use crate::client::payload::{parse_indexer_payload, parse_search_payload};
 pub use crate::magnitude::Magnitude;
 use crate::python::{DECIMAL_PRECISION, python_int_text, python_repr, python_strip};
 use crate::titles::casefold;

@@ -1,6 +1,7 @@
 #[path = "domain/ranking.rs"]
 mod ranking;
 
+use find_torrent::client::{parse_indexer_payload, parse_search_payload};
 use find_torrent::{datetime::parse_date, formatting::*, models::*};
 use serde_json::{Value, json};
 

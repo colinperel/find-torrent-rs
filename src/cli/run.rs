@@ -280,7 +280,7 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
                     "authentication failed; check the Prowlarr API key".into()
                 }
                 ProviderFailure::Connectivity => {
-                    "cannot reach Prowlarr; check the server and URL".into()
+                    "cannot reach Prowlarr or read its reply; check the server and URL".into()
                 }
                 ProviderFailure::Timeout => "Prowlarr indexer discovery timed out".into(),
                 ProviderFailure::InvalidData => {

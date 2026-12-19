@@ -4,7 +4,7 @@
 //! error's text: callers see the operation, the status, and built-in guidance
 //! only.
 
-pub(crate) mod payload;
+mod payload;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -25,7 +25,8 @@ pub use crate::transport::MAX_JSON_RESPONSE_BYTES;
 use crate::transport::{
     BodyError, TransportFailure, bounded_json, safe_http_client, transfer_budget, transport_kind,
 };
-use payload::{parse_indexer_payload, parse_search_for_indexers};
+use payload::parse_search_for_indexers;
+pub use payload::{parse_indexer_payload, parse_search_payload};
 
 pub const SEARCH_PATH: &str = "api/v1/search";
 pub const INDEXER_PATH: &str = "api/v1/indexer";
