@@ -174,7 +174,7 @@ pub fn rich_release() -> Value {
 }
 
 pub fn age_releases() -> Vec<Value> {
-    let now = UtcDateTime::now();
+    let now = UtcDateTime::now().truncate_to_second();
     let dates = [
         (now - SignedDuration::days(0)).format(&Rfc3339).unwrap(),
         (now - SignedDuration::days(59)).format(&Rfc3339).unwrap(),
@@ -425,6 +425,7 @@ fn design_release(
     protocol: &str,
 ) -> Value {
     let published = (UtcDateTime::now() - SignedDuration::days(days))
+        .truncate_to_second()
         .format(&Rfc3339)
         .unwrap();
     let indexer_id = if indexer == "The Pirate Bay" { 1 } else { 2 };
