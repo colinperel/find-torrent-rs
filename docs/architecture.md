@@ -15,9 +15,11 @@ same Prowlarr client and domain rules.
 2. The CLI and TUI share [search](../src/search.rs) for target discovery
    and fanout. [Prowlarr](../src/client.rs) and TVmaze use a neutral
    [transport](../src/transport.rs) for request policy and body limits.
-   A bounded channel feeds indexer answers to the collector or TUI worker. Answers may finish out of order. The merge places each
-   batch in target order, not completion order. A failed indexer is not
-   the same as a successful empty answer.
+   Each worker reserves space before starting its request. Together, active
+   requests and queued answers occupy at most 16 slots per search. The
+   collector or TUI worker can receive them out of order. The merge places
+   each batch in target order, not completion order. A failed indexer is
+   not the same as a successful empty answer.
 3. [titles](../src/titles) interprets release names. The fullscreen
    [search worker](../src/tui/search.rs) prepares immutable evidence one
    answer at a time. Two CPU slots are shared across searches. Cancellation
@@ -36,6 +38,21 @@ same Prowlarr client and domain rules.
    a listing, a content match and a grab target. Fullscreen confirmation
    reviews a fixed selection, not whatever later occupies those positions.
    A request with an unknown outcome isn't retried automatically.
+
+## Resource limits
+
+Each JSON response is limited to 8 MiB both on the wire and after
+decompression. Backpressure bounds the transfer queue, **not** the size of
+a finished search. Display, sorting and deduplication still need the parsed
+rows across all indexers. To reduce memory use, limit the indexers or lower
+`--limit` (per indexer); `--show` only shortens the final listing.
+
+A [network timeout](configuration.md#connect) cannot cancel a filesystem
+syscall already running on a blocking thread. The CLI stops waiting for a
+library scan after five seconds or on search failure. Up Next allows two
+seconds for a cache operation, serializing access even if a worker is still
+blocked. A cache miss can mean another TVmaze request on explicit refresh.
+The executable shuts down without joining abandoned blocking work.
 
 ## Terminal boundary
 

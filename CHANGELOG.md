@@ -36,11 +36,11 @@ Rust library internals are not stable automation interfaces.
   [ranking](docs/configuration.md#ranking).
 - Report failed schedule checks instead of silently omitting them.
   Bound the CLI wait for library annotations and keep schedule cache I/O
-  off the fullscreen event loop.
+  off the fullscreen event loop. Limit queued search results and stop
+  trickling JSON responses after [a total transfer budget](docs/configuration.md#connect).
 - Make terminal dependencies optional for library-only builds and narrow
   the unversioned Rust implementation interface. Library scans take
   `&settings.library_roots()`, not the full credential-bearing settings.
-
 - Show recent searches when history is enabled and offer Up Next only
   when the TV library is ready. Use Ctrl+G to leave the query over SSH.
 - Keep release names, active filters, sort order and the visible row range
