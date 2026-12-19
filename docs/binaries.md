@@ -28,7 +28,7 @@ rustup toolchain install 1.100.1 --profile minimal
 RUSTUP_TOOLCHAIN=1.100.1 python3 -I -B scripts/candidate.py /tmp/new-candidates
 ```
 
-The destination must not exist. Source comes from `git archive HEAD`, not the
+The destination must not exist, but its parent directory must exist. Source comes from `git archive HEAD`, not the
 working directory or `.git`. The online step uses a fresh Cargo home to vendor
 all locked registry crates, including build, dev and other-target crates. It
 also fetches SHA-256-pinned GNU and Rust sources. No credentials, custom Cargo
@@ -69,7 +69,11 @@ system. Require a matching GNU Readline 8 ABI (`libreadline.so.8` on Linux,
 macOS deployment target or glibc baseline older than the tested host.
 
 For an offline rebuild, preinstall the same native prerequisites and Rust
-version, then disconnect networking. From the extracted `candidate/` directory:
+version, then disconnect networking. Extract under a clean directory such
+as a new temporary directory outside your home and existing workspaces.
+Cargo also reads ancestor `.cargo/config.toml` and `.cargo/config` files
+even with a fresh Cargo home. Check that no such files can override the
+compiler, target or linker. From the extracted `candidate/` directory:
 
 ```sh
 RUSTUP_TOOLCHAIN=1.100.1 python3 -I -B source/scripts/candidate.py --rebuild ./rebuilt
@@ -100,7 +104,9 @@ claim of byte-for-byte determinism across host toolchains, SDKs or timestamps.
   texts and file-level notices travel **in** the full vendored sources. Review
   changes to this inventory before approval, including embedded notices such
   as ring's BoringSSL, fiat and once_cell code, and Unicode/WHATWG data.
-  Unknown expressions or missing notice files stop packaging. For crates that
+  Unknown expressions or missing notice files stop packaging. An authors
+  list or patent notice is not itself a license grant. Check the license
+  text for every selected dependency, not just the index. For crates that
   omit the shared workspace MIT grant, the index points to matching texts from
   Ratatui, WezTerm and winapi-rs siblings. These mappings are version-specific.
 - Rust standard library: MIT where offered; see `COPYRIGHT-library.html` for
