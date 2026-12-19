@@ -1,3 +1,5 @@
+![find-torrent](docs/assets/logo/lockup.svg)
+
 # find-torrent
 
 A standalone Rust terminal client for searching Prowlarr and selecting releases to grab. Original project code is licensed under [GPL-3.0-or-later](LICENSE); see [third-party notices](third_party/README.md).
