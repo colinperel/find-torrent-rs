@@ -755,6 +755,26 @@ async fn search_times_out_and_closes_on_stalled_headers_or_body() {
     }
 }
 
+#[tokio::test]
+async fn discovery_classifies_timeouts_before_and_during_the_body() {
+    for head in [
+        "HTTP/1.1 200 OK\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n[",
+    ] {
+        let (listener, url) = loopback().await;
+        let prowlarr = client(&url);
+        let (result, ()) = tokio::time::timeout(PROMPT, async {
+            tokio::join!(
+                prowlarr.enabled_indexers(Some(Duration::from_millis(300))),
+                held_open(listener, head, &[]),
+            )
+        })
+        .await
+        .expect("discovery did not abandon the stalled response");
+        assert_eq!(result.unwrap_err().kind, ProviderFailure::Timeout);
+    }
+}
+
 /// Send a piece immediately, then a piece at each interval. The last piece
 /// arrives beyond the read budget, but no gap between pieces exceeds it.
 async fn trickle_body(mut stream: TcpStream, body: &[u8], step: Duration) {
@@ -1103,6 +1123,40 @@ async fn fan_out_reaches_but_never_exceeds_the_cap_and_merges_in_target_order() 
     let titles: Vec<_> = merged.releases().map(|r| r.title.clone()).collect();
     let expected: Vec<_> = (1..=37).map(|id| format!("r{id}")).collect();
     assert_eq!(titles, expected);
+}
+
+#[tokio::test]
+async fn stalled_consumer_limits_unread_searches_and_can_cancel_a_full_queue() {
+    let (started, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let url = serve(Router::new().route(
+        "/api/v1/search",
+        get(move || async move {
+            started.send(()).unwrap();
+            axum::Json(json!([{"title": "Fixture"}]))
+        }),
+    ))
+    .await;
+    let targets: Vec<_> = (1..=3 * MAX_PARALLEL_SEARCHES as u64)
+        .map(|id| indexer(id, "Fixture"))
+        .collect();
+    let cancel = CancellationToken::new();
+    let mut answers = search_each(&client(&url), &targets, &request("q"), &cancel);
+    tokio::time::timeout(PROMPT, async {
+        for _ in 0..MAX_PARALLEL_SEARCHES {
+            requests.recv().await.unwrap();
+        }
+        // Already completed answers count against the same window as in-flight work.
+        let quiet = Duration::from_millis(200);
+        assert!(tokio::time::timeout(quiet, requests.recv()).await.is_err());
+        assert_eq!(answers.next().await.unwrap().releases.len(), 1);
+        requests.recv().await.unwrap();
+        assert!(tokio::time::timeout(quiet, requests.recv()).await.is_err());
+        cancel.cancel();
+        assert!(answers.next().await.is_none());
+        assert!(requests.try_recv().is_err());
+    })
+    .await
+    .expect("a slow consumer blocked search progress or cancellation");
 }
 
 #[tokio::test(flavor = "multi_thread")]

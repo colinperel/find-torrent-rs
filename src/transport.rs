@@ -61,22 +61,38 @@ pub(crate) fn safe_http_client(read_timeout: Option<Duration>) -> Result<Client,
         .map_err(|_| "cannot initialize the HTTP client".to_owned())
 }
 
-/// A failed transport operation, named without upstream text.
-pub(crate) fn transport_kind(error: &reqwest::Error) -> &'static str {
-    if error.is_connect() {
-        if error.is_timeout() {
+/// A failed transport operation, classified without upstream text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TransportFailure {
+    Timeout(&'static str),
+    Connection(&'static str),
+}
+
+impl TransportFailure {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Timeout(name) | Self::Connection(name) => name,
+        }
+    }
+}
+
+pub(crate) fn transport_kind(error: &reqwest::Error) -> TransportFailure {
+    if error.is_timeout() {
+        TransportFailure::Timeout(if error.is_connect() {
             "ConnectTimeout"
         } else {
-            "ConnectError"
-        }
-    } else if error.is_timeout() {
-        "Timeout"
-    } else if error.is_body() || error.is_decode() {
-        "ReadError"
-    } else if error.is_builder() {
-        "InvalidRequest"
+            "Timeout"
+        })
     } else {
-        "RemoteProtocolError"
+        TransportFailure::Connection(if error.is_connect() {
+            "ConnectError"
+        } else if error.is_body() || error.is_decode() {
+            "ReadError"
+        } else if error.is_builder() {
+            "InvalidRequest"
+        } else {
+            "RemoteProtocolError"
+        })
     }
 }
 
@@ -84,7 +100,7 @@ pub(crate) fn transport_kind(error: &reqwest::Error) -> &'static str {
 #[derive(Debug)]
 pub(crate) enum BodyError {
     /// The connection failed mid-body; the payload names the failure kind.
-    Transport(&'static str),
+    Transport(TransportFailure),
     /// The body was refused; the message is credential-safe and final.
     Rejected(String),
 }
@@ -145,7 +161,7 @@ async fn read_bounded(
         let chunk = match read_timeout {
             Some(timeout) => tokio::time::timeout(timeout, read)
                 .await
-                .map_err(|_| BodyError::Transport("Timeout"))?,
+                .map_err(|_| BodyError::Transport(TransportFailure::Timeout("Timeout")))?,
             None => read.await,
         }
         .map_err(|e| BodyError::Transport(transport_kind(&e)))?;

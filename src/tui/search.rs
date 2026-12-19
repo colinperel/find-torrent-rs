@@ -16,12 +16,13 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::airdates::{ShowSchedule, fetch_optional_schedule, lookup_show};
-use crate::client::{self, IndexerAnswer, ProwlarrClient, search_each, search_targets};
+use crate::client::{self, IndexerAnswer, ProwlarrClient};
 use crate::models::{IndexerRef, Magnitude, ParsedRows, invalid_rows_note};
+use crate::search::SearchSession;
 use crate::tui::state::{
     AnalyzedAnswer, Failed, Idle, Loaded, SearchOutcome, SearchPhase, SearchRequest, Searching,
     SessionState,
@@ -42,6 +43,8 @@ pub enum SearchMessage {
     Answered {
         generation: u64,
         answer: AnalyzedAnswer,
+        /// Held until delivery or discard, including for stale generations.
+        _slot: OwnedSemaphorePermit,
     },
     Completed {
         generation: u64,
@@ -74,7 +77,9 @@ impl fmt::Debug for SearchMessage {
                 .field("generation", generation)
                 .field("targets", &targets.rows.len())
                 .finish(),
-            Self::Answered { generation, answer } => f
+            Self::Answered {
+                generation, answer, ..
+            } => f
                 .debug_struct("Answered")
                 .field("generation", generation)
                 .field("indexer", &answer.metadata.indexer.name)
@@ -146,7 +151,7 @@ pub struct SearchController {
     limit: Magnitude,
     spawn: Spawn,
     post: Post,
-    analyze: Analyze,
+    analysis: ReplyAnalysis,
     airdates_url: Option<String>,
     generation: u64,
     cancelled: CancellationToken,
@@ -178,14 +183,17 @@ impl SearchController {
             limit,
             spawn,
             post,
-            analyze: Arc::new(move |answer, request, stop| {
-                AnalyzedAnswer::prepare(
-                    answer,
-                    request.episode_target.as_ref(),
-                    lookup.then_some(&request.query),
-                    || stop.is_cancelled(),
-                )
-            }),
+            analysis: ReplyAnalysis {
+                slots: Arc::new(Semaphore::new(2)),
+                prepare: Arc::new(move |answer, request, stop| {
+                    AnalyzedAnswer::prepare(
+                        answer,
+                        request.episode_target.as_ref(),
+                        lookup.then_some(&request.query),
+                        || stop.is_cancelled(),
+                    )
+                }),
+            },
             airdates_url,
             generation: 0,
             cancelled: CancellationToken::new(),
@@ -288,7 +296,7 @@ impl SearchController {
                 generation,
                 self.cancelled.clone(),
                 self.post.clone(),
-                self.analyze.clone(),
+                self.analysis.clone(),
             ),
         );
         if self.wants_airdates(generation)
@@ -470,7 +478,9 @@ impl SearchController {
                 self.current(generation)?.targets_known(targets, now);
                 Some(SearchUpdate::Progressed)
             }
-            SearchMessage::Answered { generation, answer } => self.answered(generation, answer),
+            SearchMessage::Answered {
+                generation, answer, ..
+            } => self.answered(generation, answer),
             SearchMessage::Completed { generation } => self.completed(generation),
             SearchMessage::LookupFailed {
                 generation,
@@ -600,6 +610,14 @@ fn takes_airdates(state: &SessionState, generation: u64) -> bool {
     }
 }
 
+/// Shared by every generation of a controller. Allow a batch in analysis
+/// alongside a queued batch, without limiting delivery of control messages.
+#[derive(Clone)]
+struct ReplyAnalysis {
+    slots: Arc<Semaphore>,
+    prepare: Analyze,
+}
+
 type Analyze = Arc<
     dyn Fn(IndexerAnswer, &SearchRequest, &CancellationToken) -> Option<AnalyzedAnswer>
         + Send
@@ -649,20 +667,26 @@ async fn search_worker(
     generation: u64,
     cancelled: CancellationToken,
     post: Post,
-    analyze: Analyze,
+    analysis: ReplyAnalysis,
 ) {
-    let lookup = search_targets(
+    let lookup = SearchSession::discover(
         &prowlarr,
         request.indexer.as_deref(),
+        client::SearchRequest {
+            query: request.query.clone(),
+            limit,
+            categories: request.categories.clone().unwrap_or_default(),
+            timeout: None,
+        },
         Some(INDEXER_RESOLVE_TIMEOUT),
     );
-    let targets = tokio::select! {
+    let resolved = tokio::select! {
         biased;
         () = cancelled.cancelled() => return,
-        targets = lookup => targets,
+        resolved = lookup => resolved,
     };
-    let targets = match targets {
-        Ok(targets) => targets,
+    let session = match resolved {
+        Ok(session) => session,
         Err(error) => {
             if !cancelled.is_cancelled() {
                 post(SearchMessage::LookupFailed {
@@ -673,22 +697,31 @@ async fn search_worker(
             return;
         }
     };
-    let indexers = targets.rows.clone();
+    let (targets, mut answers) = session.stream(&cancelled);
     post(SearchMessage::TargetsKnown {
         generation,
         targets,
     });
-    let fan_out = client::SearchRequest {
-        query: request.query.clone(),
-        limit,
-        categories: request.categories.clone().unwrap_or_default(),
-        timeout: None,
-    };
-    let mut answers = search_each(&prowlarr, &indexers, &fan_out, &cancelled);
     let request = Arc::new(request);
     while let Some(answer) = answers.next().await {
-        match analyze_reply(analyze.clone(), answer, request.clone(), &cancelled).await {
-            Ok(Some(answer)) => post(SearchMessage::Answered { generation, answer }),
+        let slot = tokio::select! {
+            biased;
+            () = cancelled.cancelled() => return,
+            slot = analysis.slots.clone().acquire_owned() => slot.expect("reply semaphore never closes"),
+        };
+        match analyze_reply(
+            analysis.prepare.clone(),
+            answer,
+            request.clone(),
+            &cancelled,
+        )
+        .await
+        {
+            Ok(Some(answer)) => post(SearchMessage::Answered {
+                generation,
+                answer,
+                _slot: slot,
+            }),
             Ok(None) => return,
             Err(_) => {
                 post(SearchMessage::LookupFailed {
@@ -792,6 +825,14 @@ mod tests {
         AnalyzedAnswer::prepare(answer, None, None, || false).unwrap()
     }
 
+    fn answered_message(generation: u64, answer: AnalyzedAnswer) -> SearchMessage {
+        SearchMessage::Answered {
+            generation,
+            answer,
+            _slot: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+        }
+    }
+
     fn targets_for(generation: u64, ids: &[u64], skipped: usize) -> SearchMessage {
         SearchMessage::TargetsKnown {
             generation,
@@ -813,10 +854,7 @@ mod tests {
             .generation;
         let feed = [
             targets_for(generation, &[1], 0),
-            SearchMessage::Answered {
-                generation,
-                answer: answer(1, &[title]),
-            },
+            answered_message(generation, answer(1, &[title])),
             SearchMessage::Completed { generation },
         ];
         for message in feed {
@@ -854,14 +892,8 @@ mod tests {
         assert_eq!(controller.matched_indexers().map(<[_]>::len), Some(3));
         assert!(paint_now(&searching, None));
 
-        let answered = |id, titles: &[&str]| SearchMessage::Answered {
-            generation,
-            answer: answer(id, titles),
-        };
-        controller.handle(SearchMessage::Answered {
-            generation,
-            answer: failure(2, "boom"),
-        });
+        let answered = |id, titles: &[&str]| answered_message(generation, answer(id, titles));
+        controller.handle(answered_message(generation, failure(2, "boom")));
         let shown = controller.outcome();
         controller.handle(answered(3, &["C1"]));
         let searching = controller
@@ -907,10 +939,7 @@ mod tests {
         assert!(controller.handle(targets_for(pending, &[1], 0)).is_some());
         for message in [
             targets_for(first, &[1], 0),
-            SearchMessage::Answered {
-                generation: first,
-                answer: answer(1, &["Stale"]),
-            },
+            answered_message(first, answer(1, &["Stale"])),
             SearchMessage::Completed { generation: first },
             SearchMessage::LookupFailed {
                 generation: first,
@@ -1044,10 +1073,10 @@ mod tests {
             .generation;
         controller.handle(targets_for(generation, &[1, 2], 2));
         for id in [1, 2] {
-            controller.handle(SearchMessage::Answered {
+            controller.handle(answered_message(
                 generation,
-                answer: failure(id, "Prowlarr returned HTTP 500 while searching"),
-            });
+                failure(id, "Prowlarr returned HTTP 500 while searching"),
+            ));
         }
         let failed = controller.handle(SearchMessage::Completed { generation });
         assert!(matches!(failed, Some(SearchUpdate::Failed { .. })));
@@ -1074,9 +1103,9 @@ mod tests {
         });
         let generation = controller.start(request).generation;
         controller.handle(targets_for(generation, &[1], 0));
-        controller.handle(SearchMessage::Answered {
+        controller.handle(answered_message(
             generation,
-            answer: AnalyzedAnswer::prepare(
+            AnalyzedAnswer::prepare(
                 raw_answer(
                     1,
                     &[
@@ -1091,7 +1120,7 @@ mod tests {
                 || false,
             )
             .unwrap(),
-        });
+        ));
         controller.handle(SearchMessage::Completed { generation });
         let outcome = controller.outcome().unwrap_or_else(|| unreachable!());
         assert_eq!(titles(&outcome), ["Fixture.Show.S01E02.1080p"]);
@@ -1177,10 +1206,7 @@ mod tests {
         // B lands: nothing can restore A any more, so its lookup stops.
         let feed = [
             targets_for(b, &[1], 0),
-            SearchMessage::Answered {
-                generation: b,
-                answer: answer(1, &["Fixture.Show.S01E02"]),
-            },
+            answered_message(b, answer(1, &["Fixture.Show.S01E02"])),
             SearchMessage::Completed { generation: b },
         ];
         for message in feed {
@@ -1233,10 +1259,10 @@ mod tests {
             .generation;
         controller.handle(targets_for(bare, &[1, 2], 0));
         assert_eq!(lookups(&controller), [(shown, false)]);
-        controller.handle(SearchMessage::Answered {
-            generation: bare,
-            answer: answer(1, &["Fixture.Show.S02E01.1080p"]),
-        });
+        controller.handle(answered_message(
+            bare,
+            answer(1, &["Fixture.Show.S02E01.1080p"]),
+        ));
         assert_eq!(lookups(&controller), [(shown, false), (bare, false)]);
         assert_eq!(controller.outcome().map(|o| o.len()), Some(1));
 
@@ -1477,6 +1503,53 @@ mod tests {
         live.join_workers().await;
     }
 
+    #[tokio::test]
+    async fn undelivered_answers_bound_analysis_across_generations_but_not_control_messages() {
+        let fake = fake(4, |id| vec![release_payload("Fixture", id)]).await;
+        let mut live = live(&fake, false, false);
+        for id in 1..=4 {
+            fake.open(id);
+        }
+        live.controller
+            .start(SearchRequest::new("first", false, None, None));
+        assert!(live.step().await.0.starts_with("TargetsKnown"));
+        async fn receive(messages: &mut mpsc::UnboundedReceiver<SearchMessage>) -> SearchMessage {
+            tokio::time::timeout(PROMPT, messages.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+        let first = receive(&mut live.messages).await;
+        let second = receive(&mut live.messages).await;
+        assert!(matches!(first, SearchMessage::Answered { .. }));
+        assert!(matches!(second, SearchMessage::Answered { .. }));
+        let quiet = Duration::from_millis(200);
+        assert!(
+            tokio::time::timeout(quiet, live.messages.recv())
+                .await
+                .is_err()
+        );
+
+        // A replacement may resolve immediately, but stale batches still
+        // count until the foreground handles or discards them.
+        live.controller
+            .start(SearchRequest::new("next", false, None, None));
+        assert!(live.step().await.0.starts_with("TargetsKnown"));
+        fake.wait_started(8).await;
+        assert!(
+            tokio::time::timeout(quiet, live.messages.recv())
+                .await
+                .is_err()
+        );
+        assert!(live.controller.handle(first).is_none());
+        let next = receive(&mut live.messages).await;
+        assert!(matches!(next, SearchMessage::Answered { .. }));
+        live.controller.cancel();
+        live.join_workers().await;
+        assert!(live.messages.try_recv().is_err());
+        drop((second, next));
+    }
+
     #[test]
     fn foreground_can_cancel_and_finish_while_reply_analysis_is_held() {
         // Only one runtime thread: putting CPU work on Tokio would also block
@@ -1493,8 +1566,8 @@ mod tests {
             let entered = Arc::new(Notify::new());
             let signal = entered.clone();
             let gate = Mutex::new(gate);
-            let analyze = live.controller.analyze.clone();
-            live.controller.analyze = Arc::new(move |answer, request, stop| {
+            let analyze = live.controller.analysis.prepare.clone();
+            live.controller.analysis.prepare = Arc::new(move |answer, request, stop| {
                 signal.notify_one();
                 let released = gate.lock().unwrap().recv_timeout(PROMPT).is_ok();
                 let result = analyze(answer, request, stop);

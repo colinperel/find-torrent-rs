@@ -11,11 +11,11 @@ use url::Url;
 
 use super::{Episode, ShowSchedule};
 use crate::{
-    client::transport::{BodyError, bounded_json, safe_http_client, transport_kind},
     config::tvmaze_base_url,
     datetime::parse_date,
     models::{Magnitude, wire_text},
     titles::title_tokens,
+    transport::{BodyError, bounded_json, safe_http_client, transport_kind},
 };
 
 /// Air-date failures skip an optional check, never the release search itself.
@@ -84,13 +84,13 @@ async fn request(
         .query(params)
         .send()
         .await
-        .map_err(|e| (AirdatesError::CannotReach(transport_kind(&e)), None))?;
+        .map_err(|e| (AirdatesError::CannotReach(transport_kind(&e).name()), None))?;
     match response.status() {
         StatusCode::OK => bounded_json(response, "TVmaze", "schedule lookup", None)
             .await
             .map(Some)
             .map_err(|e| match e {
-                BodyError::Transport(kind) => (AirdatesError::CannotReach(kind), None),
+                BodyError::Transport(kind) => (AirdatesError::CannotReach(kind.name()), None),
                 BodyError::Rejected(_) => (AirdatesError::UnexpectedResponse, None),
             }),
         StatusCode::NOT_FOUND if allow_missing => Ok(None),

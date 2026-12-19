@@ -4,7 +4,7 @@
 //! error's text: callers see the operation, the status, and built-in guidance
 //! only.
 
-pub(crate) mod transport;
+pub(crate) mod payload;
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -20,14 +20,13 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::formatting::{ellipsize, printable};
-use crate::models::{
-    IndexerRef, Magnitude, ParsedRows, Release, invalid_rows_note, parse_indexer_payload,
-    parse_search_for_indexers,
-};
+use crate::models::{IndexerRef, Magnitude, ParsedRows, Release, invalid_rows_note};
 use crate::titles::casefold;
-
-pub use transport::MAX_JSON_RESPONSE_BYTES;
-use transport::{BodyError, bounded_json, safe_http_client, transport_kind};
+pub use crate::transport::MAX_JSON_RESPONSE_BYTES;
+use crate::transport::{
+    BodyError, TransportFailure, bounded_json, safe_http_client, transport_kind,
+};
+use payload::{parse_indexer_payload, parse_search_for_indexers};
 
 pub const SEARCH_PATH: &str = "api/v1/search";
 pub const INDEXER_PATH: &str = "api/v1/indexer";
@@ -112,9 +111,46 @@ impl fmt::Display for TargetError {
 
 impl std::error::Error for TargetError {}
 
+/// Discovery diagnostics must not expose even the origin included in ordinary
+/// connection errors. Classify at the source, never by parsing a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderFailure {
+    Authentication,
+    Connectivity,
+    Timeout,
+    InvalidData,
+    NoEnabledIndexers,
+    Http(u16),
+}
+
+/// A classified failure. Display text may include the configured origin,
+/// never the base path, credentials or an upstream response body.
+#[derive(Debug)]
+pub struct ProviderError {
+    pub kind: ProviderFailure,
+    message: String,
+}
+
+impl fmt::Display for ProviderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ProviderError {}
+
+impl ProviderError {
+    fn invalid_data(message: String) -> Self {
+        Self {
+            kind: ProviderFailure::InvalidData,
+            message,
+        }
+    }
+}
+
 /// A transport failure before any HTTP status arrived.
 struct SendFailure {
-    kind: &'static str,
+    kind: TransportFailure,
     /// The request provably never left this process.
     unsent: bool,
 }
@@ -178,7 +214,10 @@ impl ProwlarrClient {
                 pairs.append_pair("categories", &category.to_string());
             }
         }
-        let payload = self.get_json(url, "searching", timeout).await?;
+        let payload = self
+            .get_json(url, "searching", timeout)
+            .await
+            .map_err(|e| e.message)?;
         parse_search_for_indexers(&payload, indexer_ids)
     }
 
@@ -189,10 +228,37 @@ impl ProwlarrClient {
         &self,
         timeout: Option<Duration>,
     ) -> Result<ParsedRows<IndexerRef>, String> {
+        self.discover(timeout).await.map_err(|e| e.message)
+    }
+
+    async fn discover(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Result<ParsedRows<IndexerRef>, ProviderError> {
         let payload = self
             .get_json(self.endpoint(INDEXER_PATH), "listing indexers", timeout)
             .await?;
-        parse_indexer_payload(&payload)
+        parse_indexer_payload(&payload).map_err(ProviderError::invalid_data)
+    }
+
+    /// Searchable indexers, without a name filter. Unlike [`Self::indexers`],
+    /// an empty or all-disabled listing is a classified discovery failure.
+    pub async fn enabled_indexers(
+        &self,
+        timeout: Option<Duration>,
+    ) -> Result<ParsedRows<IndexerRef>, ProviderError> {
+        let mut targets = self.discover(timeout).await?;
+        targets.rows.retain(|row| row.enabled);
+        if targets.rows.is_empty() {
+            return Err(ProviderError {
+                kind: ProviderFailure::NoEnabledIndexers,
+                message: format!(
+                    "Prowlarr has no enabled indexers to search{}",
+                    skipped_note(targets.skipped)
+                ),
+            });
+        }
+        Ok(targets)
     }
 
     /// Hand one release to Prowlarr. Never replayed; the body is never read.
@@ -209,7 +275,7 @@ impl ProwlarrClient {
             .send(None, || self.request(Method::POST, url.clone()).json(&body))
             .await
             .map_err(|failure| {
-                let kind = failure.kind;
+                let kind = failure.kind.name();
                 if failure.unsent {
                     GrabError {
                         outcome: GrabOutcome::NotSent,
@@ -267,7 +333,7 @@ impl ProwlarrClient {
             .ok()
             .and_then(Result::ok)
             .ok_or(SendFailure {
-                kind: "PoolTimeout",
+                kind: TransportFailure::Timeout("PoolTimeout"),
                 unsent: true,
             })?;
         // Reqwest only exposes the complete response head here. Its native
@@ -296,7 +362,7 @@ impl ProwlarrClient {
                 Err(_) => {
                     // The timeout may have elapsed after the request went out.
                     return Err(SendFailure {
-                        kind: "Timeout",
+                        kind: TransportFailure::Timeout("Timeout"),
                         unsent: false,
                     });
                 }
@@ -309,14 +375,31 @@ impl ProwlarrClient {
         url: Url,
         action: &str,
         timeout: Option<Duration>,
-    ) -> Result<serde_json::Value, String> {
-        let unreachable = |kind| format!("cannot reach Prowlarr at {} ({kind})", self.origin);
+    ) -> Result<serde_json::Value, ProviderError> {
+        let unreachable = |failure: TransportFailure| ProviderError {
+            kind: match failure {
+                TransportFailure::Timeout(_) => ProviderFailure::Timeout,
+                TransportFailure::Connection(_) => ProviderFailure::Connectivity,
+            },
+            message: format!(
+                "cannot reach Prowlarr at {} ({})",
+                self.origin,
+                failure.name()
+            ),
+        };
         let (response, _permit) = self
             .send(timeout, || self.request(Method::GET, url.clone()))
             .await
             .map_err(|failure| unreachable(failure.kind))?;
         if !response.status().is_success() {
-            return Err(http_error_message(&response, action, false));
+            return Err(ProviderError {
+                kind: match response.status().as_u16() {
+                    401 | 403 => ProviderFailure::Authentication,
+                    408 | 504 => ProviderFailure::Timeout,
+                    code => ProviderFailure::Http(code),
+                },
+                message: http_error_message(&response, action, false),
+            });
         }
         // The permit stays held until the body is read or abandoned.
         let read_budget = timeout.unwrap_or(REQUEST_TIMEOUT);
@@ -324,7 +407,7 @@ impl ProwlarrClient {
             .await
             .map_err(|error| match error {
                 BodyError::Transport(kind) => unreachable(kind),
-                BodyError::Rejected(message) => message,
+                BodyError::Rejected(message) => ProviderError::invalid_data(message),
             })
     }
 }
@@ -374,36 +457,47 @@ fn http_error_message(response: &Response, action: &str, grabbing: bool) -> Stri
     message
 }
 
+fn skipped_note(skipped: usize) -> String {
+    match skipped {
+        0 => String::new(),
+        count => format!("; {}", invalid_rows_note("indexer", count)),
+    }
+}
+
 /// Discover enabled indexers, then apply `--indexer` locally.
 pub async fn search_targets(
     client: &ProwlarrClient,
     needle: Option<&str>,
     timeout: Option<Duration>,
 ) -> Result<ParsedRows<IndexerRef>, TargetError> {
+    let Some(needle) = needle else {
+        return client
+            .enabled_indexers(timeout)
+            .await
+            .map_err(|e| TargetError::Prowlarr(e.message));
+    };
     let discovery = client
         .indexers(timeout)
         .await
         .map_err(TargetError::Prowlarr)?;
-    let note = match discovery.skipped {
-        0 => String::new(),
-        skipped => format!("; {}", invalid_rows_note("indexer", skipped)),
-    };
-    let mut matches: Vec<&IndexerRef> = discovery.rows.iter().collect();
-    if let Some(needle) = needle {
-        let folded = casefold(needle);
-        matches.retain(|row| casefold(&row.name).contains(&folded));
-        if matches.is_empty() {
-            let mut names: Vec<&str> = discovery.rows.iter().map(|r| r.name.as_str()).collect();
-            names.sort_unstable();
-            let available = match names.join(", ") {
-                names if names.is_empty() => "none configured".to_owned(),
-                names => ellipsize(&names, MAX_INDEXER_LIST),
-            };
-            return Err(TargetError::Usage(format!(
-                "no Prowlarr indexer name contains {}; available: {available}{note}",
-                quoted(needle)
-            )));
-        }
+    let note = skipped_note(discovery.skipped);
+    let folded = casefold(needle);
+    let matches: Vec<_> = discovery
+        .rows
+        .iter()
+        .filter(|row| casefold(&row.name).contains(&folded))
+        .collect();
+    if matches.is_empty() {
+        let mut names: Vec<&str> = discovery.rows.iter().map(|r| r.name.as_str()).collect();
+        names.sort_unstable();
+        let available = match names.join(", ") {
+            names if names.is_empty() => "none configured".to_owned(),
+            names => ellipsize(&names, MAX_INDEXER_LIST),
+        };
+        return Err(TargetError::Usage(format!(
+            "no Prowlarr indexer name contains {}; available: {available}{note}",
+            quoted(needle)
+        )));
     }
     let enabled: Vec<IndexerRef> = matches
         .iter()
@@ -411,11 +505,6 @@ pub async fn search_targets(
         .map(|r| (*r).clone())
         .collect();
     if enabled.is_empty() {
-        let Some(needle) = needle else {
-            return Err(TargetError::Prowlarr(format!(
-                "Prowlarr has no enabled indexers to search{note}"
-            )));
-        };
         let names: Vec<&str> = matches.iter().map(|r| r.name.as_str()).collect();
         return Err(TargetError::Usage(format!(
             "every indexer matching {} is disabled in Prowlarr: {}{note}",
@@ -569,7 +658,7 @@ impl MergedSearch {
 /// Dropping it, or cancelling the token it was started with, stops queued
 /// indexers from being requested and aborts the requests in flight.
 pub struct SearchAnswers {
-    answers: mpsc::UnboundedReceiver<IndexerAnswer>,
+    answers: mpsc::Receiver<IndexerAnswer>,
     workers: JoinSet<()>,
     cancel: CancellationToken,
 }
@@ -616,7 +705,7 @@ pub fn search_each(
     cancel: &CancellationToken,
 ) -> SearchAnswers {
     let cancel = cancel.child_token();
-    let (sender, answers) = mpsc::unbounded_channel();
+    let (sender, answers) = mpsc::channel(MAX_PARALLEL_SEARCHES);
     let mut workers = JoinSet::new();
     if !cancel.is_cancelled() {
         let pending = Arc::new(Mutex::new(
@@ -644,7 +733,7 @@ async fn search_worker(
     client: ProwlarrClient,
     pending: Arc<Mutex<VecDeque<IndexerRef>>>,
     request: Arc<SearchRequest>,
-    answers: mpsc::UnboundedSender<IndexerAnswer>,
+    answers: mpsc::Sender<IndexerAnswer>,
     cancel: CancellationToken,
 ) {
     loop {
@@ -656,6 +745,16 @@ async fn search_worker(
             queue.pop_front()
         };
         let Some(indexer) = claimed else { return };
+        // Reserve before issuing the request: in-flight and unread answers
+        // together fit one window, even when the consumer stops polling.
+        let permit = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            permit = answers.reserve() => match permit {
+                Ok(permit) => permit,
+                Err(_) => return,
+            },
+        };
         let search = client.search(
             &request.query,
             &request.limit,
@@ -682,9 +781,7 @@ async fn search_worker(
                 skipped: 0,
             },
         };
-        if answers.send(answer).is_err() {
-            return;
-        }
+        permit.send(answer);
     }
 }
 
@@ -694,13 +791,20 @@ pub async fn search_all(
     indexers: &[IndexerRef],
     request: &SearchRequest,
 ) -> Result<MergedSearch, String> {
-    let mut merged = MergedSearch::new(indexers.to_vec());
-    let mut answers = search_each(client, indexers, request, &CancellationToken::new());
-    while let Some(answer) = answers.next().await {
-        merged.add(answer);
-    }
-    match merged.all_failed() {
-        Some(error) => Err(error),
-        None => Ok(merged),
+    search_each(client, indexers, request, &CancellationToken::new())
+        .merge(indexers)
+        .await
+}
+
+impl SearchAnswers {
+    pub(crate) async fn merge(mut self, indexers: &[IndexerRef]) -> Result<MergedSearch, String> {
+        let mut merged = MergedSearch::new(indexers.to_vec());
+        while let Some(answer) = self.next().await {
+            merged.add(answer);
+        }
+        match merged.all_failed() {
+            Some(error) => Err(error),
+            None => Ok(merged),
+        }
     }
 }

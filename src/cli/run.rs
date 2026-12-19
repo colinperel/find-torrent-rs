@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::airdates::{
     AirdatesError, ShowSchedule, fetch_optional_schedule, local_today, lookup_show,
 };
-use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
+use crate::client::{ProviderFailure, ProwlarrClient, SearchRequest, TargetError};
 use crate::config::{HostDefaults, default_config_path, init_config_file, load_settings};
 use crate::formatting::{
     confirmation_size_fits, human_size_fits, shared_target_note, terminal_lines, terminal_text,
@@ -267,7 +267,7 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
     let (connectivity, movies_status, tv_status) = tokio::join!(
         tokio::time::timeout(
             DOCTOR_DEADLINE,
-            search_targets(&prowlarr, None, Some(DOCTOR_DEADLINE))
+            prowlarr.enabled_indexers(Some(DOCTOR_DEADLINE))
         ),
         check_library_root(settings.movies_dir),
         check_library_root(settings.tv_dir),
@@ -286,10 +286,24 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
             }
             (status, None)
         }
-        Ok(Err(_)) => {
-            let msg =
-                "indexer discovery failed; check the Prowlarr URL, API key and enabled indexers"
-                    .to_owned();
+        Ok(Err(error)) => {
+            // A normal search may name the configured origin. Doctor never does.
+            let msg = match error.kind {
+                ProviderFailure::Authentication => {
+                    "authentication failed; check the Prowlarr API key".into()
+                }
+                ProviderFailure::Connectivity => {
+                    "cannot reach Prowlarr; check the server and URL".into()
+                }
+                ProviderFailure::Timeout => "Prowlarr indexer discovery timed out".into(),
+                ProviderFailure::InvalidData => {
+                    "Prowlarr returned invalid indexer data; check the URL base".into()
+                }
+                ProviderFailure::NoEnabledIndexers => "Prowlarr has no enabled indexers".into(),
+                ProviderFailure::Http(code) => {
+                    format!("Prowlarr returned HTTP {code} while listing indexers")
+                }
+            };
             (format!("failed ({msg})"), Some(msg))
         }
         Err(_) => {
@@ -340,25 +354,24 @@ async fn search(
             Activity::Searching(&args.query)
         }
     };
-    let targets = ui
-        .spin(
-            args.indexer
-                .as_deref()
-                .map_or_else(activity, Activity::ResolvingIndexers),
-            search_targets(client, args.indexer.as_deref(), None),
-        )
-        .await?;
-    if targets.skipped != 0 {
-        ui.warning(&invalid_rows_note("indexer", targets.skipped))?;
-    }
     let request = SearchRequest {
         query: args.query.clone(),
         limit: args.limit.clone(),
         categories: launch.categories.clone().unwrap_or_default(),
         timeout: None,
     };
-    let answers = ui
-        .spin(activity(), search_all(client, &targets.rows, &request))
+    let needle = args.indexer.as_deref();
+    let session = ui
+        .spin(
+            needle.map_or_else(activity, Activity::ResolvingIndexers),
+            crate::search::SearchSession::discover(client, needle, request, None),
+        )
+        .await?;
+    if session.skipped_indexers() != 0 {
+        ui.warning(&invalid_rows_note("indexer", session.skipped_indexers()))?;
+    }
+    let (targets, answers) = ui
+        .spin(activity(), session.collect())
         .await
         .map_err(Failure::Operational)?;
     for answer in answers.failures() {

@@ -536,6 +536,7 @@ fn doctor_transport_failure_omits_origin_on_both_stdout_and_stderr() {
     assert!(stdout.contains("prowlarr: failed"), "{stdout}");
     assert!(stderr.contains("error:"), "{stderr}");
     for stream in [&stdout, &stderr] {
+        assert!(stream.contains("cannot reach Prowlarr"), "{stream}");
         assert!(!stream.contains("127.0.0.1"), "{stream}");
         assert!(!stream.contains("http://127.0.0.1:0"), "{stream}");
         assert!(!stream.contains("fixture-key"), "{stream}");
@@ -616,35 +617,48 @@ fn doctor_config_errors_never_echo_private_paths_urls_or_keys() {
 }
 
 #[tokio::test]
-async fn doctor_fails_safely_without_leaking_raw_upstream_errors_or_secrets() {
-    let fake = server::Server::start(Router::new().route(
-        "/api/v1/indexer",
-        get(|| async {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "raw-upstream-secret-body-token-12345",
-            )
-        }),
-    ))
-    .await;
-
-    let root = TempDir::new().unwrap();
-    let mut cmd = search_command(&root, &fake);
-    cmd.args(["--doctor"]);
-    let output = tokio::task::spawn_blocking(move || cmd.output())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let combined = format!(
-        "{}{}",
-        String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap()
-    );
-    assert!(combined.contains("prowlarr: failed"), "{combined}");
-    assert!(
-        !combined.contains("raw-upstream-secret-body-token-12345"),
-        "{combined}"
-    );
-    assert!(!combined.contains("fixture-key"), "{combined}");
+async fn doctor_distinguishes_failures_without_leaking_origin_indexers_or_upstream_text() {
+    const PRIVATE: &str = "raw-upstream-secret-body-token-12345";
+    for (status, body, expected) in [
+        (
+            StatusCode::UNAUTHORIZED,
+            PRIVATE,
+            "check the Prowlarr API key",
+        ),
+        (StatusCode::FORBIDDEN, PRIVATE, "check the Prowlarr API key"),
+        (StatusCode::INTERNAL_SERVER_ERROR, PRIVATE, "HTTP 500"),
+        (StatusCode::GATEWAY_TIMEOUT, PRIVATE, "timed out"),
+        (StatusCode::OK, PRIVATE, "invalid indexer data"),
+        (StatusCode::OK, "{}", "invalid indexer data"),
+        (StatusCode::OK, "[null]", "invalid indexer data"),
+        (StatusCode::OK, "[]", "no enabled indexers"),
+        (
+            StatusCode::OK,
+            r#"[{"id":1,"name":"private-name","enable":false}]"#,
+            "no enabled indexers",
+        ),
+    ] {
+        let fake = server::Server::start(Router::new().route(
+            "/api/v1/indexer",
+            get(move || async move { (status, body) }),
+        ))
+        .await;
+        let root = TempDir::new().unwrap();
+        let mut cmd = search_command(&root, &fake);
+        cmd.args(["--doctor"]);
+        let output = tokio::task::spawn_blocking(move || cmd.output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stdout.contains("prowlarr: failed"), "{stdout}");
+        for stream in [&stdout, &stderr] {
+            assert!(stream.contains(expected), "{status}: {stream}");
+            for hidden in [PRIVATE, "fixture-key", "private-name", "127.0.0.1"] {
+                assert!(!stream.contains(hidden), "{stream}");
+            }
+        }
+    }
 }
