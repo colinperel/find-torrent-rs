@@ -88,6 +88,18 @@ fn fixture(mode: &str) -> ! {
         run_job();
         std::process::exit(0);
     }
+    if mode == "late-start" {
+        let result = std::thread::spawn(|| {
+            readline_ffi::standalone(env!("CARGO_BIN_EXE_find-torrent"), |_| {
+                panic!("program ran despite late startup")
+            })
+        })
+        .join()
+        .unwrap();
+        assert!(result.is_err());
+        append_report_line(&open_report(), "REFUSED");
+        std::process::exit(0);
+    }
     block_signals(BLOCK_ALL);
     let caught = cont_disposition();
     let mode = mode.to_owned();
@@ -96,7 +108,8 @@ fn fixture(mode: &str) -> ! {
             install_readline(editor);
         }
         program(&mode);
-    });
+    })
+    .expect("start prompt fixture");
     let report = open_report();
     if caught.is_some_and(|caught| caught.load(Ordering::SeqCst)) {
         append_report_line(&report, "CONT CAUGHT");
@@ -335,6 +348,7 @@ macro_rules! test {
 
 /// Every test, in the order they are reported.
 const TESTS: &[Test] = &[
+    test!(late_start_fails_before_touching_the_terminal),
     test!(terminal_mode_check_detects_a_raw_terminal),
     test!(prompts_edit_lines_and_recall_history_on_every_terminal),
     test!(prompts_edit_on_the_standard_streams_not_the_controlling_terminal),
@@ -871,6 +885,10 @@ impl Finished {
             self.output
         );
     }
+}
+
+fn late_start_fails_before_touching_the_terminal() {
+    spec("late-start").start().finish().expect("REFUSED");
 }
 
 /// The restoration check sees a terminal left raw.

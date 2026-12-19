@@ -34,7 +34,8 @@ const STACK: usize = 8 * 1024 * 1024;
 /// standard input and output are terminals, and return what it returns.
 ///
 /// Call this from `main`, on its original thread, before any other thread
-/// exists (it panics otherwise): `program_main` then runs on a new thread,
+/// exists. Startup errors are returned before `program_main` runs.
+/// On success `program_main` runs on a new thread,
 /// and it and every thread it starts block SIGTSTP for good, while this
 /// thread takes stops as the program's own. The caller declares that this
 /// process is that program and owns its signal handling (see
@@ -49,16 +50,17 @@ const STACK: usize = 8 * 1024 * 1024;
 pub fn standalone<T: Send>(
     program: impl Into<PathBuf>,
     program_main: impl FnOnce(Option<Editor>) -> T + Send,
-) -> T {
+) -> io::Result<T> {
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
-        return program_main(None);
+        return Ok(program_main(None));
     }
-    assert!(
-        os::thread_count().is_none_or(|count| count == 1),
-        "readline_ffi::standalone must run on the original thread before any other starts"
-    );
+    if os::thread_count().is_some_and(|count| count != 1) {
+        return Err(io::Error::other(
+            "interactive prompts require startup before other threads",
+        ));
+    }
     let program = program.into();
-    let own = os::thread_mask().expect("this thread's signal mask");
+    let own = os::thread_mask()?;
     let (holder, requests) = mpsc::channel();
     std::thread::scope(|scope| {
         let main = os::blocking(&[libc::SIGTSTP], || {
@@ -70,12 +72,11 @@ pub fn standalone<T: Send>(
                     let _finished = Finished(holder.clone());
                     program_main(Some(Editor::new(program, holder)))
                 })
-        })
-        .expect("blocking SIGTSTP")
-        .expect("starting the program's thread");
+        })??;
         hold(&requests, &own);
-        main.join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        Ok(main
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 

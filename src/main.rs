@@ -18,7 +18,14 @@ fn main() -> ExitCode {
     let code = if tui {
         fullscreen(program)
     } else {
-        with_readline(program)
+        with_readline(program).unwrap_or_else(|error| {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "error: cannot start interactive prompts: {error}"
+            );
+            1
+        })
     };
     #[cfg(not(unix))]
     let code = program();
@@ -46,11 +53,11 @@ fn fullscreen<T>(program: impl FnOnce() -> T) -> T {
 /// binary. Called on the original thread before any other starts, as
 /// [`readline_ffi::standalone`] requires.
 #[cfg(unix)]
-fn with_readline<T: Send>(program: impl FnOnce() -> T + Send) -> T {
+fn with_readline<T: Send>(program: impl FnOnce() -> T + Send) -> std::io::Result<T> {
     use find_torrent::terminal::{Terminal, install_line_editor};
 
     let Ok(executable) = std::env::current_exe() else {
-        return program();
+        return Ok(program());
     };
     readline_ffi::standalone(executable, |editor| {
         if let Some(editor) = editor {
