@@ -832,7 +832,7 @@ mod tests {
             .expect("no scan deadline")
             .unwrap();
         assert_eq!(found, "listing");
-        assert!(library.describe().is_none());
+        assert!(!library.is_active());
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("timed out"));
         release.send(()).unwrap();
