@@ -45,8 +45,11 @@ Rust library internals are not stable automation interfaces.
   `&settings.library_roots()`, not the full credential-bearing settings.
 - Show recent searches when history is enabled and offer Up Next only
   when the TV library is ready. Use Ctrl+G to leave the query over SSH.
-- Keep release names, active filters, sort order and the visible row range
-  on screen. Distinguish pending search changes from live filters.
+- Show shortcuts beside active filters, distinguish local title filtering
+  from indexer searches and group footer actions by task. Show what
+  `d` will review before confirmation.
+- Align grouped releases, limit the title column on wide screens and
+  list exclusion counts largest first. Keep the visible row range in the header.
 - Keep the cursor visible when scrolling with the mouse wheel. Details
   and keyboard actions follow the cursor to the nearest visible row.
 - Restore picks and the previous view when a replacement search is

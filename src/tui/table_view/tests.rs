@@ -109,6 +109,43 @@ fn settled_columns_fit_all_results_not_just_the_viewport() {
 }
 
 #[test]
+fn outliers_do_not_separate_quality_from_titles_or_shift_grouped_names() {
+    let long = format!("Outlier.{}.2026.1080p.WEB-DL-GRP", "Subtitle.".repeat(10));
+    let mut results = [
+        listing("First 2026 1080p"),
+        listing("Second 2026 720p"),
+        listing(&long),
+    ];
+    for (member, result) in results[..2].iter_mut().enumerate() {
+        result.group = Some(Default::default());
+        result.group_size = 12;
+        result.alternate_number = member;
+        result.expanded = true;
+    }
+    for width in [80, 120, 160, 206] {
+        let table = prepare(&results, width, true);
+        let header = plain(&table.header);
+        let start = cell_len(header.split_once("Title").unwrap().0);
+        for (row, name) in table.rows.iter().zip(["First", "Second", "Outlier"]) {
+            let row = plain(row);
+            assert_eq!(cell_len(row.split_once(name).unwrap().0), start, "{row}");
+        }
+        let outlier = plain(&table.rows[2]);
+        assert!(
+            outlier.contains('…') && outlier.contains("-GRP"),
+            "{outlier}"
+        );
+        if width >= 160 {
+            assert!(cell_len(header.split_once("Quality").unwrap().0) - start <= 65);
+            assert_eq!(
+                plain(&details_text(&results[2].release, None, None, width, UtcDateTime::now())[0]),
+                long
+            );
+        }
+    }
+}
+
+#[test]
 fn standalone_dash_is_not_a_second_grab_marker() {
     let title = "- FROM 2022 S02E02 2160p WEB-DL-GRP";
     let results = [listing(title), listing("-42 2024 1080p-GRP")];

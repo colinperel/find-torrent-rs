@@ -1,6 +1,7 @@
 //! Text for main-screen chrome, status and message panes.
 
 use super::{
+    controls::{Controls, Local, resolution_label},
     presentation::{
         ACCENT, BOLD, ERROR, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH, SELECTED_GLYPH, SPINNER_FRAMES,
         SUCCESS, TuiWidth, WARNING, ellipsize_line, hanging_indent, line_width, release_meta,
@@ -19,9 +20,7 @@ use crate::{
         cell_len, ellipsize, grouped, human_age, human_size, library_counts, terminal_text,
     },
     library::LibraryScan,
-    models::{
-        IndexerRef, ProtocolFilter, RESOLUTIONS, Release, categories_label, invalid_rows_note,
-    },
+    models::{IndexerRef, ProtocolFilter, Release, category_name, invalid_rows_note},
     results::Suspicion,
     titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
 };
@@ -70,7 +69,7 @@ pub(super) fn header_line(
             context.push_span(Span::styled(position, MUTED));
         }
         // Leave both gutters and a gap. Drop the app name before cutting
-        // into the sort and search scope to fit the position.
+        // into the search scope to fit the position.
         let heading = terminal_text(heading);
         let room = width.saturating_sub(line_width(&context) + 3);
         let prefix = APP_NAME.len() + 3;
@@ -124,18 +123,11 @@ pub(super) fn header_line(
                 MUTED,
             ));
         }
-        let described = if library.is_none() || rescanning {
-            Some("library scanning…".to_owned())
-        } else {
-            library
-                .and_then(library_counts)
-                .map(|counts| format!("library {counts}"))
-        };
-        if let Some(described) = described {
+        if library.is_none() || rescanning {
             if !context.spans.is_empty() {
                 context.push_span(Span::styled(" · ", MUTED));
             }
-            context.push_span(Span::styled(terminal_text(&described), MUTED));
+            context.push_span(Span::styled("library scanning…", MUTED));
         }
     } else if splash && let Some(ready) = up_next_ready {
         context.push_span(up_next_span(ready));
@@ -213,20 +205,19 @@ pub fn owned_show_banner(width: usize, status: &str, hidden: usize) -> Line<'sta
 }
 
 pub(super) fn results_heading(
-    filters: &TuiFilters,
     request: &SearchRequest,
     matched: Option<&[IndexerRef]>,
     width: usize,
 ) -> String {
-    let mut heading = if filters.preferred_title(request).is_some() {
-        "sort title match + quality".to_owned()
-    } else {
-        format!("sort {}", filters.sort_order)
-    };
-    if let Some(browse) = request.browse_heading() {
-        heading.push_str(&format!(" · {browse}"));
-    } else if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {
-        heading.push_str(&format!(" · {}", categories_label(categories)));
+    let mut heading = if request.browse { "Browse" } else { "Search" }.to_owned();
+    if let Some(categories) = request.categories.as_ref().filter(|c| !c.is_empty()) {
+        let names = categories
+            .iter()
+            .map(|id| category_name(id).map_or_else(|| format!("cat {id}"), str::to_owned))
+            .collect::<Vec<_>>();
+        heading.push_str(&format!(": {}", names.join(", ")));
+    } else if request.browse {
+        heading.push_str(": All categories");
     }
     if let Some(indexer) = &request.indexer {
         let shown = matched.filter(|indexers| !indexers.is_empty()).map_or_else(
@@ -251,17 +242,46 @@ pub(super) fn results_heading(
     heading
 }
 
+pub(super) fn sort_label(filters: &TuiFilters, request: &SearchRequest) -> String {
+    if filters.preferred_title(request).is_some() {
+        "title match + quality".into()
+    } else {
+        filters.sort_order.to_string()
+    }
+}
+
 pub(super) fn filters_line(
     filters: &TuiFilters,
     request: &SearchRequest,
+    controls: Option<&Controls>,
     width: usize,
 ) -> Line<'static> {
     let comfortable = width >= TuiWidth::COMFORTABLE;
-    let mut chips = vec![format!("protocol {}", filters.protocol_filter)];
+    let key_for = |action| controls.and_then(|c| c.local_key(action));
+    let mut chips = Vec::new();
+    let mut add = |action: Option<Local>, value: String| {
+        let mut chip = Line::default();
+        if let Some(key) = action.and_then(key_for) {
+            chip.push_span(Span::styled(format!("{key} "), ACCENT.patch(BOLD)));
+        }
+        chip.push_span(Span::styled(value, Color::Reset));
+        chips.push(chip);
+    };
+    add(Some(Local::Protocol), filters.protocol_filter.to_string());
+    let sort = sort_label(filters, request);
+    add(
+        Some(Local::Sort),
+        if key_for(Local::Sort).is_some() {
+            sort
+        } else {
+            format!("sort {sort}")
+        },
+    );
     if filters.protocol_filter != ProtocolFilter::Usenet {
-        chips.push(format!("seed ≥ {}", grouped(&filters.min_seeders)));
+        add(None, format!("seed ≥ {}", grouped(&filters.min_seeders)));
     }
-    chips.push(
+    add(
+        Some(Local::English),
         if filters.english_only {
             "English only"
         } else {
@@ -270,44 +290,44 @@ pub(super) fn filters_line(
         .into(),
     );
     if let Some(target) = &request.episode_target {
-        chips.push(format!("exact S{:02}E{:02}", target.season, target.episode));
+        add(
+            None,
+            format!("exact S{:02}E{:02}", target.season, target.episode),
+        );
     } else if let Some(season) = query_season(&request.query) {
-        chips.push(if filters.season_only {
-            format!("season {season}")
-        } else {
-            "all seasons".into()
-        });
+        add(
+            Some(Local::Season),
+            if filters.season_only {
+                format!("season {season}")
+            } else {
+                "all seasons".into()
+            },
+        );
     }
     if filters.kind != KindFilter::All {
-        chips.push(if comfortable {
-            format!("{} · m kind", filters.kind)
-        } else {
-            filters.kind.to_string()
-        });
+        add(Some(Local::Kind), filters.kind.to_string());
     }
     if !filters.resolution.is_empty() {
-        let resolution = RESOLUTIONS
-            .into_iter()
-            .filter(|r| filters.resolution.contains(*r))
-            .collect::<Vec<_>>()
-            .join(",");
-        chips.push(if comfortable {
-            format!("{resolution} · v resolution")
-        } else {
-            resolution
-        });
+        add(
+            Some(Local::Resolution),
+            resolution_label(&filters.resolution),
+        );
     }
     if let Some(size) = &filters.max_size_bytes {
-        chips.push(format!("size ≤ {}", human_size(Some(size))));
+        add(None, format!("size ≤ {}", human_size(Some(size))));
     }
     let needle = filters.title_contains.trim();
     if !needle.is_empty() {
-        chips.push(format!(
-            "title “{}”",
-            ellipsize(&terminal_text(needle), if comfortable { 24 } else { 12 })
-        ));
+        add(
+            None,
+            format!(
+                "title “{}”",
+                ellipsize(&terminal_text(needle), if comfortable { 24 } else { 12 })
+            ),
+        );
     }
-    chips.push(
+    add(
+        Some(Local::HideSuspect),
         if filters.hide_suspect {
             "hide suspect"
         } else {
@@ -315,7 +335,8 @@ pub(super) fn filters_line(
         }
         .into(),
     );
-    chips.push(
+    add(
+        Some(Local::HideLibrary),
         if filters.hide_in_library {
             "hide owned"
         } else {
@@ -324,34 +345,45 @@ pub(super) fn filters_line(
         .into(),
     );
 
-    // Reserve the gutters and fit whole chips, never a partial threshold.
+    // Fit whole states, never a partial threshold. Only show the shortcut
+    // to reveal omitted values where f actually opens the panel.
     let room = width.saturating_sub(2);
-    let mut used = chips.iter().map(|s| cell_len(s) + 1).sum::<usize>() - 1;
     let total = chips.len();
+    let mut used = chips.iter().map(line_width).sum::<usize>() + total - 1;
     let separated = used + 2 * (total - 1);
     let gap = if separated <= room { " · " } else { " " };
     if used > room {
         while let Some(last) = chips.pop() {
-            used = used.saturating_sub(cell_len(&last) + 1);
-            let overflow = format!("+{} (f)", total - chips.len());
-            if used + 1 + cell_len(&overflow) <= room {
-                chips.push(overflow);
+            used = used.saturating_sub(line_width(&last) + 1);
+            let mut more = Line::default();
+            if controls.is_some_and(|c| {
+                matches!(
+                    c.focus(),
+                    super::layout::Focus::Results | super::layout::Focus::Pane
+                ) && !c.filter_bar_open()
+            }) {
+                more.push_span(Span::styled("f ", ACCENT.patch(BOLD)));
+            }
+            more.push_span(Span::styled(
+                format!("+{}", total - chips.len()),
+                Color::Reset,
+            ));
+            if used + usize::from(!chips.is_empty()) + line_width(&more) <= room {
+                chips.push(more);
                 break;
             }
         }
     }
     let mut line = Line::default();
-    // These are applied values, not focusable controls. Give the label
-    // only spare space so it never forces a filter out of view.
     const LABEL: &str = "Filters: ";
     if LABEL.len() + separated <= room {
-        line.push_span(Span::styled(LABEL, ACCENT.patch(BOLD)));
+        line.push_span(Span::styled(LABEL, BOLD.fg(Color::Reset)));
     }
     for (i, chip) in chips.into_iter().enumerate() {
         if i > 0 {
             line.push_span(Span::styled(gap, MUTED));
         }
-        line.push_span(Span::styled(chip, BOLD.fg(Color::Reset)));
+        line.spans.extend(chip.spans);
     }
     line
 }
@@ -384,7 +416,7 @@ pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
     if summary.folded > 0 {
         let count = grouped(summary.folded);
         let plural = if summary.folded == 1 { "" } else { "s" };
-        let folded = format!(" · {count} encode{plural} folded (z)");
+        let folded = format!(" · {count} version{plural} folded");
         line.push_span(if line_width(&line) + cell_len(&folded) <= shown_room {
             folded
         } else {

@@ -39,7 +39,7 @@ async fn archive_and_unaired_suspects_are_hidden_and_locally_revealable() {
     let hidden = landed(&mut driver, "3 suspect").await;
     assert!(hidden.contains("2 of 5") && hidden.contains("S01E04") && hidden.contains("S01E06"));
     assert!(!hidden.contains("CAKES"));
-    assert!(driver.footer().contains("x suspect"));
+    assert!(hidden.contains("x hide suspect"));
     assert_eq!(fake.tvmaze_calls()[0].query["q"], ["VisionQuest"]);
     assert_tvmaze_has_no_key(&fake, 1);
     driver.press_char('x');
@@ -138,14 +138,14 @@ async fn late_schedule_refines_visible_suspects_and_complete_library_packs() {
         .tvmaze(fake.tvmaze_url())
         .size(160, 30)
         .build();
-    let before = landed(&mut driver, "1 owned hidden").await;
+    let before = landed(&mut driver, "1 owned").await;
     assert!(
         before.contains("CAKES") && before.contains("2 suspect") && before.contains("OWNEDPACK")
     );
     assert!(!before.contains("next S01E05"));
     recorded("held TVmaze", || fake.tvmaze_calls().len() == 1).await;
     hold.release();
-    let after = landed(&mut driver, "2 owned hidden").await;
+    let after = landed(&mut driver, "2 owned").await;
     assert!(
         after.contains("3 suspect")
             && after.contains("next S01E05")
@@ -616,7 +616,7 @@ async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_g
 
     // Re-searching Alpha targets remaining S01E03-E05; grabbing S01 Complete finishes all ready episodes.
     driver.press(Enter);
-    visible(&mut driver, "1 pack hidden").await;
+    visible(&mut driver, "1 pack").await;
     driver.press_char('m');
     visible(&mut driver, "Alpha S01 Complete").await;
     driver.press_char('k');

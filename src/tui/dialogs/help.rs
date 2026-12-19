@@ -42,7 +42,7 @@ const WORKFLOW: [Group; 3] = [
             ("g/G", "First / last row"),
             ("Ctrl+D/Ctrl+U", "Half page down / up"),
             ("+/= · -/_", "Show more / fewer rows"),
-            ("z", "Toggle encodes"),
+            ("z", "Expand / collapse versions"),
             ("Enter", "Full title and details"),
             ("c", "Copy download link"),
             ("o", "Open page (SSH: copy)"),

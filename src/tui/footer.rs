@@ -1,7 +1,7 @@
 //! Rank and fit the controller's advertised, currently active bindings.
 
-use super::presentation::{line_width, spaced_key_hints};
-use ratatui::text::Line;
+use super::presentation::{MUTED, line_width, spaced_key_hints};
+use ratatui::text::{Line, Span};
 
 /// Ctrl+G takes the same Back step without waiting for an escape sequence.
 pub(super) const BACK_KEYS: &str = "Ctrl+G/Esc";
@@ -17,19 +17,17 @@ pub enum Action {
     CursorDown,
     Back,
     SelectCursor,
-    ToggleSelect,
-    Grab,
-    ToggleFilterBar,
     ToggleGroup,
-    History,
-    OpenHistorySearch,
-    OpenUpNext,
-    CopyLink,
-    OpenInfo,
+    ToggleSelect,
     SelectAll,
     ClearSelection,
+    Grab,
     ShowGrabLog,
+    CopyLink,
+    OpenInfo,
+    FocusQuery,
     Browse,
+    ToggleFilterBar,
     CycleProtocol,
     CycleSort,
     ToggleHideLibrary,
@@ -38,22 +36,37 @@ pub enum Action {
     CycleKind,
     CycleResolution,
     ResetFilters,
-    FocusQuery,
+    History,
+    OpenHistorySearch,
+    OpenUpNext,
     FocusNext,
     Help,
     Quit,
 }
 
 impl Action {
+    pub(super) fn on_filter_line(self) -> bool {
+        (Self::CycleProtocol..=Self::CycleResolution).contains(&self)
+    }
+
+    fn group(self) -> u8 {
+        if self < Self::FocusQuery {
+            0
+        } else if self < Self::History {
+            1
+        } else {
+            2
+        }
+    }
+
     fn rank(self) -> u8 {
         use Action::*;
         match self {
-            ShowGrabLog | SelectAll | ClearSelection | Browse | CycleKind | CycleResolution
-            | ResetFilters => 0,
-            CycleProtocol | CycleSort | ToggleHideLibrary | History => 1,
+            ShowGrabLog | SelectAll | Browse | CycleKind | CycleResolution | ResetFilters => 0,
+            ClearSelection | CycleProtocol | CycleSort | ToggleHideLibrary | History => 1,
             OpenHistorySearch | OpenUpNext | ToggleSuspect | ToggleEnglishOnly => 2,
-            ToggleGroup | CopyLink | OpenInfo => 3,
-            ToggleFilterBar | SelectCursor => 4,
+            CopyLink => 3,
+            OpenInfo | ToggleGroup | ToggleFilterBar | SelectCursor => 4,
             FocusNext => 5,
             Help => 6,
             CursorDown | ScrollUp | Retry | Submit | ShowOverlay | Select | ToggleSelect | Grab
@@ -90,7 +103,17 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
         spaced_key_hints(hints.iter().map(|hint| (hint.key, hint.label)), gap)
     };
     let budget = width.saturating_sub(2);
-    let full = render(&kept, "  ");
+    let grouped = |hints: &[Hint<'_>], gap| {
+        let mut line = Line::default();
+        for group in hints.chunk_by(|a, b| a.action.group() == b.action.group()) {
+            if !line.spans.is_empty() {
+                line.push_span(Span::styled(" │ ", MUTED));
+            }
+            line.spans.extend(render(group, gap).spans);
+        }
+        line
+    };
+    let full = grouped(&kept, "  ");
     if line_width(&full) <= budget {
         return full;
     }
@@ -100,13 +123,19 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
     loop {
         let line = render(&kept, "  ");
         let used = line_width(&line);
-        if used <= budget {
-            return line;
-        }
-        // At 80 columns all core result hints fit with full key names if
-        // the gap shrinks by one cell. Keep the keys bold in either case.
-        if used - budget < kept.len() {
-            return render(&kept, " ");
+        // Spend spare cells on separators before widening individual gaps.
+        if used.saturating_sub(kept.len().saturating_sub(1)) <= budget {
+            for gap in ["  ", " "] {
+                let divided = grouped(&kept, gap);
+                if line_width(&divided) <= budget {
+                    return divided;
+                }
+            }
+            return if used <= budget {
+                line
+            } else {
+                render(&kept, " ")
+            };
         }
         let remove = kept
             .iter()
@@ -116,6 +145,14 @@ pub fn fit(hints: &[Hint<'_>], width: usize) -> Line<'static> {
         let Some((rank, std::cmp::Reverse(i))) = remove else {
             return line;
         };
+        // Keep the number of versions until it would cost a row action.
+        if rank >= Action::CopyLink.rank()
+            && let Some(group) = kept.iter_mut().find(|h| h.action == Action::ToggleGroup)
+            && let Some((verb, _)) = group.label.split_once(' ')
+        {
+            group.label = verb;
+            continue;
+        }
         // Keep the specific Back step ahead of optional shortcuts, but
         // shorten it before it costs a navigation or workflow hint.
         if rank >= Action::FocusNext.rank()

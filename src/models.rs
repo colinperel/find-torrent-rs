@@ -288,12 +288,14 @@ pub const NAMED_CATEGORIES: &[NamedCategory] = &[
 /// Human-readable label for a category ID: `"Movies (2000)"` for known
 /// top-level categories, or `"cat <id>"` for custom/subcategory IDs.
 pub fn category_label(id: &Magnitude) -> String {
-    for category in NAMED_CATEGORIES {
-        if id == &Magnitude::from(category.id) {
-            return format!("{} ({})", category.label, category.id);
-        }
-    }
-    format!("cat {id}")
+    category_name(id).map_or_else(|| format!("cat {id}"), |name| format!("{name} ({id})"))
+}
+
+pub(crate) fn category_name(id: &Magnitude) -> Option<&'static str> {
+    NAMED_CATEGORIES
+        .iter()
+        .find(|category| id == &Magnitude::from(category.id))
+        .map(|c| c.label)
 }
 
 /// Comma-separated human-readable labels for a slice of category IDs.

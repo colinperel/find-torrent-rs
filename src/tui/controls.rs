@@ -22,6 +22,7 @@ use super::{
 };
 use bindings::Command;
 use choices::DropdownState;
+pub(super) use choices::{Local, resolution_label};
 pub(crate) use input::Edit;
 
 pub use bindings::is_quit_shortcut;
@@ -198,7 +199,7 @@ impl Controls {
     }
 
     pub fn query(&self) -> Input<'_> {
-        self.query.view("search — Enter runs it", false)
+        self.query.view("Search indexers — Enter runs it", false)
     }
 
     pub(super) fn categories_submit_browses(&self) -> bool {

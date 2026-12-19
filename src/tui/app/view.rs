@@ -31,12 +31,14 @@ pub(super) struct Chrome {
     up_next_ready: Option<usize>,
     show_status: Line<'static>,
     picks: Picks,
+    group_label: Option<String>,
     copy: bool,
     open: bool,
 }
 
 struct Picks {
     count: usize,
+    review: String,
     can_select_all: bool,
     line: Line<'static>,
     outside_batch: usize,
@@ -69,7 +71,12 @@ impl App {
         if self.session.on_splash() {
             return Line::default();
         }
-        lines::filters_line(self.filters.live(), self.session.request(), self.width())
+        lines::filters_line(
+            self.filters.live(),
+            self.session.request(),
+            (!self.workflows.is_open()).then_some(&self.controls),
+            self.width(),
+        )
     }
     fn summary(&self) -> Line<'static> {
         if self.session.failed().is_some() {
@@ -124,6 +131,15 @@ impl App {
         };
         Picks {
             count: picks.len(),
+            review: match picks.len() {
+                0 if !self.comfortable() && (self.details || self.controls.filter_bar_open()) => {
+                    "review".into()
+                }
+                0 => "review row".into(),
+                n if !self.comfortable() => format!("review {n}"),
+                1 => "review 1 pick".into(),
+                n => format!("review {n} picks"),
+            },
             can_select_all: self
                 .rows
                 .rows()
@@ -358,7 +374,7 @@ impl App {
             self.session.request().indexer.as_deref(),
         );
         let heading = (!self.session.on_splash())
-            .then(|| lines::results_heading(f, req, self.session.matched_indexers(), self.width()));
+            .then(|| lines::results_heading(req, self.session.matched_indexers(), self.width()));
         Chrome {
             pane,
             details,
@@ -368,11 +384,19 @@ impl App {
             show_status,
             summary: self.summary(),
             picks: self.picks(),
+            group_label: self
+                .rows
+                .row(self.cursor)
+                .filter(|r| self.comfortable() && r.group.is_some())
+                .map(|r| {
+                    let verb = if r.expanded { "collapse" } else { "expand" };
+                    format!("{verb} {} versions", r.group_size)
+                }),
             copy,
             open,
         }
     }
-    fn footer_hints(&self, chrome: &Chrome) -> Vec<Hint<'static>> {
+    fn footer_hints<'a>(&self, chrome: &'a Chrome) -> Vec<Hint<'a>> {
         if self.workflows.is_open() {
             return vec![Hint {
                 action: HintAction::Back,
@@ -381,7 +405,7 @@ impl App {
             }];
         }
         let cx = self.context(self.session.request(), (chrome.copy, chrome.open));
-        let mut hints = self.controls.hints(&cx, &self.filters);
+        let mut hints: Vec<Hint<'a>> = self.controls.hints(&cx, &self.filters);
         // These keys still dispatch to explain unavailable actions. Advertise
         // only what the current session, picks and cursor can actually do.
         let row = self.rows.row(self.cursor);
@@ -398,7 +422,24 @@ impl App {
             }
             HintAction::ClearSelection => self.rows.has_marks(),
             HintAction::SelectAll => chrome.picks.can_select_all,
+            // In compact grouped results the query row already advertises /.
+            HintAction::FocusQuery
+                if !self.comfortable()
+                    && cx.group_expanded.is_some()
+                    && self.controls.focus() == layout::Focus::Results =>
+            {
+                false
+            }
+            HintAction::ToggleGroup => {
+                if let Some(label) = &chrome.group_label {
+                    hint.label = label;
+                }
+                true
+            }
             HintAction::Grab => {
+                if !cx.grab_running {
+                    hint.label = &chrome.picks.review;
+                }
                 cx.grab_running || chrome.picks.count > 0 || (pickable && !self.rows.has_marks())
             }
             _ => true,
@@ -484,10 +525,22 @@ impl App {
         let visible = self
             .scroll
             .frame(plan.table_body_rows, self.rows.len(), self.cursor);
+        // Short terminals can lose the entire chip line. Keep the active
+        // order visible even if its column (e.g. Quality) is also hidden.
+        let compact_heading = chrome
+            .heading
+            .as_ref()
+            .filter(|_| plan.chips.is_empty())
+            .map(|scope| {
+                format!(
+                    "{scope} · sort {}",
+                    lines::sort_label(self.filters.live(), self.session.request())
+                )
+            });
         let header = lines::header_line(
             self.width(),
             self.session.on_splash(),
-            chrome.heading.as_deref(),
+            compact_heading.as_deref().or(chrome.heading.as_deref()),
             self.jobs.probe_error.as_deref(),
             self.jobs.indexers,
             self.rows.library.as_deref(),

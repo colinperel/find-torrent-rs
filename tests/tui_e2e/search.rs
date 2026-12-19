@@ -109,17 +109,17 @@ async fn failed_category_replacement_restores_applied_categories_and_result_focu
     driver.press(Enter);
     let failed = landed(&mut driver, "HTTP 500").await;
     assert!(
-        failed.contains("TV (5000)")
-            && !failed.contains("Movies (2000)")
+        failed.contains("Search: TV")
+            && !failed.contains("Search: Movies")
             && !failed.contains("Flagged.Film")
     );
     assert!(!failed.contains("pending"));
     driver.press(Esc);
     let restored = driver.paint();
     assert!(
-        restored.contains("Movies (2000)")
+        restored.contains("Search: Movies")
             && restored.contains("3 of 5")
-            && !restored.contains("TV (5000)")
+            && !restored.contains("Search: TV")
     );
     driver.press_char(' ');
     assert!(row(&driver.paint(), "Flagged.Film").contains('▪'));
@@ -220,6 +220,10 @@ async fn cancelling_partial_replacement_discards_marks_and_group_overrides_when_
     submit(&mut driver, "beta");
     let partial = visible(&mut driver, "Beta.Partial").await;
     assert!(partial.contains("Esc cancels"), "{partial}");
+    assert!(
+        driver.footer().contains("z collapse 2 versions"),
+        "{partial}"
+    );
     // Fold the shared encode group and pick Beta.Partial in the pending search.
     driver.press_char('z');
     let folded = driver.paint();
@@ -227,6 +231,7 @@ async fn cancelling_partial_replacement_discards_marks_and_group_overrides_when_
         row(&folded, "HIGH").contains("▸2") && folded.contains("2 of 3"),
         "{folded}"
     );
+    assert!(driver.footer().contains("z expand 2 versions"), "{folded}");
     driver.type_text("j ");
     assert!(row(&driver.paint(), "Beta.Partial").contains('▪'));
 

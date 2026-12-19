@@ -91,7 +91,7 @@ async fn reopening_confirmation_keeps_both_buttons_visible_without_results_short
     driver.press_char('y');
     driver.press(Esc);
     driver.resize(80, 16);
-    assert!(driver.footer().contains("d grab"));
+    assert!(driver.footer().contains("d review 3"));
     assert!(driver.report_text().is_empty());
 }
 
@@ -106,21 +106,23 @@ async fn bulk_and_single_pick_skip_ungrabbable_rows_without_posting() {
     driver.press_char('a');
     let picked = driver.paint();
     assert!(picked.contains("1 not grabbable skipped"));
+    assert!(driver.footer().contains("A clear picks"));
+    assert!(driver.footer().contains("d review 2 picks"));
     assert!(row(&picked, "Flagged.Film").contains('▪') && row(&picked, "SECOND").contains('▪'));
     assert!(row(&picked, "NOGUID").contains('–'));
     driver.resize(80, 24);
     let footer = driver.footer();
-    for hint in ["Space unpick", "Enter details", "f filters", "d grab"] {
+    for hint in ["Space unpick", "Enter details", "f filters", "d review 2"] {
         assert!(footer.contains(hint), "missing {hint}: {footer}");
     }
     driver.press_char('G');
     let footer = driver.footer();
     assert!(
-        !footer.contains("Space") && footer.contains("d grab"),
+        !footer.contains("Space") && footer.contains("d review"),
         "{footer}"
     );
     driver.press_char('A');
-    assert!(!driver.footer().contains("d grab"));
+    assert!(!driver.footer().contains("d review"));
     driver.press_char(' ');
     let skipped = driver.paint();
     assert!(skipped.contains("cannot be grabbed"));

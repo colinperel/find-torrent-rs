@@ -9,7 +9,7 @@ use crate::tui::{
     lines::splash_logo,
     presentation::{
         ACCENT, BOLD, ERROR, MUTED, REVERSED, TuiWidth, color_style, draw_line, ellipsize_line,
-        line_width, scrollbar, wrap_text,
+        key_hints, line_width, scrollbar, wrap_text,
     },
     table_view::PreparedTable,
 };
@@ -686,6 +686,46 @@ fn dropdown(frame: &mut Frame<'_>, outer: Rect, select: Dropdown<'_>, no_color: 
     scrollbar(buf, body, offset, select.options.len(), no_color);
 }
 
+fn draw_query(buf: &mut Buffer, area: Rect, view: &View<'_>) -> Option<Position> {
+    let results =
+        !view.splash && !view.covered && matches!(view.focus, Focus::Results | Focus::Pane);
+    if results && area.width >= 50 {
+        let mut line = key_hints([("/", "Search indexers")]);
+        let local = key_hints([("Ctrl+F", "Filter these results")]);
+        let room = usize::from(area.width).saturating_sub(line_width(&local) + 3);
+        if view.query.value.is_empty() {
+            line.push_span("…");
+        } else {
+            line.push_span(": ");
+            line.push_span(terminal_text(view.query.value));
+        }
+        let mut line = ellipsize_line(&line, room);
+        line.push_span(Span::styled(" │ ", MUTED));
+        line.spans.extend(local.spans);
+        draw_line(buf, area, &line, view.no_color);
+        return None;
+    }
+
+    let focused = view.focus == Focus::Query;
+    let prefix = if view.focus == Focus::Control(ControlId::TitleContains) && !view.covered {
+        Line::styled("Filtering results live  ·  Query:", BOLD)
+    } else if focused && !view.query.value.is_empty() && area.width >= 50 {
+        Line::styled("Search indexers:", ACCENT.patch(BOLD))
+    } else {
+        Line::styled("/", if focused { ACCENT.patch(BOLD) } else { BOLD })
+    };
+    draw_line(buf, area, &prefix, view.no_color);
+    let input = inset(area, line_width(&prefix) as u16 + 2, 0);
+    let (query, caret) = input_line(
+        input,
+        view.query,
+        focused,
+        if focused { BOLD } else { Style::default() },
+    );
+    draw_line(buf, input, &query, view.no_color);
+    caret
+}
+
 pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
     let area = frame.area();
     let plan = view.measure(area);
@@ -701,30 +741,7 @@ pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
         draw_line(buf, content, line, no_color);
     }
     draw_line(buf, inset(plan.summary, 1, 1), &view.summary, no_color);
-    let query_focused = view.focus == Focus::Query;
-    let prompt = if query_focused {
-        ACCENT.patch(BOLD)
-    } else {
-        BOLD
-    };
-    one(
-        buf,
-        inset(plan.query, 1, 0),
-        Line::styled("/", prompt),
-        no_color,
-    );
-    let input = inset(plan.query, 4, 1);
-    let (query, mut caret) = super::input_line(
-        input,
-        view.query,
-        query_focused,
-        if query_focused {
-            BOLD
-        } else {
-            Style::default()
-        },
-    );
-    draw_line(buf, input, &query, no_color);
+    let mut caret = draw_query(buf, inset(plan.query, 1, 1), view);
     if let Some(fields) = view.controls {
         caret = caret.or(controls(
             buf,
@@ -810,7 +827,14 @@ pub fn render(frame: &mut Frame<'_>, view: &View<'_>) -> ScreenLayout {
         rule(buf, take_top(&mut selection, 1), no_color);
     }
     draw_line(buf, inset(selection, 1, 1), &view.selection, no_color);
-    let footer = fit(view.hints, usize::from(plan.footer.width));
+    // If height forced the chip row out, keep its shortcuts in the footer.
+    let hints: Vec<_> = view
+        .hints
+        .iter()
+        .copied()
+        .filter(|h| plan.chips.is_empty() || !h.action.on_filter_line())
+        .collect();
+    let footer = fit(&hints, usize::from(plan.footer.width));
     draw_line(buf, inset(plan.footer, 1, 1), &footer, no_color);
     if let Some(select) = view.dropdown {
         dropdown(frame, plan.dropdown, select, no_color);

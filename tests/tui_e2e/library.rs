@@ -14,8 +14,7 @@ async fn search_renders_library_mark_and_local_filter_changes_do_not_refetch() {
         .build();
     let loaded = landed(&mut driver, "1 owned").await;
     assert!(
-        loaded
-            .contains("3 of 5 shown · 1 owned │ 2 excluded: 1 non-torrent (p) · 1 under 5 seeders")
+        loaded.contains("3 of 5 shown · 1 owned │ 2 excluded: 1 non-torrent · 1 under 5 seeders")
     );
     assert!(row(&loaded, "Flagged.Film").contains('◆'));
     assert!(!row(&loaded, "SECOND").contains('◆') && !row(&loaded, "NOGUID").contains('◆'));
@@ -41,7 +40,7 @@ async fn overlapping_rescans_keep_old_snapshot_until_latest_and_freeze_confirmat
         .hide_in_library(true)
         .size(160, 40)
         .build();
-    let initial = landed(&mut driver, "1 owned hidden").await;
+    let initial = landed(&mut driver, "1 owned").await;
     assert!(!initial.contains("Flagged.Film"));
     assert!(initial.contains("TV library check skipped"));
     driver.press_char('L');

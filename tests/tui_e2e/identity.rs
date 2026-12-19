@@ -105,7 +105,7 @@ async fn progressive_picks_post_the_exact_listing_for_each_hash_relationship() {
                 let filtered = driver.paint();
                 assert!(!filtered.contains(&picked));
                 assert!(!row(&filtered, &other).contains('▪'));
-                assert!(!driver.footer().contains("d grab"));
+                assert!(!driver.footer().contains("d review"));
                 driver.press_char('d');
                 assert!(driver.paint().contains("picked listings unavailable"));
                 assert!(fake.posts().is_empty());
@@ -187,7 +187,9 @@ async fn folded_and_expanded_alternate_picks_remain_distinct_from_the_group_head
     // Folding the dominant group hides LOW and moves its pick onto the badge.
     driver.press_char('z');
     let folded = driver.paint();
-    assert!(row(&folded, "HIGH").contains("▸2 [1 encode picked]"));
+    assert!(
+        row(&folded, "HIGH").contains("▸2") && row(&folded, "HIGH").contains("[1 version picked]")
+    );
     assert!(!row(&folded, "HIGH").contains('▪') && !folded.contains("LOW"));
     driver.press_char('d');
     let confirm = driver.paint();

@@ -208,7 +208,7 @@ async fn replacement_clears_marks_and_cancel_restores_cached_request() {
     driver.press(Esc);
     let restored = driver.paint();
     assert!(query(&restored).contains("movie"));
-    assert!(restored.contains("Movies (2000)"));
+    assert!(restored.contains("Search: Movies"));
     assert!(restored.contains("3 of 5"));
     assert!(row(&restored, "Flagged.Film").contains('▪'), "{restored}");
     hold.release();

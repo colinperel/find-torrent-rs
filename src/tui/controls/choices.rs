@@ -18,8 +18,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy)]
-pub(super) enum Local {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::tui) enum Local {
     Protocol,
     Sort,
     HideLibrary,
@@ -46,7 +46,7 @@ enum Choice {
 
 const KINDS: [KindFilter; 3] = [KindFilter::All, KindFilter::Packs, KindFilter::Episodes];
 
-fn resolution_label(set: &BTreeSet<String>) -> String {
+pub(in crate::tui) fn resolution_label(set: &BTreeSet<String>) -> String {
     if set.is_empty() {
         return "all".into();
     }

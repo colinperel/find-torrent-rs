@@ -43,14 +43,14 @@ async fn heading_distinguishes_title_preference_from_explicit_quality() {
     };
     let mut automatic = setup().build();
     let screen = automatic.wait_loaded().await;
-    assert_shows(&screen, &["sort title match + quality"]);
+    assert_shows(&screen, &["s title match + quality"]);
     assert!(screen.find("Movie.2012").unwrap() < screen.find("Flagged.Film").unwrap());
     assert_eq!(fake.search_queries(), ["Movie (2012)"]);
     let mut explicit = setup()
         .sort(find_torrent::models::SortOrder::Quality)
         .build();
     let screen = explicit.wait_loaded().await;
-    assert_shows(&screen, &["sort quality"]);
+    assert_shows(&screen, &["s quality"]);
     assert!(screen.find("Flagged.Film").unwrap() < screen.find("Movie.2012").unwrap());
 }
 
@@ -62,10 +62,7 @@ async fn default_and_launch_chips_track_live_protocol() {
         .default_hide_in_library()
         .build();
     let default_screen = plain.wait_loaded().await;
-    assert_shows(
-        &default_screen,
-        &["protocol torrent", "seed ≥ 5", "English only"],
-    );
+    assert_shows(&default_screen, &["p torrent", "seed ≥ 5", "English only"]);
     let mut changed = TuiDriver::builder(&fake.url)
         .query("movie")
         .default_hide_in_library()
@@ -74,7 +71,7 @@ async fn default_and_launch_chips_track_live_protocol() {
         .max_size_bytes(2 << 30)
         .build();
     let changed_screen = changed.wait_loaded().await;
-    for chip in ["protocol any", "seed ≥ 20", "size ≤ 2.00 GiB"] {
+    for chip in ["p any", "seed ≥ 20", "size ≤ 2.00 GiB"] {
         assert!(!default_screen.contains(chip), "{default_screen}");
         assert_shows(&changed_screen, &[chip]);
     }
@@ -83,7 +80,7 @@ async fn default_and_launch_chips_track_live_protocol() {
     changed.press_char('p');
     let screen = changed.paint();
     assert_shows(&screen, &["seed ≥ 20", "size ≤ 2.00 GiB"]);
-    assert!(!screen.contains("protocol any"), "{screen}");
+    assert!(!screen.contains("p any"), "{screen}");
     assert_eq!(fake.raw_search_calls(), before);
 }
 
@@ -100,7 +97,7 @@ async fn protocol_hint_widens_in_one_press_and_vanishes_at_any() {
     let before = fake.raw_search_calls();
     driver.press_char('p');
     let screen = driver.paint();
-    assert_shows(&screen, &["protocol any", "raise max size"]);
+    assert_shows(&screen, &["p any", "raise max size"]);
     assert!(
         !screen.contains("widen protocol") && !screen.contains("cycle protocol"),
         "{screen}"
@@ -199,15 +196,15 @@ async fn browse_requires_categories_and_cancelled_switch_restores_browse_filters
     assert_eq!(calls[1]["query"], [""]);
     assert_eq!(calls[1]["categories"], ["2000"]);
     driver.press_char('p');
-    assert_shows(&driver.paint(), &["protocol any"]);
+    assert_shows(&driver.paint(), &["p any"]);
     search(&mut driver, "movie");
     let screen = driver.wait_loaded().await;
     assert!(
-        !screen.contains("protocol any"),
+        !screen.contains("p any"),
         "search inherited browse preferences: {screen}"
     );
     browse(&mut driver, "movies");
-    assert_shows(&driver.wait_loaded().await, &["protocol any"]);
+    assert_shows(&driver.wait_loaded().await, &["p any"]);
     let before_switch = fake.raw_search_calls().len();
     let gate = Gate::new();
     fake.lock().search_gate = Some(gate.clone());
@@ -229,14 +226,11 @@ async fn browse_requires_categories_and_cancelled_switch_restores_browse_filters
     .await
     .unwrap();
     let pending = driver.paint();
-    assert!(!pending.contains("protocol any"), "{pending}");
+    assert!(!pending.contains("p any"), "{pending}");
     driver.press(Esc);
     gate.release();
     let restored = driver.wait_loaded().await;
-    assert_shows(
-        &restored,
-        &["protocol any", "Browsing · Movies (2000)", "Movies (2000)"],
-    );
+    assert_shows(&restored, &["p any", "Browse: Movies"]);
     assert!(!restored.contains("held replacement"), "{restored}");
     assert_eq!(fake.raw_search_calls().len(), before_switch + 2);
 }
@@ -525,12 +519,18 @@ async fn kind_filter_cycles_from_all_to_packs_and_episodes_with_local_counts() {
         let packs = driver.paint();
         assert_shows(
             &packs,
-            &["3 of 4", "1 episode hidden", "packs", "S01–03", "S01E01–02"],
+            &[
+                "3 of 4",
+                "1 excluded: 1 episode",
+                "packs",
+                "S01–03",
+                "S01E01–02",
+            ],
         );
         assert!(!packs.contains("S01E05"), "{packs}");
         driver.press_char('m');
         let episodes = driver.paint();
-        assert_shows(&episodes, &["3 of 4", "1 pack hidden", "S01E05"]);
+        assert_shows(&episodes, &["3 of 4", "1 excluded: 1 pack", "S01E05"]);
         assert!(!episodes.contains("S01–03"), "{episodes}");
         driver.press_char('m');
         assert_shows(&driver.paint(), &["4 of 4", "S01–03", "S01E05"]);
@@ -542,9 +542,9 @@ async fn kind_filter_cycles_from_all_to_packs_and_episodes_with_local_counts() {
 async fn automatic_packs_keep_ambiguous_runs_but_episode_queries_allow_episodes() {
     let fake = FakeProwlarr::start().await;
     for (query, kind, count) in [
-        ("moreepisodes S01", "packs · m kind", "4 of 4"),
+        ("moreepisodes S01", "m packs", "4 of 4"),
         ("kindfixture.S01.Episode.05", "S01E05", "4 of 4"),
-        ("kindfixture S01", "packs · m kind", "3 of 4"),
+        ("kindfixture S01", "m packs", "3 of 4"),
     ] {
         let mut driver = TuiDriver::builder(&fake.url).query(query).build();
         let screen = driver.wait_loaded().await;
@@ -629,7 +629,7 @@ async fn library_hide_changes_browse_ownership_cue_without_fetching() {
     let before = fake.raw_search_calls();
     driver.press_char('l');
     let hidden = driver.paint();
-    assert_shows(&hidden, &["1 owned hidden"]);
+    assert_shows(&hidden, &["1 owned"]);
     assert!(
         !hidden.contains("Flagged.Film") && !hidden.contains("owned — l hides them"),
         "{hidden}"
@@ -648,7 +648,7 @@ async fn english_only_and_suspect_toggle_locally() {
         .build();
     language.wait_loaded().await;
     let screen = language.paint();
-    assert_shows(&screen, &["3 of 4", "1 foreign (e)", "e English"]);
+    assert_shows(&screen, &["3 of 4", "1 foreign", "e English"]);
     assert!(!screen.contains("HINDI-GRP"), "{screen}");
     let before = fake.raw_search_calls();
     language.press_char('e');
@@ -668,7 +668,7 @@ async fn english_only_and_suspect_toggle_locally() {
     let screen = suspect
         .until("schedule classified suspects", |s| s.contains("3 suspect"))
         .await;
-    assert_shows(&screen, &["2 of 5", "Rewind", "x suspect"]);
+    assert_shows(&screen, &["2 of 5", "Rewind", "x hide suspect"]);
     let before = fake.raw_search_calls();
     assert_eq!(fake.tvmaze_calls().len(), 1);
     suspect.press_char('x');
@@ -695,9 +695,9 @@ async fn kind_restores_cached_rows_after_replacement_cancellation_or_failure() {
                 driver.press_char('m');
             }
             let (kind, visible, hidden) = if explicit {
-                ("episodes · m kind", "S01E05", "S01–03")
+                ("m episodes", "S01E05", "S01–03")
             } else {
-                ("packs · m kind", "S01–03", "S01E05")
+                ("m packs", "S01–03", "S01E05")
             };
             assert_shows(&driver.paint(), &[kind, visible, "3 of 4"]);
             let gate = Gate::new();
@@ -751,45 +751,33 @@ async fn kind_and_resolution_prefs_belong_to_the_mode_and_survive_new_queries() 
         .query("kindfixture S01")
         .resolutions(&["2160p", "1080p"])
         .build();
-    assert_shows(
-        &driver.wait_loaded().await,
-        &["packs · m kind", "2160p,1080p · v resolution"],
-    );
+    assert_shows(&driver.wait_loaded().await, &["m packs", "v 2160p,1080p"]);
     let before = fake.raw_search_calls();
     driver.press_char('m');
     driver.press_char('v');
     driver.press_char('v');
-    assert_shows(
-        &driver.paint(),
-        &["episodes · m kind", "1080p · v resolution", "S01E05"],
-    );
+    assert_shows(&driver.paint(), &["m episodes", "v 1080p", "S01E05"]);
     assert_eq!(fake.raw_search_calls(), before);
 
     browse(&mut driver, "movies");
     let browse_screen = driver.wait_loaded().await;
-    assert_shows(&browse_screen, &["2160p,1080p · v resolution"]);
+    assert_shows(&browse_screen, &["v 2160p,1080p"]);
     assert!(
-        !browse_screen.contains("episodes · m kind") && !browse_screen.contains("packs · m kind"),
+        !browse_screen.contains("m episodes") && !browse_screen.contains("m packs"),
         "{browse_screen}"
     );
     driver.press_char('m');
     driver.press_char('v');
-    assert_shows(&driver.paint(), &["packs · m kind", "2160p · v resolution"]);
+    assert_shows(&driver.paint(), &["m packs", "v 2160p"]);
     search(&mut driver, "kindfixture S01E05");
     let search_screen = driver.wait_loaded().await;
-    assert_shows(
-        &search_screen,
-        &["episodes · m kind", "1080p · v resolution", "3 of 4"],
-    );
+    assert_shows(&search_screen, &["m episodes", "v 1080p", "3 of 4"]);
     assert!(
         !search_screen.contains("2160p") && !search_screen.contains("S01–03"),
         "{search_screen}"
     );
     browse(&mut driver, "movies");
-    assert_shows(
-        &driver.wait_loaded().await,
-        &["packs · m kind", "2160p · v resolution"],
-    );
+    assert_shows(&driver.wait_loaded().await, &["m packs", "v 2160p"]);
     assert_eq!(
         fake.search_queries(),
         ["kindfixture S01", "", "kindfixture S01E05", ""]
@@ -839,24 +827,13 @@ async fn config_defaults_and_cli_overrides_reach_the_launch_filters_and_rows() {
         if overrides {
             assert_shows(
                 &screen,
-                &[
-                    "4 of 4",
-                    "seed ≥ 0",
-                    "1080p · v resolution",
-                    "S13E01",
-                    "Complete",
-                ],
+                &["4 of 4", "seed ≥ 0", "v 1080p", "S13E01", "Complete"],
             );
             assert!(!screen.contains("showing foreign"), "{screen}");
         } else {
             assert_shows(
                 &screen,
-                &[
-                    "2 of 4",
-                    "seed ≥ 188",
-                    "1080p,SD · v resolution",
-                    "showing foreign",
-                ],
+                &["2 of 4", "seed ≥ 188", "v 1080p,SD", "showing foreign"],
             );
             assert!(
                 !screen.contains("S13E01") && !screen.contains("Complete"),
@@ -926,7 +903,7 @@ async fn chips_yield_to_a_result_row_and_return_when_the_screen_grows() {
     let before = fake.raw_search_calls();
     driver.resize(80, 6);
     let narrow = driver.paint();
-    assert_shows(&narrow, &["Title", "S01E01", "q quit"]);
+    assert_shows(&narrow, &["sort quality", "Title", "S01E01", "q quit"]);
     assert!(!narrow.contains("showing owned"), "{narrow}");
     driver.resize(80, 24);
     assert_shows(
@@ -971,7 +948,10 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
 
     browse(&mut driver, "movies");
     let browsed = driver.wait_loaded().await;
-    assert_shows(&browsed, &["seed ≥ 20", "size ≤ 4.00 GiB", "Movies (2000)"]);
+    assert_shows(
+        &browsed,
+        &["seed ≥ 20", "size ≤ 4.00 GiB", "Browse: Movies"],
+    );
     assert!(
         !browsed.contains("showing foreign") && !browsed.contains("title “FILM”"),
         "{browsed}"
@@ -979,7 +959,7 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
     let before = fake.raw_search_calls();
     driver.press_char('p');
     driver.press_char('l');
-    assert_shows(&driver.paint(), &["protocol any"]);
+    assert_shows(&driver.paint(), &["p any"]);
     driver.press_char('0');
     let reset = driver.paint();
     assert_shows(
@@ -987,12 +967,12 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
         &[
             "seed ≥ 20",
             "size ≤ 4.00 GiB",
-            "Movies (2000)",
+            "Browse: Movies",
             "showing owned",
             "filters reset",
         ],
     );
-    assert!(!reset.contains("protocol any"), "{reset}");
+    assert!(!reset.contains("p any"), "{reset}");
     assert_eq!(fake.raw_search_calls(), before);
     search(&mut driver, "movie");
     let restored = driver.wait_loaded().await;
@@ -1088,7 +1068,7 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
                     "↑↓ move",
                     "Enter details",
                     "Space pick",
-                    "d grab",
+                    "d review",
                     "f filters",
                     "/ search",
                     "? help",
@@ -1144,7 +1124,7 @@ async fn compact_results_and_filters_advertise_the_current_focus() {
             &[
                 "↑↓ move",
                 "Space pick",
-                "d grab",
+                "d review",
                 "/ search",
                 "Ctrl+G/Esc close filters",
             ],
@@ -1187,7 +1167,7 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
     assert_shows(&driver.paint(), &["categories │movies"]);
     driver.press(Enter);
     let browsed = driver.wait_loaded().await;
-    assert_shows(&browsed, &["Browsing · Movies (2000)", "Movies (2000)"]);
+    assert_shows(&browsed, &["Browse: Movies"]);
 
     // Toggle hide-owned checkbox directly with Space (no dropdown).
     driver.press_char('f');
@@ -1197,7 +1177,7 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
     assert_shows(&driver.paint(), &["[ ] hide owned"]);
     driver.press_char(' ');
     let toggled = driver.paint();
-    assert_shows(&toggled, &["[x] hide owned", "1 owned hidden"]);
+    assert_shows(&toggled, &["[x] hide owned", "1 owned"]);
     assert!(!toggled.contains("Flagged.Film"), "{toggled}");
 
     // At 80x8 (5 filter rows), Ctrl+F and Tab keep row-5 controls visible.

@@ -202,7 +202,7 @@ const DROPDOWN: &[Binding] = &[
 const QUIT: &[Binding] = &[binding!(Char('q'), Run(Effect::Quit); Quit, "q", "quit")];
 const BODY: &[Binding] = &[
     binding!(Char('r'), Run(Effect::Retry); Retry, "r", "retry"),
-    binding!(Char('d'), Run(Effect::Grab); Grab, "d", "grab"),
+    binding!(Char('d'), Run(Effect::Grab); Grab, "d", "review row"),
     binding!(Char('D'), Run(Effect::GrabLog); ShowGrabLog, "D", "grab log"),
     binding!(Char('0'), Local(super::choices::Local::Reset); ResetFilters, "0", "reset"),
     binding!(Char('L'), Run(Effect::Rescan)),
@@ -233,8 +233,8 @@ const RESULTS: &[Binding] = &[
     binding!(ctrl 'u', Page(-1)),
     binding!(Char('z'), Run(Effect::Group); ToggleGroup, "z", "expand"),
     binding!(Char(' '), Run(Effect::Pick); ToggleSelect, "Space", "pick"),
-    binding!(Char('a'), Run(Effect::SelectAll); SelectAll, "a", "all"),
-    binding!(Char('A'), Run(Effect::ClearPicks); ClearSelection, "A", "none"),
+    binding!(Char('a'), Run(Effect::SelectAll); SelectAll, "a", "pick all"),
+    binding!(Char('A'), Run(Effect::ClearPicks); ClearSelection, "A", "clear picks"),
     binding!(Enter, Run(Effect::Details); SelectCursor, "Enter", "details"),
     binding!(Char('c'), Run(Effect::Copy); CopyLink, "c", "copy link"),
     binding!(Char('o'), Run(Effect::Open); OpenInfo, "o", "open"),
@@ -299,6 +299,15 @@ pub(crate) fn logical_key(key: &KeyEvent) -> Option<(KeyCode, KeyModifiers)> {
 }
 
 impl Controls {
+    /// Only advertise shortcuts that actually dispatch in this focus.
+    pub(in crate::tui) fn local_key(&self, filter: super::Local) -> Option<char> {
+        self.bindings()
+            .find_map(|binding| match (binding.code, binding.command) {
+                (Char(key), Local(action)) if action == filter => Some(key),
+                _ => None,
+            })
+    }
+
     pub(super) fn bindings(&self) -> impl Iterator<Item = Binding> {
         let mut groups: [&[Binding]; 3] = [&[]; 3];
         let can_quit_with_q = matches!(

@@ -136,24 +136,22 @@ impl TableView<'_> {
     }
 }
 
-fn row_title(row: &TableRow<'_>, columns: Columns) -> Line<'static> {
+fn row_title(row: &TableRow<'_>, columns: Columns, gutter: usize) -> Line<'static> {
     let badge = match row.group {
         GroupBadge::None => String::new(),
-        GroupBadge::Alternate => "↳ ".to_owned(),
-        GroupBadge::Head {
-            size,
-            expanded,
-            folded_picks,
-        } => {
-            let mut badge = format!("{}{size} ", if expanded { '▾' } else { '▸' });
-            if folded_picks > 0 {
-                badge.push_str(&format!(
-                    "[{folded_picks} encode{} picked] ",
-                    if folded_picks == 1 { "" } else { "s" }
-                ));
-            }
-            badge
+        GroupBadge::Alternate => "↳".to_owned(),
+        GroupBadge::Head { size, expanded, .. } => {
+            format!("{}{size}", if expanded { '▾' } else { '▸' })
         }
+    };
+    let picks = match row.group {
+        GroupBadge::Head {
+            folded_picks: 1, ..
+        } => " [1 version picked]".into(),
+        GroupBadge::Head {
+            folded_picks: n, ..
+        } if n > 0 => format!(" [{n} versions picked]"),
+        _ => String::new(),
     };
     let style = if !row.release.can_grab() {
         MUTED
@@ -168,13 +166,21 @@ fn row_title(row: &TableRow<'_>, columns: Columns) -> Line<'static> {
     // even when all the indexers returned the same movie or show.
     let mut text = row.title.cell(
         "",
-        columns.layout.title.saturating_sub(cell_len(&badge)).max(1),
+        columns
+            .layout
+            .title
+            .saturating_sub(gutter + cell_len(&picks))
+            .max(1),
         style,
         columns.layout.show_quality.then_some(columns.quality),
         true,
     );
-    if !badge.is_empty() {
-        text.spans.insert(0, Span::styled(badge, MUTED));
+    if gutter > 0 {
+        text.spans
+            .insert(0, Span::styled(format!("{badge:<gutter$}"), BOLD));
+    }
+    if !picks.is_empty() {
+        text.push_span(Span::styled(picks, ACCENT.patch(BOLD)));
     }
     text
 }
@@ -244,6 +250,7 @@ struct TableColumns {
     library: bool,
     sort: SortOrder,
     title_width: usize,
+    gutter: usize,
 }
 
 impl TableColumns {
@@ -264,7 +271,9 @@ impl TableColumns {
         if self.library {
             Cell::flush(Line::raw(LIB_GLYPH)).add_to(&mut line);
         }
-        Cell::left(label("Title", "title"), self.title_width).add_to(&mut line);
+        let mut title = label("Title", "title");
+        title.spans.insert(0, Span::raw(" ".repeat(self.gutter)));
+        Cell::left(title, self.title_width).add_to(&mut line);
         let quality = if layout.show_quality {
             label(QUALITY_HEADER, "quality")
         } else {
@@ -456,18 +465,31 @@ pub struct PreparedTable {
 
 impl TableView<'_> {
     pub fn prepare(self, width: usize) -> PreparedTable {
-        let columns = self.columns(width);
+        let mut columns = self.columns(width);
+        // One outlier must not push quality out of easy scanning range.
+        // Reserve the same badge gutter for every row, not just the viewport.
+        let gutter = self
+            .rows
+            .iter()
+            .filter_map(|row| match row.group {
+                GroupBadge::Head { size, .. } => Some(size.max(1).ilog10() as usize + 3),
+                GroupBadge::Alternate => Some(3),
+                GroupBadge::None => None,
+            })
+            .max()
+            .unwrap_or_default();
+        columns.layout.title = columns.layout.title.min(TuiWidth::TITLE_MAX);
         let titles: Vec<_> = self
             .rows
             .iter()
-            .map(|row| row_title(row, columns))
+            .map(|row| row_title(row, columns, gutter))
             .collect();
         let measured = titles
             .iter()
             .map(line_width)
             .max()
             .unwrap_or_default()
-            .max("Title".len() + usize::from(self.sort_order == SortOrder::Title));
+            .max(gutter + "Title".len() + usize::from(self.sort_order == SortOrder::Title));
         // Measure the entire prepared set, never just the viewport. Wide
         // streaming tables keep their fixed baseline until the final reply.
         let fit_title = !self.rows.is_empty() && (self.settled || width <= TuiWidth::QUALITY);
@@ -476,6 +498,7 @@ impl TableView<'_> {
             protocol: self.show_protocol,
             library: self.show_library,
             sort: self.sort_order,
+            gutter,
             title_width: if fit_title {
                 columns.layout.title.min(measured)
             } else {

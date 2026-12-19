@@ -107,7 +107,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
         Hint {
             action: Action::Grab,
             key: "d",
-            label: "grab",
+            label: "review row",
         },
     ];
     let mut term = Terminal::new(TestBackend::new(80, 25)).unwrap();
@@ -123,12 +123,12 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     let mut splash = view(Body::Pane(&splash_pane), &[]);
     splash.splash = true;
     splash.focus = Focus::Query;
-    splash.query.placeholder = "search — Enter runs it";
+    splash.query.placeholder = "Search indexers — Enter runs it";
     term.draw(|frame| {
         render(frame, &splash);
     })
     .unwrap();
-    assert!(row(term.backend().buffer(), 1).contains("/  search — Enter runs it"));
+    assert!(row(term.backend().buffer(), 1).contains("/  Search indexers — Enter runs it"));
     let splash = term.backend().buffer();
     assert_eq!(row(splash, 3).trim(), "██████   ██████");
     assert_eq!(row(splash, 4).trim(), "██         ██      find-torrent");
@@ -238,11 +238,13 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     .unwrap();
     let plan = measured.unwrap();
     let buf = term.backend().buffer();
-    assert!(row(buf, plan.summary.y).contains("1 of 3 shown · 2 encodes folded (z) · 1 owned"));
+    assert!(row(buf, plan.summary.y).contains("1 of 3 shown · 2 versions folded · 1 owned"));
     assert!(row(buf, plan.body.y).contains("Res"));
     assert!(!row(buf, plan.body.y).contains("Res▼"));
     let result_y = plan.body.y + 1;
-    assert!(row(buf, result_y).contains("▪◆ ▸3 [2 encodes picked]"));
+    assert!(
+        row(buf, result_y).contains("▪◆ ▸3") && row(buf, result_y).contains("[2 versions picked]")
+    );
     assert!(row(buf, result_y).contains("2160p"));
     assert!(buf[(5, result_y)].modifier.contains(Modifier::REVERSED));
     assert!(row(buf, plan.selection.y + 1).contains("▪ 1 picked · 5.00 GiB · 1 owned"));
@@ -279,7 +281,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     assert!(short.status_max_scroll > 0);
     let buf = term.backend().buffer();
     assert!(row(buf, short.status.bottom() - 1).contains("warning 12"));
-    assert_eq!(row(buf, short.footer.y).trim(), "d grab  q quit");
+    assert_eq!(row(buf, short.footer.y).trim(), "d review row │ q quit");
     assert!(
         !buf[(5, short.body.y + 1)]
             .modifier
@@ -698,7 +700,7 @@ fn details_hide_unknown_audio_languages_but_keep_subtitles_and_named_audio() {
 
 #[test]
 fn folded_rows_are_not_exclusions_even_when_reasons_overflow() {
-    let reasons = ["174 under 5 seeders", "100 duplicates", "18 foreign (e)"].map(String::from);
+    let reasons = ["174 under 5 seeders", "100 duplicates", "18 foreign"].map(String::from);
     for width in [80, 205] {
         let line = lines::summary_line(
             width,
@@ -715,12 +717,12 @@ fn folded_rows_are_not_exclusions_even_when_reasons_overflow() {
         let text = line.to_string();
         assert!(line.width() <= width - 2);
         assert!(
-            text.starts_with("253 of 589 shown · 44 encodes folded (z) │ 292 excluded"),
+            text.starts_with("253 of 589 shown · 44 versions folded │ 292 excluded"),
             "{text}"
         );
         if width == 205 {
             assert!(
-                text.ends_with("174 under 5 seeders · 100 duplicates · 18 foreign (e)"),
+                text.ends_with("174 under 5 seeders · 100 duplicates · 18 foreign"),
                 "{text}"
             );
         } else {
@@ -744,7 +746,7 @@ fn summary_uses_singular_for_one_folded_encode() {
         },
     )
     .to_string();
-    assert!(one.contains("1 encode folded (z)"), "{one}");
+    assert!(one.contains("1 version folded"), "{one}");
     let two = lines::summary_line(
         80,
         Summary {
@@ -758,7 +760,7 @@ fn summary_uses_singular_for_one_folded_encode() {
         },
     )
     .to_string();
-    assert!(two.contains("2 encodes folded (z)"), "{two}");
+    assert!(two.contains("2 versions folded"), "{two}");
 }
 
 #[test]

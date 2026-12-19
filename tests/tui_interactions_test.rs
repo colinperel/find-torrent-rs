@@ -408,7 +408,7 @@ async fn folded_encode_picks_keep_their_numbers_and_send_only_the_confirmed_targ
     assert!(result_at_cursor(&mut tui).contains("DIRECT"));
     tui.press_char('g');
     tui.press_char('z');
-    assert!(tui.paint().contains("1 encode picked"));
+    assert!(tui.paint().contains("1 version picked"));
     tui.press_char(' ');
     tui.press_char('d');
     let confirm = tui.paint();
@@ -500,12 +500,12 @@ async fn local_keys_do_not_retry_and_browse_uses_the_category_draft() {
     tui.wait_loaded().await;
     let requests = server.raw_search_calls();
     let local_keys = [
-        ('p', "protocol any"),
+        ('p', "p any"),
         ('s', "Size▼"),
         ('x', "showing suspect"),
         ('e', "showing foreign"),
-        ('m', "packs · m kind"),
-        ('v', "2160p · v resolution"),
+        ('m', "m packs"),
+        ('v', "v 2160p"),
     ];
     for (key, label) in local_keys {
         let before = tui.paint();
@@ -895,7 +895,7 @@ async fn cancelling_a_streaming_replacement_restores_folds_without_its_picks() {
     tui.press_char('g');
     tui.press_char('z');
     let folded = tui.paint();
-    assert!(folded.contains("1 encode picked"), "{folded}");
+    assert!(folded.contains("1 version picked"), "{folded}");
     assert!(!folded.contains("DIRECT"), "{folded}");
     let cursor = result_at_cursor(&mut tui);
 
@@ -916,7 +916,7 @@ async fn cancelling_a_streaming_replacement_restores_folds_without_its_picks() {
     let restored = tui.paint();
     assert!(!restored.contains("GOOD"), "{restored}");
     assert!(!restored.contains("DIRECT"), "{restored}");
-    assert!(restored.contains("1 encode picked"), "{restored}");
+    assert!(restored.contains("1 version picked"), "{restored}");
     assert_eq!(result_at_cursor(&mut tui), cursor);
     gate.release();
 

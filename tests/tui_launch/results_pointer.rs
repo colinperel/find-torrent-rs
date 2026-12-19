@@ -551,7 +551,7 @@ async fn the_header_tracks_the_rendered_view_even_when_the_cursor_stays_put() {
                 let last = first + 4;
                 let position = format!("row {cursor}/41 · view {first}–{last}");
                 assert!(
-                    lines[0].contains("sort quality") && lines[0].contains(&position),
+                    lines[2].contains("s quality") && lines[0].contains(&position),
                     "{width}: {}",
                     lines[0]
                 );
@@ -801,7 +801,7 @@ async fn a_release_on_a_row_selects_it_and_the_press_focuses_the_table() {
     f.press(KeyCode::Char('/'));
     f.press(KeyCode::Char('x'));
     assert!(f.query_focused());
-    let draft = f.paint()[1..usize::from(y)].to_vec();
+    assert_eq!(f.paint()[1].trim(), "Search indexers:  x");
     f.pointer(Down(Left), PAD, y);
     assert!(
         !f.query_focused(),
@@ -810,7 +810,11 @@ async fn a_release_on_a_row_selects_it_and_the_press_focuses_the_table() {
     f.press(KeyCode::Char('j'));
     assert_eq!(f.details().as_deref(), Some("BIG0316"));
     f.pointer(Up(Left), PAD, y);
-    assert_eq!(f.paint()[1..usize::from(y)], draft, "the draft stays");
+    assert_eq!(
+        f.paint()[1].trim(),
+        "/ Search indexers: x │ Ctrl+F Filter these results",
+        "the draft stays when the table regains focus"
+    );
     // A press off the table leaves the focus where it is.
     f.press(KeyCode::Char('/'));
     f.pointer(Down(Left), CONTENT, y + 38);

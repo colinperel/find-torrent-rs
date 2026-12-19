@@ -71,11 +71,14 @@ find-torrent --tui --browse -c movies      # browse a named category
 This example uses synthetic releases. The pick stays on row 2 when the
 cursor moves to row 3. Press `d` to review the picked release.
 
-**Reading the results.** The filter line shows what applies now. Open
-`f` to see any values that didn't fit. The summary counts folded encodes
-separately from exclusions: “253 of 589 shown” with 44 folded and 292
-excluded means 297 releases made it into the table. Use `z` on a group
-to inspect its other encodes.
+**Reading the results.** Press `/` for a new indexer search or `Ctrl+F`
+to narrow the current results by title without another request. The filter
+line pairs shortcuts with the values in effect. A count like `f +2` means
+two values didn't fit; press `f` to open the panel. Exclusions are listed
+largest first. “253 of 589 shown” with 44 folded and 292 excluded means
+297 releases made it into the table. A badge like `▸7` counts all seven
+versions, including the one shown. Press `z` to compare them or `Enter`
+to read a full release name.
 
 **Title and year.** Indexers can return loose matches. For a search like
 `From (2022)`, automatic quality sorting in the TUI favors releases
@@ -93,8 +96,8 @@ the next episodes and any older gaps; `i` shows the dates.
 
 Quick keys:
 - **Search & browse**: `/` focus query, `b` browse by category, `↓` pick category or indexer in the filter panel, `Ctrl+R` query history, `Ctrl+N` Up Next (cached TVmaze air dates; `Shift+R` refreshes).
-- **Filter & sort**: `f` toggle filter panel (`SEARCH` re-runs on `Enter`; `REFINE` updates live; `Space` toggles checkboxes), `p` protocol, `s` sort, `l` hide/show owned releases, `e` English-only, `v` resolution, `0` reset.
-- **Pick & grab**: `j`/`k` navigate, `z` expand/collapse encodes, `Enter` release details, `Space` pick, `a`/`A` pick all / clear picks, `d` grab, `D` grab log, `?` help, `q` quit.
+- **Filter & sort**: `Ctrl+F` filter titles, `f` toggle filter panel (`SEARCH` re-runs on `Enter`; `REFINE` updates live; `Space` toggles checkboxes), `p` protocol, `s` sort, `l` hide/show owned releases, `e` English-only, `v` resolution, `0` reset.
+- **Pick & grab**: `j`/`k` navigate, `z` expand/collapse versions, `Enter` release details, `Space` pick, `a`/`A` pick all / clear picks, `d` review picks (or the cursor row if nothing is picked), `y` confirm, `n` cancel, `D` grab log, `?` help, `q` quit.
 
 The startup screen focuses the query. Type to search, or press Ctrl+G
 then `b` to browse. Ctrl+G or Esc backs out one level: it closes a dialog,

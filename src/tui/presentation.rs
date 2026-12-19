@@ -25,6 +25,7 @@ impl TuiWidth {
     pub const COMFORTABLE: usize = 100;
     pub const AGE_FLOOR: usize = 72;
     pub const TITLE_FLOOR: usize = 30;
+    pub const TITLE_MAX: usize = 64;
     pub const INDEXER: usize = Self::COMFORTABLE;
     pub const LEECH: usize = Self::COMFORTABLE;
     pub const QUALITY: usize = 120;
@@ -203,10 +204,10 @@ pub(super) fn spaced_key_hints(
         if !text.spans.is_empty() {
             text.push_span(gap);
         }
-        text.push_span(Span::styled(key.into(), BOLD));
+        text.push_span(Span::styled(key.into(), ACCENT.patch(BOLD)));
         let label = label.into();
         if !label.is_empty() {
-            text.push_span(Span::styled(format!(" {label}"), MUTED));
+            text.push_span(format!(" {label}"));
         }
     }
     text

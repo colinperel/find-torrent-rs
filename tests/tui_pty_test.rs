@@ -484,7 +484,7 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
     let results = |screen: &str| {
         screen.contains("witness.film.2024")
             && screen.contains("1 of 1")
-            && screen.contains("d grab")
+            && screen.contains("d review")
     };
     // A partial row can expose grab before search completion resets focus.
     tui.until_by(
@@ -625,7 +625,7 @@ async fn confirm_a_held_grab(url: &str, requests: &Requests) -> Pty {
         |screen| {
             let screen = screen.contents().to_lowercase();
             screen.contains("1 of 1")
-                && screen.contains("d grab")
+                && screen.contains("d review")
                 && !screen.contains("searching")
                 && !screen.contains("cancel search")
                 && screen.lines().any(|line| {
@@ -774,7 +774,7 @@ async fn results_pointer_input_scrolls_and_selects_and_nothing_else_acts() {
     let mut tui = Pty::start(&server.url, Some("big"));
     tui.until_by(launched + COLD_RESULT_DEADLINE, "settled rows", |screen| {
         let screen = screen.contents().to_lowercase();
-        screen.contains("of 60") && screen.contains("d grab") && !screen.contains("searching")
+        screen.contains("of 60") && screen.contains("d review") && !screen.contains("searching")
     });
     tui.assert_terminal_owned();
     let output = String::from_utf8_lossy(&tui.output).into_owned();

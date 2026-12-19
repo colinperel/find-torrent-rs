@@ -854,7 +854,7 @@ async fn closing_or_cancelling_while_hydrating_cannot_trigger_a_late_check() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hint_bar_uses_bold_keys_and_muted_labels_like_main_footer() {
+async fn hint_bar_uses_bold_keys_and_readable_labels_like_main_footer() {
     let fake = Fake::start().await;
     let (_root, library) = catalog(&fake);
     let mut h = Harness::new(&fake, true, 100, 24);
@@ -862,7 +862,7 @@ async fn hint_bar_uses_bold_keys_and_muted_labels_like_main_footer() {
         .open_up_next(Some(&library), false, today(), None);
     let buf = h.buffer();
     let mut found_bold_r = false;
-    let mut found_muted_label = false;
+    let mut found_readable_label = false;
     for y in 0..buf.area.height {
         let cells: Vec<&str> = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
         let needle = [
@@ -872,12 +872,12 @@ async fn hint_bar_uses_bold_keys_and_muted_labels_like_main_footer() {
             let key_cell = &buf[(pos as u16, y)];
             let label_cell = &buf[((pos + 2) as u16, y)];
             found_bold_r = key_cell.modifier.contains(Modifier::BOLD);
-            found_muted_label = label_cell.fg == Color::DarkGray;
+            found_readable_label = label_cell.fg != Color::DarkGray;
             break;
         }
     }
     assert!(found_bold_r, "hint key should be bold");
-    assert!(found_muted_label, "hint label should be muted");
+    assert!(found_readable_label, "hint label should not be dimmed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

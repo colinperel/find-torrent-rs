@@ -431,31 +431,27 @@ impl RowModel {
             "pack"
         };
         let suffix = if self.kind_hidden != 1 { "s" } else { "" };
-        // Name the toggle key inline on every toggleable exclusion reason.
         let label = |reason: Reason| match reason {
-            Reason::Protocol => format!("non-{} (p)", filters.protocol_filter.as_str()),
+            Reason::Protocol => format!("non-{}", filters.protocol_filter.as_str()),
             Reason::Seeders => format!("under {} seeders", grouped(&filters.min_seeders)),
             Reason::Size => "over size / unknown".into(),
             Reason::Duplicate => "duplicates".into(),
             Reason::Title => "not title match".into(),
-            Reason::Season => "other seasons (t)".into(),
-            Reason::Suspect => "suspect (x)".into(),
-            Reason::English => "foreign (e)".into(),
-            Reason::Kind => format!("{kind_label}{suffix} hidden (m)"),
-            Reason::Resolution => "at other resolutions hidden (v)".into(),
-            Reason::Library => "owned hidden (l)".into(),
+            Reason::Season => "other seasons".into(),
+            Reason::Suspect => "suspect".into(),
+            Reason::English => "foreign".into(),
+            Reason::Kind => format!("{kind_label}{suffix}"),
+            Reason::Resolution => "other resolutions".into(),
+            Reason::Library => "owned".into(),
         };
-        self.hidden_reasons = filtered
+        let mut reasons: Vec<_> = filtered
             .hidden
             .iter()
             .filter(|&(_, &count)| count > 0)
-            .map(|(&reason, &count)| format!("{} {}", grouped(count), label(reason)))
+            .map(|(&reason, &count)| (count, label(reason)))
             .collect();
         if outcome.other_episodes > 0 {
-            self.hidden_reasons.insert(
-                0,
-                format!("{} not exact episode", grouped(outcome.other_episodes)),
-            );
+            reasons.insert(0, (outcome.other_episodes, "not exact episode".into()));
         }
         let groups = encode_groups(releases, &filtered.kept, &facts);
         let show = self.show_limit;
@@ -467,9 +463,13 @@ impl RowModel {
             .map(|(_, members)| members.len())
             .sum::<usize>();
         if over > 0 {
-            self.hidden_reasons
-                .push(format!("{} over row cap (+)", grouped(over)));
+            reasons.push((over, "over row cap (+)".into()));
         }
+        reasons.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+        self.hidden_reasons = reasons
+            .into_iter()
+            .map(|(count, reason)| format!("{} {reason}", grouped(count)))
+            .collect();
         self.unhidden = filtered.unhidden.len().min(show);
         self.groups = groups
             .iter()
@@ -1342,13 +1342,14 @@ mod tests {
     }
 
     #[test]
-    fn hidden_reasons_name_each_exclusion_in_pipeline_order() {
+    fn hidden_reasons_show_largest_first_and_break_ties_in_pipeline_order() {
         let mut usenet = release("Usenet Film 2024 1080p", "u", 0, None);
         usenet.protocol = ReleaseProtocol::Usenet;
         let releases = vec![
             release("Film.2024.1080p", "a", 50, Some("a".repeat(40))),
             release("Film.2024.720p", "b", 2, None),
             release("Film.2024.720p.rar", "c", 40, None),
+            release("Film.2024.480p.rar", "d", 40, None),
             usenet,
         ];
         let mut filters = TuiFilters::new(
@@ -1362,10 +1363,10 @@ mod tests {
         model.derive(Some(outcome(releases, false)), &filters);
         assert_eq!(
             model.hidden_reasons,
-            ["1 non-torrent (p)", "1 under 5 seeders", "1 suspect (x)"]
+            ["2 suspect", "1 non-torrent", "1 under 5 seeders"]
         );
-        assert_eq!((model.suspect_total, model.suspect_hidden), (1, 1));
-        assert_eq!(model.prepared().map(|p| p.received_count), Some(4));
+        assert_eq!((model.suspect_total, model.suspect_hidden), (2, 2));
+        assert_eq!(model.prepared().map(|p| p.received_count), Some(5));
     }
 
     #[test]

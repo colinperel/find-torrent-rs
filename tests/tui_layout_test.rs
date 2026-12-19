@@ -32,6 +32,77 @@ fn assert_bounded(tui: &mut TuiDriver, width: u16, height: u16) {
 }
 
 #[tokio::test]
+async fn results_distinguish_local_filtering_from_network_search_and_review() {
+    let server = FakeProwlarr::start().await;
+    for no_color in [false, true] {
+        let mut tui = TuiDriver::builder(&server.url)
+            .query("movie")
+            .categories(&[2000, 2040])
+            .no_color(no_color)
+            .size(206, 24)
+            .build();
+        let screen = tui.wait_loaded().await;
+        let initial = server.raw_search_calls();
+        assert!(screen.contains("Search: Movies, cat 2040"), "{screen}");
+        assert!(!screen.lines().next().unwrap().contains("sort "));
+        let footer = tui.footer();
+        assert!(
+            footer.contains("Space pick  a pick all  d review row"),
+            "{footer}"
+        );
+        assert!(
+            footer.contains("│ / search") && footer.matches('│').count() == 2,
+            "{footer}"
+        );
+        assert!(!footer.contains("p protocol") && !footer.contains("s sort"));
+        let key = cell_len(footer.split_once("Space").unwrap().0) as u16;
+        assert!(tui.cell(key, 23).modifier.contains(Modifier::BOLD));
+        assert_ne!(tui.cell(key + 6, 23).fg, Color::DarkGray);
+        let chip = screen.lines().nth(2).unwrap();
+        let key = cell_len(chip.split_once("p torrent").unwrap().0) as u16;
+        assert!(tui.cell(key, 2).modifier.contains(Modifier::BOLD));
+        assert!(!tui.cell(key + 2, 2).modifier.contains(Modifier::BOLD));
+        if !no_color {
+            assert_eq!(tui.cell(key, 2).fg, Color::Magenta);
+        }
+        for width in [206, 120, 80] {
+            tui.resize(width, 24);
+            let screen = tui.paint();
+            let query = screen.lines().nth(1).unwrap();
+            assert!(
+                query.contains("/ Search indexers:")
+                    && query.contains("movie")
+                    && query.contains("Ctrl+F Filter these results"),
+                "{screen}"
+            );
+            assert_bounded(&mut tui, width, 24);
+        }
+        tui.press_ctrl('f');
+        tui.paste("Flagged");
+        let filtered = tui.paint();
+        assert!(
+            filtered.contains("Filtering results live") && filtered.contains("1 of 5"),
+            "{filtered}"
+        );
+        assert!(!filtered.contains("Ctrl+F Filter") && !filtered.contains("p torrent"));
+        tui.press(KeyCode::Esc);
+        tui.press_char(' ');
+        assert!(tui.footer().contains("d review 1"));
+        tui.resize(160, 24);
+        assert!(tui.footer().contains("d review 1 pick"));
+        tui.press_char('d');
+        assert!(tui.paint().contains("Grab 1 release?"));
+        tui.press_char('n');
+        tui.press_char('/');
+        let editing = tui.paint();
+        assert!(editing.contains("Search indexers:") && !editing.contains("Ctrl+F Filter"));
+        assert!(tui.footer().contains("Enter search"));
+        assert_eq!(server.raw_search_calls(), initial);
+        assert!(server.posts().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn responsive_headers_keep_their_columns_when_sorting() {
     let server = FakeProwlarr::start().await;
     for no_color in [false, true] {
@@ -63,7 +134,7 @@ async fn responsive_headers_keep_their_columns_when_sorting() {
                 "{width}: {columns}"
             );
             assert_eq!(columns.contains("Res"), width < 120, "{width}: {columns}");
-            assert!(screen.contains("sort quality"), "{width}: {screen}");
+            assert!(screen.contains("s quality"), "{width}: {screen}");
             assert!(!columns.contains("Res▼"), "{width}: {columns}");
             assert_eq!(columns.contains("Quality▼"), width >= 120, "{columns}");
             let clean = |line: &str| {
@@ -75,7 +146,7 @@ async fn responsive_headers_keep_their_columns_when_sorting() {
             tui.press_char('s');
             let sorted = tui.paint();
             assert_eq!(clean(header(&sorted)), clean(columns), "{width}");
-            assert!(sorted.contains("sort seeders") && header(&sorted).contains("Seed▼"));
+            assert!(sorted.contains("s seeders") && header(&sorted).contains("Seed▼"));
             tui.press_char('0');
             assert_bounded(&mut tui, width, 34);
         }
@@ -127,7 +198,8 @@ async fn shared_titles_keep_their_identity_and_encode_evidence_in_short_results(
                 assert!(!screen.contains('\u{200b}'), "{screen}");
                 let heading = screen.lines().next().unwrap();
                 assert!(
-                    heading.contains(&format!("({category})"))
+                    !heading.contains(&format!("({category})"))
+                        && heading.contains(if category == 2000 { "Movies" } else { "TV" })
                         && heading.contains("indexer The Pirate Bay"),
                     "{screen}"
                 );
@@ -166,22 +238,28 @@ async fn closed_filters_show_live_defaults_and_signal_overflow_without_cutting_c
         tui.resize(width, 16);
         let screen = tui.paint();
         for label in [
-            "sort quality",
-            "torrent",
+            "s quality",
+            "p torrent",
             "seed ≥ 5",
             "English",
             "season 2",
             "packs",
-            "hide suspect",
-            "hide owned",
         ] {
             assert!(screen.contains(label), "{label}: {screen}");
+        }
+        if width == 80 {
+            assert!(screen.contains("f +2"), "{screen}");
+        } else {
+            assert!(
+                screen.contains("x hide suspect") && screen.contains("l hide owned"),
+                "{screen}"
+            );
         }
     }
     let frame = tui.paint();
     let y = frame
         .lines()
-        .position(|row| row.contains("protocol torrent"))
+        .position(|row| row.contains("p torrent"))
         .unwrap();
     assert!(
         frame
@@ -198,7 +276,7 @@ async fn closed_filters_show_live_defaults_and_signal_overflow_without_cutting_c
     );
     tui.resize(80, 16);
     tui.press_char('p');
-    assert!(tui.paint().contains("sort newest"));
+    assert!(tui.paint().contains("s newest"));
     tui.press_char('v');
     tui.press_char('e');
     let screen = tui.paint();
@@ -210,10 +288,7 @@ async fn closed_filters_show_live_defaults_and_signal_overflow_without_cutting_c
         chips.contains("2160p") && chips.contains("showing foreign"),
         "{screen}"
     );
-    assert!(
-        chips.trim_end().ends_with("(f)") && chips.contains('+'),
-        "{screen}"
-    );
+    assert!(chips.contains("f +"), "{screen}");
     tui.press_char('p');
     let screen = tui.paint();
     assert!(
@@ -351,7 +426,7 @@ async fn tall_details_scroll_under_a_steady_footer_then_restore_the_cursor() {
         for hint in [
             "↑↓ move",
             "Space pick",
-            "d grab",
+            "d review",
             "/ search",
             "Tab details",
             "Ctrl+G/Esc back",
@@ -812,7 +887,7 @@ async fn wide_quality_and_indexer_cells_use_the_extra_room_without_repeating_tit
 }
 
 #[tokio::test]
-async fn the_footer_separates_bold_key_from_muted_label_in_color_and_monochrome() {
+async fn the_footer_separates_accent_key_from_readable_label_in_color_and_monochrome() {
     let server = FakeProwlarr::start().await;
     for no_color in [false, true] {
         let mut tui = TuiDriver::builder(&server.url)
@@ -832,12 +907,13 @@ async fn the_footer_separates_bold_key_from_muted_label_in_color_and_monochrome(
             assert_eq!(label.symbol(), "q");
             assert!(key.modifier.contains(Modifier::BOLD));
             assert!(!label.modifier.contains(Modifier::BOLD));
+            assert_eq!(label.fg, Color::Reset);
             assert_eq!(
-                label.fg,
+                key.fg,
                 if no_color {
                     Color::Reset
                 } else {
-                    Color::DarkGray
+                    Color::Magenta
                 }
             );
             assert_eq!(label.bg, Color::Reset);
