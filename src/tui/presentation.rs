@@ -2,7 +2,7 @@
 
 mod title;
 
-pub use title::{AnalyzedTitle, resolution, shared_title_prefix, title_cell};
+pub use title::{AnalyzedTitle, shared_title_prefix, title_cell};
 
 use crate::formatting::{
     SeedTier, cell_len, cell_spans, grouped, human_size, seed_tier, seeders_span, size,

@@ -11,6 +11,7 @@ mod quality;
 mod seasons;
 mod tokens;
 
+#[cfg(feature = "terminal")]
 pub(crate) use encode_identity::encode_from_tokens;
 pub use encode_identity::{EncodeIdentity, MediaKind, duplicate_media_counts, encode_identity};
 pub use episodes::{
@@ -27,6 +28,7 @@ pub use quality::{
     QualityToken, RESOLUTION_RANK, Ranking, SOURCE_RANK, hdr_rank, implausible_movie_size,
     quality_labels, quality_tokens, release_token_spans, upscaled,
 };
+#[cfg(feature = "terminal")]
 pub(crate) use quality::{QualitySpans, spans_from_tokens};
 pub(crate) use seasons::SeasonEvidence;
 pub use seasons::{keeps_season, query_season, query_show, season_markers};
@@ -38,6 +40,7 @@ pub use tokens::{
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TitleYear(String, u16);
 
+#[cfg(feature = "terminal")]
 impl TitleYear {
     /// Use the last year as in film identities, so `1917 (2019)` retains its title.
     fn split(value: &str) -> Option<(Self, &str)> {

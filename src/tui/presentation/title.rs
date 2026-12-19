@@ -6,7 +6,7 @@ use crate::{
     results::ListingFacts,
     titles::{
         QualityLabels, QualitySpans, QualityToken, kind_marker, leading_kind_token, parsed_title,
-        quality_labels, quality_tokens, spans_from_tokens,
+        quality_tokens, spans_from_tokens,
     },
 };
 use ratatui::{
@@ -121,10 +121,6 @@ impl AnalyzedTitle {
         }
         prefix.to_owned()
     }
-}
-
-pub fn resolution(title: &str) -> Option<String> {
-    resolution_label(title, &quality_labels(title), &quality_tokens(title))
 }
 
 fn resolution_label(

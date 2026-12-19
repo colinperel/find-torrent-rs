@@ -44,10 +44,12 @@ pub(crate) struct ListingFacts {
     title_year: Option<titles::TitleYear>,
     foreign: bool,
     seasons: titles::SeasonEvidence,
+    #[cfg(feature = "terminal")]
     pub(crate) identity: Option<titles::EncodeIdentity>,
     pub(crate) kind: titles::Kind,
 }
 
+#[cfg(feature = "terminal")]
 impl ListingFacts {
     pub(crate) fn analyze(title: &str, tokens: &[titles::QualityToken]) -> Self {
         Self {

@@ -43,6 +43,7 @@ impl Magnitude {
     }
 
     /// A display cap can only select rows that actually exist.
+    #[cfg(feature = "terminal")]
     pub(crate) fn capped_len(&self, available: usize) -> usize {
         let bound = BigUint::from(available);
         usize::try_from((&self.0).min(&bound)).expect("bounded by available rows")

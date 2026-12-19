@@ -2,7 +2,7 @@ use std::path::Path;
 use std::process::Command;
 
 use clap::error::ErrorKind;
-use find_torrent::cli::args::{Arguments, parse_args, parse_selection};
+use find_torrent::cli::{Arguments, parse_args, parse_selection};
 use find_torrent::models::{ConfigDefaults, ProtocolFilter, SortOrder};
 use find_torrent::titles::KindFilter;
 
@@ -519,7 +519,10 @@ fn help_and_version_without_settings() {
         assert!(output.stderr.is_empty(), "{flag}: {output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         if flag == "--version" {
-            assert_eq!(stdout, "find-torrent 2.22.2\n");
+            assert_eq!(
+                stdout,
+                concat!("find-torrent ", env!("CARGO_PKG_VERSION"), "\n")
+            );
         } else {
             assert!(stdout.contains("Usage: find-torrent"), "{flag}: {stdout}");
         }
@@ -552,7 +555,10 @@ fn help_and_version_child() {
     assert_eq!(version.kind(), ErrorKind::DisplayVersion);
     assert_eq!(version.exit_code(), 0);
     assert!(!version.use_stderr());
-    assert_eq!(version.to_string(), "find-torrent 2.22.2\n");
+    assert_eq!(
+        version.to_string(),
+        concat!("find-torrent ", env!("CARGO_PKG_VERSION"), "\n")
+    );
     assert_eq!(parse(["film"]).unwrap().query, "film");
 }
 

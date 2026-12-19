@@ -18,10 +18,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use find_torrent::{
     models::Settings,
     results::LaunchFilters,
-    tui::{
-        app::{App, Launch},
-        links::LinkSession,
-    },
+    tui::{App, Launch, LinkSession},
 };
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use serde_json::json;

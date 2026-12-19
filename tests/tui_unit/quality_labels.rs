@@ -1,6 +1,6 @@
 //! Exact decision-token labels from the reference TUI suite.
 use super::plain;
-use find_torrent::tui::presentation::release_quality;
+use find_torrent::tui::release_quality;
 use ratatui::style::Color;
 
 #[test]

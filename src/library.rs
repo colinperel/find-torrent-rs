@@ -1,5 +1,6 @@
 //! Local movie and episode indexes, ownership checks, and aired-episode progress.
 
+#[cfg(feature = "terminal")]
 pub(crate) mod up_next;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

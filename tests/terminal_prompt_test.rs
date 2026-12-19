@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use find_torrent::cli::args::parse_selection;
+use find_torrent::cli::parse_selection;
 use find_torrent::terminal::{ConfirmationAction, Terminal, TerminalUi, install_line_editor};
 use nix::pty::{Winsize, openpty};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};

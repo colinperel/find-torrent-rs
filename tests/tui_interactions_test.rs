@@ -2,7 +2,7 @@ mod tui_harness;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use crossterm::event::KeyCode;
-use find_torrent::{titles::KindFilter, tui::links::LinkSession};
+use find_torrent::{titles::KindFilter, tui::LinkSession};
 use serde_json::json;
 use std::{fs, time::Duration};
 use tui_harness::{

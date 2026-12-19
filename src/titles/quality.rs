@@ -289,6 +289,7 @@ pub fn quality_tokens(title: &str) -> Vec<QualityToken> {
 #[derive(Debug)]
 pub(crate) struct QualitySpans {
     pub(crate) tokens: Vec<QualityToken>,
+    #[cfg(feature = "terminal")]
     pub(crate) first_match: Option<usize>,
 }
 
@@ -296,10 +297,12 @@ impl QualitySpans {
     pub(crate) fn parse(title: &str) -> Self {
         let normalized = parsed_title(title).replace('_', " ");
         let mut tokens = Vec::new();
+        #[cfg(feature = "terminal")]
         let mut first_match = None;
         for (role, group) in QUALITY_ROLES.into_iter().zip(groups_for(&normalized)) {
             for (pattern, label) in group {
                 for found in pattern.captures_iter(&normalized).map_while(Result::ok) {
+                    #[cfg(feature = "terminal")]
                     if let Some(whole) = found.get(0) {
                         first_match = Some(
                             first_match.map_or(whole.start(), |at: usize| at.min(whole.start())),
@@ -321,6 +324,7 @@ impl QualitySpans {
         tokens.sort_unstable();
         Self {
             tokens,
+            #[cfg(feature = "terminal")]
             first_match,
         }
     }

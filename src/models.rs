@@ -101,6 +101,7 @@ pub fn positive_int(value: &str) -> Result<Magnitude, String> {
 #[derive(Clone, Copy)]
 pub(crate) enum InvalidToken {
     Quote,
+    #[cfg(feature = "terminal")]
     Redact,
 }
 
@@ -108,6 +109,7 @@ impl InvalidToken {
     fn label(self, token: &str) -> String {
         match self {
             Self::Quote => python_repr(token),
+            #[cfg(feature = "terminal")]
             Self::Redact => "'<redacted>'".into(),
         }
     }

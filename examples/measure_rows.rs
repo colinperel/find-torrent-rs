@@ -7,11 +7,8 @@ use find_torrent::{
     client::IndexerAnswer,
     models::{IndexerRef, ProtocolFilter, Release, SortOrder},
     tui::{
-        rows::RowModel,
-        state::{
-            AnalyzedAnswer, SearchPhase, SearchRequest, Searching, StreamedSearch, TuiFilters,
-        },
-        table_view::{GroupBadge, TableRow, TableView},
+        AnalyzedAnswer, GroupBadge, RowModel, SearchPhase, SearchRequest, Searching,
+        StreamedSearch, TableRow, TableView, TuiFilters,
     },
 };
 use serde_json::json;

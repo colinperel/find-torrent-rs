@@ -44,19 +44,6 @@ impl From<TargetError> for Failure {
 }
 type Result<T> = std::result::Result<T, Failure>;
 
-/// Run the CLI with explicit host defaults. argv includes the program name.
-/// Help and version need neither settings, a terminal, nor an async runtime.
-pub fn entrypoint<I, T>(argv: I, host: &HostDefaults) -> u8
-where
-    I: IntoIterator<Item = T>,
-    T: Into<OsString> + Clone,
-{
-    match command(argv) {
-        Ok(args) => run_command(args, host),
-        Err(code) => code,
-    }
-}
-
 /// Parse once, emitting help/version or a safe usage error. The binary uses
 /// the parsed frontend to select its terminal owner before starting workers.
 pub fn command<I, T>(argv: I) -> std::result::Result<Arguments, u8>
@@ -121,7 +108,7 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
             return run_doctor(&args, settings, &ui).await;
         }
         if args.tui {
-            use crate::tui::{app, links::LinkSession};
+            use crate::tui::{LinkSession, app};
             let launch = app::Launch {
                 query: args.query.clone(),
                 browse: args.browse,

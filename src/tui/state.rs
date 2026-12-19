@@ -33,11 +33,11 @@ pub const PROTOCOL_CYCLE: [ProtocolFilter; 3] = [
     ProtocolFilter::Usenet,
 ];
 
-/// Next member of `cycle` after `current`; the first when it is absent.
+/// Next member, wrapping to the first if absent. An empty cycle leaves the value alone.
 pub fn cycle_next<T: Copy + PartialEq>(current: T, cycle: &[T]) -> T {
     match cycle.iter().position(|member| *member == current) {
         Some(at) => cycle[(at + 1) % cycle.len()],
-        None => cycle[0],
+        None => cycle.first().copied().unwrap_or(current),
     }
 }
 
@@ -236,14 +236,6 @@ pub fn parse_size_text(value: &str) -> Result<Option<Magnitude>, String> {
         "" => Ok(None),
         value => size_to_bytes_with(value, InvalidToken::Redact).map(Some),
     }
-}
-
-pub fn is_min_seeders_text(value: &str) -> bool {
-    parse_min_seeders_text(value).is_ok()
-}
-
-pub fn is_size_text(value: &str) -> bool {
-    parse_size_text(value).is_ok()
 }
 
 // ── requests and outcomes ────────────────────────────────────────────
@@ -854,10 +846,10 @@ mod tests {
     fn numeric_drafts_validate_like_the_launch_flags() {
         assert_eq!(parse_min_seeders_text("  "), Ok(0u64.into()));
         assert_eq!(parse_min_seeders_text(" 7 "), Ok(7u64.into()));
-        assert!(!is_min_seeders_text("-1") && !is_min_seeders_text("x"));
+        assert!(parse_min_seeders_text("-1").is_err() && parse_min_seeders_text("x").is_err());
         assert_eq!(parse_size_text(""), Ok(None));
         assert_eq!(parse_size_text(" 1 "), Ok(Some((1u64 << 30).into())));
-        assert!(!is_size_text("1 parsec") && is_size_text("700MiB"));
+        assert!(parse_size_text("1 parsec").is_err() && parse_size_text("700MiB").is_ok());
     }
 
     #[test]

@@ -440,6 +440,7 @@ impl GrabController {
         &self.grabbed_keys
     }
 
+    #[cfg(test)]
     pub fn quit_after(&self) -> bool {
         self.quit_after
     }

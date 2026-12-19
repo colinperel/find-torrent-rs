@@ -9,8 +9,10 @@ use std::fmt;
 use std::sync::LazyLock;
 
 mod cell_table;
+#[cfg(feature = "terminal")]
 mod wrap;
 
+#[cfg(feature = "terminal")]
 pub(crate) use wrap::{content_lines, crop_cells, divide_line};
 
 const ZWJ: char = '\u{200d}';
@@ -123,6 +125,7 @@ pub(crate) fn measure_cells(mut chars: impl Iterator<Item = char>) -> usize {
 /// Return exclusive character offsets and widths using Rich 14.3.4's
 /// `cells.split_graphemes` rules. Attached marks stay with their base glyph
 /// when a styled line is cropped or folded.
+#[cfg(feature = "terminal")]
 pub(crate) fn cell_spans(chars: impl Iterator<Item = char>) -> Vec<(usize, usize)> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut chars = chars.enumerate();
@@ -323,6 +326,7 @@ pub(crate) fn size(n: &BigUint, compact: bool) -> String {
 }
 
 /// Whether the standard (not approximate) CLI size rendering is available.
+#[cfg(feature = "terminal")]
 pub(crate) fn human_size_fits(n: Option<&Magnitude>) -> bool {
     n.is_none_or(|n| quantized_size(n.as_biguint(), false).is_some())
 }
@@ -410,6 +414,7 @@ fn total_size<'a>(releases: impl IntoIterator<Item = &'a Release>) -> Option<Big
         .sum()
 }
 
+#[cfg(feature = "terminal")]
 pub(crate) fn confirmation_size_fits<'a>(releases: impl IntoIterator<Item = &'a Release>) -> bool {
     total_size(releases).is_none_or(|n| quantized_size(&n, false).is_some())
 }

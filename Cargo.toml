@@ -1,47 +1,50 @@
 [package]
 name = "find-torrent"
-version = "2.22.2"
+version = "3.0.0"
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "Search Prowlarr and select releases from the terminal"
+repository = "https://github.com/colinperel/find-torrent-rs"
+readme = "README.md"
+keywords = ["prowlarr", "torrent", "usenet", "cli", "tui"]
+categories = ["command-line-utilities"]
 
 [dependencies]
-base64 = "0.22"
+base64 = { version = "0.22", optional = true }
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["derive"] }
-crossterm = { version = "0.29", features = ["event-stream"] }
+clap = { version = "4", features = ["derive"], optional = true }
+crossterm = { version = "0.29", features = ["event-stream"], optional = true }
 data-encoding = "2"
 encoding_rs = "0.8"
 expat = "=0.1.0-beta.2"
 fancy-regex = "0.16"
 flate2 = "1"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 getrandom = "0.4"
 icu_casemap = "2.4"
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data", "utf8_iter"] }
 icu_properties = "2.4"
 num-bigint = "0.4.6"
-open = "5"
+open = { version = "5", optional = true }
 percent-encoding = "2"
-ratatui = "0.30"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache", "underline-color"], optional = true }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
 tempfile = "3"
 tokio-util = "0.7"
 toml = "0.9"
-unicode-width = "0.2"
 url = "2"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", default-features = false, features = ["fs", "process", "signal", "term", "user"] }
+nix = { version = "0.32", default-features = false, features = ["user"] }
 readline-ffi = { path = "crates/readline-ffi", optional = true }
-rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios"] }
-termina = { version = "=0.3.3", default-features = false }
+rustix = { version = "1", default-features = false, features = ["event", "process", "std", "termios"], optional = true }
+termina = { version = "=0.3.3", default-features = false, optional = true }
 
 [features]
 default = ["readline"]
@@ -49,12 +52,57 @@ default = ["readline"]
 # (GPL-3.0-or-later; see crates/readline-ffi/README.md). The
 # library never uses it, so a program depending on the library alone can
 # turn default features off and neither build nor link Readline.
-readline = ["dep:readline-ffi"]
+readline = ["terminal", "dep:readline-ffi"]
+terminal = [
+    "dep:base64", "dep:clap", "dep:crossterm", "dep:futures-util",
+    "dep:open", "dep:ratatui", "dep:rustix", "dep:termina",
+    "nix/fs", "nix/process", "nix/signal", "nix/term",
+]
+
+[[example]]
+name = "measure_rows"
+required-features = ["terminal"]
 
 [[bin]]
 name = "find-torrent"
 path = "src/main.rs"
 required-features = ["readline"]
+
+[[test]]
+name = "cli_args"
+required-features = ["readline"]
+
+[[test]]
+name = "cli_entrypoint_test"
+required-features = ["readline"]
+
+[[test]]
+name = "terminal_test"
+required-features = ["terminal"]
+
+[[test]]
+name = "tui_e2e_test"
+required-features = ["terminal"]
+
+[[test]]
+name = "tui_filters_test"
+required-features = ["terminal"]
+
+[[test]]
+name = "tui_interactions_test"
+required-features = ["terminal"]
+
+[[test]]
+name = "tui_launch_test"
+required-features = ["terminal"]
+
+[[test]]
+name = "tui_layout_test"
+required-features = ["terminal"]
+
+[[test]]
+name = "tui_unit_test"
+required-features = ["terminal"]
 
 [[test]]
 name = "terminal_prompt_test"
@@ -68,6 +116,8 @@ required-features = ["readline"]
 
 [dev-dependencies]
 axum = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+unicode-width = "0.2"
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32", default-features = false, features = ["signal"] }

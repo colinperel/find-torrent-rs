@@ -7,22 +7,16 @@ mod tui_harness;
 
 use find_torrent::client::{GrabError, GrabOutcome};
 use find_torrent::tui::{
-    grabbing::{GrabBatch, grab_report_lines, grab_result_line},
-    layout::{LayoutInputs, compute_layout},
-    presentation::{ColumnLayout, TuiWidth, hanging_indent},
-    rows::RowModel,
-    state::{ResultRow, SearchOutcome, SearchRequest},
+    ColumnLayout, GrabBatch, LayoutInputs, ResultRow, RowModel, SearchOutcome, SearchRequest,
+    TuiWidth, compute_layout, grab_report_lines, grab_result_line, hanging_indent,
 };
 use find_torrent::{
     formatting::cell_len,
     models::{ProtocolFilter, Release, SortOrder},
     titles::KindFilter,
     tui::{
-        footer::{Action, Hint, fit},
-        history::{HistoryWriter, LOAD_WARNING, QueryHistory},
-        links::{copy_link, info_link},
-        presentation::{shared_title_prefix, title_cell},
-        state::{ModeFilters, PROTOCOL_CYCLE, TuiFilters, cycle_next},
+        Action, Hint, HistoryWriter, LOAD_WARNING, ModeFilters, PROTOCOL_CYCLE, QueryHistory,
+        TuiFilters, copy_link, cycle_next, fit, info_link, shared_title_prefix, title_cell,
     },
 };
 use ratatui::{style::Style, text::Line};
@@ -70,6 +64,7 @@ fn protocol_cycle_widens_before_narrowing() {
     use ProtocolFilter::{Any, Torrent, Usenet};
     for (old, new) in [(Torrent, Any), (Any, Usenet), (Usenet, Torrent)] {
         assert_eq!(cycle_next(old, &PROTOCOL_CYCLE), new);
+        assert_eq!(cycle_next(old, &[]), old);
     }
 }
 
@@ -700,7 +695,7 @@ fn batch_snapshots_keep_sending_separate_from_sent_and_dropped() {
 async fn link_actions_emit_exact_osc52_in_local_ssh_and_tmux_sessions() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use crossterm::event::KeyCode::Enter;
-    use find_torrent::tui::links::LinkSession;
+    use find_torrent::tui::LinkSession;
     use tui_harness::{TuiDriver, server::FakeProwlarr};
 
     fn expected_osc(link: &str, wrapped: bool) -> Vec<u8> {

@@ -401,7 +401,7 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
     driver.press_char('q');
     drop(driver);
     assert_eq!(
-        find_torrent::tui::history::QueryHistory::load(&path)
+        find_torrent::tui::QueryHistory::load(&path)
             .unwrap()
             .entries()
             .last()
@@ -416,7 +416,7 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
 
 #[tokio::test]
 async fn simultaneous_sessions_sharing_state_both_persist_in_recency_order() {
-    use find_torrent::tui::history::QueryHistory;
+    use find_torrent::tui::QueryHistory;
 
     let fake = FakeProwlarr::start().await;
     let state = tempfile::tempdir().unwrap();
@@ -1021,7 +1021,7 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
 
 #[tokio::test]
 async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
-    use find_torrent::tui::history::QueryHistory;
+    use find_torrent::tui::QueryHistory;
 
     let fake = FakeProwlarr::start().await;
     let temp = tempfile::tempdir().unwrap();
@@ -1064,7 +1064,7 @@ async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
 
 #[tokio::test]
 async fn compact_results_and_filters_advertise_the_current_focus() {
-    use find_torrent::tui::links::LinkSession;
+    use find_torrent::tui::LinkSession;
 
     let fake = FakeProwlarr::start().await;
     for no_color in [false, true] {

@@ -1,6 +1,6 @@
 //! Reusable `TestBackend` + loopback Prowlarr/TVmaze TUI test harness.
 //!
-//! Drives the real `find_torrent::tui::app::App` with real `crossterm::event::Event`
+//! Drives the real `find_torrent::tui::App` with real `crossterm::event::Event`
 //! values, captures OSC 52 clipboard output and browser opener invocations in memory
 //! (never touching OS clipboard/browser), and renders into `ratatui::backend::TestBackend`.
 #![allow(dead_code)]
@@ -13,10 +13,7 @@ use find_torrent::{
     models::{ConfigDefaults, Magnitude, ProtocolFilter, Settings, SortOrder},
     results::LaunchFilters,
     titles::KindFilter,
-    tui::{
-        app::{App, Launch},
-        links::LinkSession,
-    },
+    tui::{App, Launch, LinkSession},
 };
 use ratatui::{
     Terminal,
