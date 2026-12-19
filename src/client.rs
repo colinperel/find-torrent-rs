@@ -19,12 +19,11 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::formatting::{ellipsize, printable};
 use crate::models::{IndexerRef, Magnitude, ParsedRows, Release, invalid_rows_note};
 use crate::titles::casefold;
 pub use crate::transport::MAX_JSON_RESPONSE_BYTES;
 use crate::transport::{
-    BodyError, TransportFailure, bounded_json, safe_http_client, transport_kind,
+    BodyError, TransportFailure, bounded_json, safe_http_client, transfer_budget, transport_kind,
 };
 use payload::{parse_indexer_payload, parse_search_for_indexers};
 
@@ -42,8 +41,6 @@ pub const MAX_CONNECTIONS: usize = 100;
 /// Pauses before retrying a request whose connection could not be set up.
 /// Only connection setup is retried: nothing was sent, so nothing can replay.
 const CONNECT_RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::from_millis(500)];
-/// Indexer names listed in a usage error, in terminal cells.
-const MAX_INDEXER_LIST: usize = 300;
 const UNKNOWN_GRAB: &str = "grab outcome is unknown; check Prowlarr history before retrying";
 
 /// A Prowlarr API client. Clones share one transport pool and admission limit
@@ -92,21 +89,21 @@ impl fmt::Display for GrabError {
 
 impl std::error::Error for GrabError {}
 
-/// Why search targets could not be resolved.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why search targets could not be resolved. Retain the input and the
+/// relevant names until the caller needs a human-readable diagnostic.
+#[derive(Debug)]
 pub enum TargetError {
-    /// The `--indexer` needle matches nothing usable (a usage error).
-    Usage(String),
-    /// Prowlarr failed or has nothing to search.
-    Prowlarr(String),
-}
-
-impl fmt::Display for TargetError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Usage(message) | Self::Prowlarr(message) => f.write_str(message),
-        }
-    }
+    NoMatch {
+        needle: String,
+        available: Vec<String>,
+        skipped: usize,
+    },
+    Disabled {
+        needle: String,
+        matches: Vec<String>,
+        skipped: usize,
+    },
+    Prowlarr(ProviderError),
 }
 
 impl std::error::Error for TargetError {}
@@ -391,9 +388,7 @@ impl ProwlarrClient {
         let (response, _permit) = self
             .send(timeout, || {
                 self.request(Method::GET, url.clone())
-                    .timeout(transport::transfer_budget(
-                        timeout.unwrap_or(REQUEST_TIMEOUT),
-                    ))
+                    .timeout(transfer_budget(timeout.unwrap_or(REQUEST_TIMEOUT)))
             })
             .await
             .map_err(|failure| unreachable(failure.kind))?;
@@ -480,13 +475,13 @@ pub async fn search_targets(
         return client
             .enabled_indexers(timeout)
             .await
-            .map_err(|e| TargetError::Prowlarr(e.message));
+            .map_err(TargetError::Prowlarr);
     };
     let discovery = client
-        .indexers(timeout)
+        .discover(timeout)
         .await
         .map_err(TargetError::Prowlarr)?;
-    let note = skipped_note(discovery.skipped);
+    let skipped = discovery.skipped;
     let folded = casefold(needle);
     let matches: Vec<_> = discovery
         .rows
@@ -494,62 +489,27 @@ pub async fn search_targets(
         .filter(|row| casefold(&row.name).contains(&folded))
         .collect();
     if matches.is_empty() {
-        let mut names: Vec<&str> = discovery.rows.iter().map(|r| r.name.as_str()).collect();
-        names.sort_unstable();
-        let available = match names.join(", ") {
-            names if names.is_empty() => "none configured".to_owned(),
-            names => ellipsize(&names, MAX_INDEXER_LIST),
-        };
-        return Err(TargetError::Usage(format!(
-            "no Prowlarr indexer name contains {}; available: {available}{note}",
-            quoted(needle)
-        )));
+        return Err(TargetError::NoMatch {
+            needle: needle.to_owned(),
+            available: discovery.rows.into_iter().map(|row| row.name).collect(),
+            skipped,
+        });
     }
-    let enabled: Vec<IndexerRef> = matches
-        .iter()
-        .filter(|r| r.enabled)
-        .map(|r| (*r).clone())
-        .collect();
-    if enabled.is_empty() {
-        let names: Vec<&str> = matches.iter().map(|r| r.name.as_str()).collect();
-        return Err(TargetError::Usage(format!(
-            "every indexer matching {} is disabled in Prowlarr: {}{note}",
-            quoted(needle),
-            ellipsize(&names.join(", "), MAX_INDEXER_LIST)
-        )));
+    if !matches.iter().any(|row| row.enabled) {
+        return Err(TargetError::Disabled {
+            needle: needle.to_owned(),
+            matches: matches.into_iter().map(|row| row.name.clone()).collect(),
+            skipped,
+        });
     }
     Ok(ParsedRows {
-        rows: enabled,
-        skipped: discovery.skipped,
+        rows: matches
+            .into_iter()
+            .filter(|row| row.enabled)
+            .cloned()
+            .collect(),
+        skipped,
     })
-}
-
-/// A user-supplied string quoted the way the reference implementation shows it.
-fn quoted(value: &str) -> String {
-    let quote = if value.contains('\'') && !value.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for c in value.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            c if c == quote => {
-                out.push('\\');
-                out.push(c)
-            }
-            c if printable(c) => out.push(c),
-            c if u32::from(c) <= 0xff => out.push_str(&format!("\\x{:02x}", u32::from(c))),
-            c if u32::from(c) <= 0xffff => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push_str(&format!("\\U{:08x}", u32::from(c))),
-        }
-    }
-    out.push(quote);
-    out
 }
 
 // ── Per-indexer fan-out ──────────────────────────────────────────────

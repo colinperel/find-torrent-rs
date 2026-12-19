@@ -37,8 +37,10 @@ impl From<io::Error> for Failure {
 impl From<TargetError> for Failure {
     fn from(e: TargetError) -> Self {
         match e {
-            TargetError::Usage(msg) => Self::Usage(msg),
-            TargetError::Prowlarr(msg) => Self::Operational(msg),
+            TargetError::NoMatch { .. } | TargetError::Disabled { .. } => {
+                Self::Usage(e.to_string())
+            }
+            TargetError::Prowlarr(error) => Self::Operational(error.to_string()),
         }
     }
 }

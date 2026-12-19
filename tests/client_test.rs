@@ -1073,27 +1073,28 @@ async fn targets_resolve_enabled_indexers_by_folded_substring() {
     let unknown = search_targets(&mixed, Some("it's"), None)
         .await
         .unwrap_err();
+    assert!(matches!(unknown, TargetError::NoMatch { skipped: 1, .. }));
     assert_eq!(
-        unknown,
-        TargetError::Usage(
-            "no Prowlarr indexer name contains \"it's\"; available: NZBGeek, The Pirate Bay, YTS; skipped 1 invalid indexer row".into()
-        )
+        unknown.to_string(),
+        "no Prowlarr indexer name contains \"it's\"; available: NZBGeek, The Pirate Bay, YTS; skipped 1 invalid indexer row"
     );
     let disabled = search_targets(&mixed, Some("geek"), None)
         .await
         .unwrap_err();
+    assert!(matches!(disabled, TargetError::Disabled { skipped: 1, .. }));
     assert_eq!(
-        disabled,
-        TargetError::Usage(
-            "every indexer matching 'geek' is disabled in Prowlarr: NZBGeek; skipped 1 invalid indexer row".into()
-        )
+        disabled.to_string(),
+        "every indexer matching 'geek' is disabled in Prowlarr: NZBGeek; skipped 1 invalid indexer row"
     );
     let none = search_targets(&client(&url.join("disabled/").unwrap()), None, None)
         .await
         .unwrap_err();
+    assert!(
+        matches!(&none, TargetError::Prowlarr(error) if error.kind == ProviderFailure::NoEnabledIndexers)
+    );
     assert_eq!(
-        none,
-        TargetError::Prowlarr("Prowlarr has no enabled indexers to search".into())
+        none.to_string(),
+        "Prowlarr has no enabled indexers to search"
     );
 }
 

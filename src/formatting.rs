@@ -9,6 +9,7 @@ use std::fmt;
 use std::sync::LazyLock;
 
 mod cell_table;
+mod discovery;
 mod library;
 pub use library::{StatusCache, library_counts, show_status};
 #[cfg(feature = "terminal")]
