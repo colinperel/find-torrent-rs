@@ -583,6 +583,46 @@ fn large_valid_configs_are_read_and_unreadable_toml_is_not_treated_as_missing() 
 }
 
 #[test]
+fn config_size_limit_includes_the_boundary_and_never_falls_back_on_overflow() {
+    const LIMIT: usize = 4 * 1024 * 1024;
+    let mut f = Fixture::new();
+    let toml = "history = false\n#";
+    f.write(format!("{toml}{}", " ".repeat(LIMIT - toml.len())));
+    assert!(!f.load(false).history);
+    f.write(format!("#{}", " ".repeat(LIMIT)));
+    f.error(false, "cannot read config.toml: exceeds");
+
+    f.write("");
+    let xml = format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>");
+    let path = f.use_xml();
+    fs::write(&path, format!("{xml}{}", " ".repeat(LIMIT - xml.len()))).unwrap();
+    assert_eq!(f.load(false).api_key, XML_KEY);
+    fs::write(&path, format!("{xml}{}", " ".repeat(LIMIT + 1 - xml.len()))).unwrap();
+    f.error(false, "cannot read PROWLARR_CONFIG_XML: exceeds");
+    f.env.remove("PROWLARR_CONFIG_XML");
+    f.host.prowlarr_xml = Some(path);
+    f.error(false, "cannot read host Prowlarr config.xml: exceeds");
+}
+
+#[cfg(unix)]
+#[test]
+fn config_fifos_are_rejected_without_waiting_for_a_writer() {
+    use std::{sync::mpsc, time::Duration};
+    for xml in [false, true] {
+        let mut f = Fixture::new();
+        let path = if xml { f.use_xml() } else { f.toml.clone() };
+        nix::unistd::mkfifo(&path, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            f.error(false, "expected a regular file");
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("FIFO blocked settings load");
+    }
+}
+
+#[test]
 fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
     let mut f = Fixture::new();
     let home = f.dir.path().join("home");
@@ -655,7 +695,7 @@ fn explicit_library_roots_override_host_and_only_explicit_missing_roots_warn() {
     assert_eq!(settings.tv_dir, Some(host_media.join("TV Shows")));
     assert_eq!(settings.media_dir, Some(host_media));
     assert!(settings.movies_dir_explicit && !settings.tv_dir_explicit);
-    let (_, warnings) = scan_libraries(&settings);
+    let (_, warnings) = scan_libraries(&settings.library_roots());
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("movie library check skipped"));
     f.env(MOVIES, "  ");
@@ -667,11 +707,11 @@ fn explicit_library_roots_override_host_and_only_explicit_missing_roots_warn() {
     );
     assert_eq!(settings.tv_dir, Some(home.join("env-tv")));
     assert!(settings.movies_dir_explicit && settings.tv_dir_explicit);
-    let (_, warnings) = scan_libraries(&settings);
+    let (_, warnings) = scan_libraries(&settings.library_roots());
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("TV library check skipped"));
     f.env(TV, "");
-    assert!(scan_libraries(&f.load(false)).1.is_empty());
+    assert!(scan_libraries(&f.load(false).library_roots()).1.is_empty());
     f.env(TV, "~no-such-user-xyz/tv");
     f.error(false, "FIND_TORRENT_TV_DIR: cannot expand home directory");
     f.env(TV, "/synthetic/invalid\0tv");

@@ -235,7 +235,7 @@ impl App {
     pub fn mount(&mut self, area: Rect) -> io::Result<()> {
         self.area = area;
         self.jobs
-            .scan(&self.settings, self.post_background.clone())?;
+            .scan(self.settings.library_roots(), self.post_background.clone())?;
         self.probe();
         let initial = self.session.request();
         if initial.browse || !initial.query.is_empty() {

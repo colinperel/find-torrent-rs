@@ -1770,8 +1770,8 @@ assert "the library walk overlaps the Prowlarr search (rendezvous, not clock)" \
   run_cargo_test --lib cli::run::tests::scan_overlaps_search_and_warns_before_render
 assert "library warnings reach the UI after the join and before the render" \
   run_cargo_test --test=cli_entrypoint_test search_and_scan_warnings_reach_the_terminal_before_the_first_result
-assert "a failed search propagates only after the library scan was joined" \
-  run_cargo_test --lib cli::run::tests::scan_is_joined_on_search_failure
+assert "a failed search does not wait for a blocked library scan" \
+  run_cargo_test --lib cli::run::tests::search_failure_does_not_wait_for_a_blocked_scan
 
 # Still count all three behaviors independently; these use production HTTP
 # orchestration with synthetic loopback indexers in tests/client_test.rs.

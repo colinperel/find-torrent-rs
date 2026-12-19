@@ -1,7 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::airdates::{
@@ -170,7 +169,7 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
 
 /// Shuts the Tokio runtime down without waiting on abandoned blocking work
 /// (such as reqwest's `spawn_blocking` GAI resolver after a dropped or timed-out
-/// optional lookup). Required work (library scans, grabs, history flush) is
+/// optional lookup, or a stalled library scan). Required work (grabs, history flush) is
 /// awaited inside `block_on` before drop.
 struct BackgroundShutdown(Option<tokio::runtime::Runtime>);
 
@@ -426,15 +425,22 @@ where
     Ok((found, schedule))
 }
 
-/// Join both even on error: a filesystem worker must not outlive the search
-/// that scheduled it. Only the foreground task reports the scan warnings.
+const LIBRARY_SCAN_BUDGET: Duration = Duration::from_secs(5);
+
+/// Ownership is informational in the CLI. Bound the scan from launch, not from
+/// search completion. A stalled mount can outlive the wait but cannot print.
 async fn with_library<T>(
     scan: impl FnOnce() -> (LibraryScan, Vec<String>) + Send + 'static,
+    budget: Duration,
     search: impl Future<Output = Result<T>>,
     mut warn: impl FnMut(&str) -> io::Result<()>,
 ) -> Result<(T, LibraryScan)> {
-    let (found, library) = tokio::join!(search, tokio::task::spawn_blocking(scan));
-    let found = found?;
+    let scan = tokio::time::timeout(budget, tokio::task::spawn_blocking(scan));
+    let (found, library) = tokio::try_join!(search, async { Ok(scan.await) })?;
+    let Ok(library) = library else {
+        warn("library scan timed out; ownership information unavailable")?;
+        return Ok((found, LibraryScan::default()));
+    };
     let (library, warnings) =
         library.map_err(|_| Failure::Operational("library scan failed".into()))?;
     for warning in warnings {
@@ -451,8 +457,7 @@ async fn run(
 ) -> Result<u8> {
     let prowlarr =
         ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
-    let settings = Arc::new(settings);
-    let scan_settings = Arc::clone(&settings);
+    let roots = settings.library_roots();
     let early = lookup_show(&args.query, &[]);
     let fetch = settings.tvmaze_url.as_ref().map(|url| {
         move |name: String| async move { fetch_optional_schedule(url.as_str(), &name).await }
@@ -464,7 +469,8 @@ async fn run(
         |found| lookup_show(&args.query, &found.releases),
     );
     let ((found, schedule), library) = with_library(
-        move || scan_libraries(&scan_settings),
+        move || scan_libraries(&roots),
+        LIBRARY_SCAN_BUDGET,
         searching,
         |msg| ui.warning(msg),
     )
@@ -740,6 +746,7 @@ mod tests {
                     .expect("scan ran without search");
                 (LibraryScan::default(), vec!["library check skipped".into()])
             },
+            LIBRARY_SCAN_BUDGET,
             async {
                 search.send(()).unwrap();
                 tokio::time::timeout(Duration::from_secs(5), walked)
@@ -759,37 +766,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scan_is_joined_on_search_failure() {
+    async fn search_failure_does_not_wait_for_a_blocked_scan() {
         let (walk, walked) = oneshot::channel();
-        let (failure, failing) = oneshot::channel();
         let (release, wait) = mpsc::channel();
-        let finished = Arc::new(AtomicBool::new(false));
-        let flag = finished.clone();
         let work = with_library(
             move || {
                 walk.send(()).unwrap();
-                wait.recv_timeout(Duration::from_secs(5))
-                    .expect("scan was left unjoined");
-                flag.store(true, Ordering::SeqCst);
-                (LibraryScan::default(), vec![])
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                (LibraryScan::default(), vec!["stale warning".into()])
             },
+            LIBRARY_SCAN_BUDGET,
             async {
                 walked.await.unwrap();
-                failure.send(()).unwrap();
                 Err::<(), _>(Failure::Operational("search failed".into()))
             },
             |_| panic!("unexpected warning"),
         );
-        tokio::pin!(work);
-        tokio::select! {
-            biased;
-            _ = &mut work => panic!("error returned before the scan was joined"),
-            v = failing => v.unwrap(),
-        }
-        assert!(!finished.load(Ordering::SeqCst));
+        let result = tokio::time::timeout(Duration::from_secs(2), work)
+            .await
+            .expect("search failure waited for the filesystem");
+        assert!(matches!(result, Err(Failure::Operational(msg)) if msg == "search failed"));
         release.send(()).unwrap();
-        assert!(matches!(work.await,Err(Failure::Operational(msg)) if msg=="search failed"));
-        assert!(finished.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn timed_out_scan_warns_and_keeps_the_search_result() {
+        let (release, wait) = mpsc::channel();
+        let mut warnings = Vec::new();
+        let work = with_library(
+            move || {
+                let _ = wait.recv_timeout(Duration::from_secs(5));
+                (LibraryScan::default(), vec!["stale warning".into()])
+            },
+            Duration::from_millis(20),
+            async { Ok("listing") },
+            |warning| {
+                warnings.push(warning.to_owned());
+                Ok(())
+            },
+        );
+        let (found, library) = tokio::time::timeout(Duration::from_secs(2), work)
+            .await
+            .expect("no scan deadline")
+            .unwrap();
+        assert_eq!(found, "listing");
+        assert!(library.describe().is_none());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("timed out"));
+        release.send(()).unwrap();
     }
 
     #[tokio::test]
@@ -832,7 +856,7 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .expect("blocking stand-in never started");
 
-            // Required work (e.g. scan/grab) still completes before teardown.
+            // Required work (e.g. grabs) still completes before teardown.
             tokio::task::yield_now().await;
             required_flag.store(true, Ordering::SeqCst);
             Ok::<_, Failure>(42u8)

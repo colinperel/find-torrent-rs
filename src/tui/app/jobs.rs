@@ -2,12 +2,12 @@
 //! obsolete completion replaces the last known library on screen.
 use crate::{
     client::ProwlarrClient,
-    library::{LibraryScan, scan_libraries},
-    models::{IndexerRef, ParsedRows, Settings},
+    library::{LibraryRoots, LibraryScan, scan_libraries},
+    models::{IndexerRef, ParsedRows},
 };
 use std::{sync::Arc, time::Duration};
 type Post = Arc<dyn Fn(Update) + Send + Sync>;
-type ScanFn = Arc<dyn Fn(&Settings) -> (LibraryScan, Vec<String>) + Send + Sync>;
+type ScanFn = Arc<dyn Fn(&LibraryRoots) -> (LibraryScan, Vec<String>) + Send + Sync>;
 
 pub(super) enum Update {
     Probe(u64, Result<ParsedRows<IndexerRef>, String>),
@@ -34,7 +34,7 @@ pub(super) struct Jobs {
     pub probe_error: Option<String>,
     pub rescanning: bool,
     scan_active: bool,
-    pending_scan: Option<(Settings, Post)>,
+    pending_scan: Option<(LibraryRoots, Post)>,
     stopped: bool,
     scanner: ScanFn,
     #[cfg(test)]
@@ -88,7 +88,7 @@ impl Jobs {
         self.stop_probe();
     }
 
-    pub fn scan(&mut self, settings: &Settings, post: Post) -> std::io::Result<()> {
+    pub fn scan(&mut self, roots: LibraryRoots, post: Post) -> std::io::Result<()> {
         if self.stopped {
             return Ok(());
         }
@@ -96,10 +96,10 @@ impl Jobs {
         if self.scan_active {
             self.rescanning = self.scan_generation != 0;
             self.scan_generation = next_generation;
-            self.pending_scan = Some((settings.clone(), post));
+            self.pending_scan = Some((roots, post));
             return Ok(());
         }
-        self.spawn_scan(next_generation, settings.clone(), post)?;
+        self.spawn_scan(next_generation, roots, post)?;
         self.rescanning = self.scan_generation != 0;
         self.scan_generation = next_generation;
         Ok(())
@@ -108,7 +108,7 @@ impl Jobs {
     fn spawn_scan(
         &mut self,
         generation: u64,
-        settings: Settings,
+        roots: LibraryRoots,
         post: Post,
     ) -> std::io::Result<()> {
         #[cfg(test)]
@@ -122,7 +122,7 @@ impl Jobs {
         std::thread::Builder::new()
             .name("library-scan".into())
             .spawn(move || {
-                let (scan, warnings) = scanner(&settings);
+                let (scan, warnings) = scanner(&roots);
                 post(Update::Scan(generation, Arc::new(scan), warnings));
             })?;
         self.scan_active = true;
@@ -134,9 +134,9 @@ impl Jobs {
     pub fn finish_scan(&mut self, generation: u64) -> ScanOutcome {
         self.scan_active = false;
         if !self.stopped
-            && let Some((settings, post)) = self.pending_scan.take()
+            && let Some((roots, post)) = self.pending_scan.take()
         {
-            return match self.spawn_scan(self.scan_generation, settings, post) {
+            return match self.spawn_scan(self.scan_generation, roots, post) {
                 Ok(()) => ScanOutcome::Deferred,
                 Err(_) => {
                     self.rescanning = false;
@@ -184,24 +184,14 @@ mod tests {
         let post: Post = Arc::new(move |u| {
             let _ = msg_tx.send(u);
         });
-        let settings = Settings {
-            base_url: url::Url::parse("http://127.0.0.1:9696/").unwrap(),
-            api_key: String::new(),
-            movies_dir: None,
-            movies_dir_explicit: false,
-            tv_dir: None,
-            tv_dir_explicit: false,
-            media_dir: None,
-            history: false,
-            history_path: None,
-            tvmaze_url: None,
-            tvmaze_cache_path: None,
-            defaults: crate::models::ConfigDefaults::default(),
-        };
         let mut jobs = Jobs::with_scanner(tokio::runtime::Handle::current(), scanner);
+        let scan = |jobs: &mut Jobs| {
+            jobs.scan(LibraryRoots::default(), Arc::clone(&post))
+                .unwrap()
+        };
 
         // Initial scan runs and completes.
-        jobs.scan(&settings, Arc::clone(&post)).unwrap();
+        scan(&mut jobs);
         assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
         release_tx.send(()).unwrap();
         let Update::Scan(gen1, _, _) = msg_rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
@@ -212,7 +202,7 @@ mod tests {
 
         // Five rapid rescans while the active scan is blocked: only one active + one pending.
         for _ in 0..5 {
-            jobs.scan(&settings, Arc::clone(&post)).unwrap();
+            scan(&mut jobs);
         }
         assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 2);
         assert!(entered_rx.try_recv().is_err());
@@ -240,9 +230,9 @@ mod tests {
 
         // If launching a queued pending rescan fails, keep the completed scan result,
         // clear rescanning, surface an error, and allow retry.
-        jobs.scan(&settings, Arc::clone(&post)).unwrap();
+        scan(&mut jobs);
         assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 4);
-        jobs.scan(&settings, Arc::clone(&post)).unwrap();
+        scan(&mut jobs);
         jobs.fail_next_spawn = true;
         release_tx.send(()).unwrap();
         let Update::Scan(gen4, _, _) = msg_rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
@@ -255,7 +245,7 @@ mod tests {
         assert!(!jobs.rescanning);
 
         // Retry works after the failed spawn.
-        jobs.scan(&settings, Arc::clone(&post)).unwrap();
+        scan(&mut jobs);
         assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 5);
         release_tx.send(()).unwrap();
         let Update::Scan(gen5, _, _) = msg_rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
@@ -266,9 +256,9 @@ mod tests {
 
         // A queued pending scan is dropped on stop(), and stop() does not block on
         // a hung active scan.
-        jobs.scan(&settings, Arc::clone(&post)).unwrap();
+        scan(&mut jobs);
         assert_eq!(entered_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 6);
-        jobs.scan(&settings, Arc::clone(&post)).unwrap();
+        scan(&mut jobs);
         jobs.stop();
         release_tx.send(()).unwrap();
         let Update::Scan(gen6, _, _) = msg_rx.recv_timeout(Duration::from_secs(5)).unwrap() else {

@@ -12,7 +12,7 @@ use regex::Regex;
 
 use crate::airdates::{Episode, ShowSchedule, local_today};
 use crate::formatting::{cell_len, ellipsize, grouped, terminal_text};
-use crate::models::{Magnitude, Settings};
+use crate::models::Magnitude;
 use crate::titles::{
     Kind, has_episode_marker, indexed_episodes, kind_marker, pack_seasons, parsed_title,
     release_episodes, release_kind, title_tokens,
@@ -732,19 +732,28 @@ fn fit_episode_groups(groups: &[(impl AsRef<str>, usize)], budget: usize) -> Opt
     Some(fitted)
 }
 
+/// Paths to index and whether each was explicitly configured.
+#[derive(Clone, Debug, Default)]
+pub struct LibraryRoots {
+    pub movies_dir: Option<PathBuf>,
+    pub movies_dir_explicit: bool,
+    pub tv_dir: Option<PathBuf>,
+    pub tv_dir_explicit: bool,
+}
+
 /// Scan configured roots, returning warnings only for unreadable explicit paths.
-pub fn scan_libraries(settings: &Settings) -> (LibraryScan, Vec<String>) {
+pub fn scan_libraries(roots: &LibraryRoots) -> (LibraryScan, Vec<String>) {
     let mut warnings = Vec::new();
-    let movies = settings.movies_dir.as_deref().and_then(|path| {
+    let movies = roots.movies_dir.as_deref().and_then(|path| {
         let index = LibraryIndex::scan(path);
-        if index.is_none() && settings.movies_dir_explicit {
+        if index.is_none() && roots.movies_dir_explicit {
             warnings.push(scan_warning("movie", path));
         }
         index
     });
-    let episodes = settings.tv_dir.as_deref().and_then(|path| {
+    let episodes = roots.tv_dir.as_deref().and_then(|path| {
         let index = EpisodeIndex::scan(path);
-        if index.is_none() && settings.tv_dir_explicit {
+        if index.is_none() && roots.tv_dir_explicit {
             warnings.push(scan_warning("TV", path));
         }
         index

@@ -415,7 +415,7 @@ impl App {
                     self.notify("library check is not configured", false, 3);
                 } else {
                     self.jobs
-                        .scan(&self.settings, self.post_background.clone())?;
+                        .scan(self.settings.library_roots(), self.post_background.clone())?;
                     self.notify("rescanning libraries…", false, 3);
                 }
             }

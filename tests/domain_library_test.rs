@@ -7,9 +7,9 @@ use chrono::NaiveDate;
 use find_torrent::airdates::{Episode, ShowSchedule, lookup_show};
 use find_torrent::formatting::cell_len;
 use find_torrent::library::{
-    EpisodeIndex, LibraryIndex, LibraryScan, episode_progress, scan_libraries,
+    EpisodeIndex, LibraryIndex, LibraryRoots, LibraryScan, episode_progress, scan_libraries,
 };
-use find_torrent::models::{ConfigDefaults, Release, Settings};
+use find_torrent::models::Release;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -933,26 +933,17 @@ fn duplicate_series_are_incomplete_but_preserve_warn_only_episode_matches() {
 fn scan_warns_only_for_unreadable_explicit_roots() {
     let root = tempdir().unwrap();
     touch(root.path(), "file-not-directory");
-    let mut settings = Settings {
-        base_url: "http://127.0.0.1:9696/".parse().unwrap(),
-        api_key: "synthetic".into(),
+    let mut roots = LibraryRoots {
         movies_dir: Some(root.path().join("missing")),
-        movies_dir_explicit: false,
         tv_dir: Some(root.path().join("file-not-directory")),
-        tv_dir_explicit: false,
-        media_dir: None,
-        history: false,
-        history_path: None,
-        tvmaze_url: None,
-        tvmaze_cache_path: None,
-        defaults: ConfigDefaults::default(),
+        ..Default::default()
     };
-    let (library, warnings) = scan_libraries(&settings);
+    let (library, warnings) = scan_libraries(&roots);
     assert_eq!(library.describe(), None);
     assert!(warnings.is_empty());
-    settings.movies_dir_explicit = true;
-    settings.tv_dir_explicit = true;
-    let (library, warnings) = scan_libraries(&settings);
+    roots.movies_dir_explicit = true;
+    roots.tv_dir_explicit = true;
+    let (library, warnings) = scan_libraries(&roots);
     assert_eq!(library.describe(), None);
     assert_eq!(
         warnings,
@@ -967,18 +958,18 @@ fn scan_warns_only_for_unreadable_explicit_roots() {
             ),
         ]
     );
-    settings.movies_dir = None;
-    settings.tv_dir = None;
-    let (library, warnings) = scan_libraries(&settings);
+    roots.movies_dir = None;
+    roots.tv_dir = None;
+    let (library, warnings) = scan_libraries(&roots);
     assert_eq!(library.describe(), None);
     assert!(warnings.is_empty());
     let movies = root.path().join("Movies");
     fs::create_dir_all(movies.join("It (2017)")).unwrap();
     let shows = root.path().join("Shows");
     own(&shows, "It", [(1, 1)]);
-    settings.movies_dir = Some(movies);
-    settings.tv_dir = Some(shows);
-    let (library, warnings) = scan_libraries(&settings);
+    roots.movies_dir = Some(movies);
+    roots.tv_dir = Some(shows);
+    let (library, warnings) = scan_libraries(&roots);
     assert_eq!(
         library.describe().as_deref(),
         Some("library 1 film + 1 episode")

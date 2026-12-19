@@ -782,7 +782,7 @@ async fn disk_cache_hydrates_new_session_and_shift_r_forces_refresh() {
         .workflows
         .open_up_next(Some(&library), false, today(), None);
     first.press(&[ch('r')]);
-    first.until(|h| !checking(h)).await;
+    first.until(|h| !dialog(h).busy()).await;
     let requests_after_first = tvmaze_requests(&fake);
     assert!(requests_after_first > 0);
     assert!(cache_path.exists());
@@ -792,6 +792,11 @@ async fn disk_cache_hydrates_new_session_and_shift_r_forces_refresh() {
     second
         .workflows
         .open_up_next(Some(&library), false, today(), None);
+    assert!(
+        !second.text().contains("READY Alpha"),
+        "cache work must be delivered through the mailbox"
+    );
+    second.step().await;
     let hydrated = second.text();
     assert!(
         hydrated.contains("Loaded") && hydrated.contains("READY Alpha"),
@@ -799,10 +804,53 @@ async fn disk_cache_hydrates_new_session_and_shift_r_forces_refresh() {
     );
     assert_eq!(tvmaze_requests(&fake), requests_after_first);
 
+    assert_eq!(dialog(&second).highlighted_row().unwrap().name, "Alpha");
+
+    // A quick `r` must still skip fresh hits, including no-unique-match
+    // answers. Preserve a selection made while the disk worker was running.
+    let mut quick = Harness::with_cache(&fake, true, Some(cache_path), 100, 30);
+    quick
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    quick.press(&[key(KeyCode::Down), key(KeyCode::Down), ch('r')]);
+    quick.step().await;
+    assert!(!dialog(&quick).busy());
+    assert_eq!(dialog(&quick).highlighted_row().unwrap().name, "Bravo");
+    assert_eq!(tvmaze_requests(&fake), requests_after_first);
+
     // Shift+R forces a live refresh from TVmaze.
     second.press(&[ch('R')]);
     second.until(|h| !checking(h)).await;
     assert!(tvmaze_requests(&fake) > requests_after_first);
+}
+
+#[tokio::test]
+async fn closing_or_cancelling_while_hydrating_cannot_trigger_a_late_check() {
+    let fake = Fake::start().await;
+    let (root, library) = catalog(&fake);
+    let mut h = Harness::with_cache(&fake, true, Some(root.path().join("absent.json")), 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    let stale = tokio::time::timeout(Duration::from_secs(5), h.messages.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    h.press(&[key(KeyCode::Esc)]);
+    assert!(!h.workflows.is_open());
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('R')]);
+    h.workflows.apply(stale);
+    assert!(matches!(
+        dialog(&h).hydration,
+        Some(Hydration::CheckAfterLoad { force: true })
+    ));
+    h.press(&[key(KeyCode::Esc)]);
+    h.step().await;
+    assert!(!dialog(&h).busy());
+    assert!(dialog(&h).hydration.is_none());
+    assert!(h.text().contains("Schedule check cancelled"));
+    assert_eq!(tvmaze_requests(&fake), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

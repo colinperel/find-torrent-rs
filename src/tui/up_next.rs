@@ -2,17 +2,17 @@
 //! Prowlarr.
 //!
 //! Opening Up Next never contacts TVmaze (though fresh entries from the local
-//! disk cache under `XDG_STATE_HOME` are loaded immediately): `r` checks
+//! disk cache under `XDG_STATE_HOME` load in the background): `r` checks
 //! unchecked dates one show at a time (waiting and retrying on TVmaze rate
 //! limits), `R` forces a fresh TVmaze refresh, `a` or Enter searches ready
 //! shows one at a time through Up Next's own [`SearchController`], and Enter
 //! on a searched show hands its cached result to the main screen. Completed
 //! rows are kept for the session while the library, day and indexer stay the
-//! same. Workers never touch rows: they post [`UpNextMsg`]s, and cancelling
+//! same. Workers never mutate live rows: they post [`UpNextMsg`]s, and cancelling
 //! drops the not-yet-started shows and every later reply.
 
 use std::any::Any;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,8 +28,7 @@ use ratatui::{
 use tokio_util::sync::CancellationToken;
 
 use crate::airdates::{
-    AirdatesError, Episode, SCHEDULE_CACHE_TTL, ScheduleCache, ShowSchedule,
-    fetch_schedule_with_retry_after,
+    AirdatesError, Episode, ScheduleCache, ShowSchedule, fetch_schedule_with_retry_after,
 };
 use crate::client::ProwlarrClient;
 use crate::formatting::{measure_cells, terminal_text};
@@ -53,6 +52,9 @@ use crate::tui::presentation::{
 };
 use crate::tui::search::{Post, SearchController, SearchMessage, SearchUpdate, Spawn};
 use crate::tui::state::{SearchOutcome, SearchRequest};
+
+mod cache;
+use cache::CacheFile;
 
 const HIGHLIGHT: Style = Style::new()
     .fg(Color::Magenta)
@@ -376,27 +378,6 @@ impl UpNextLibrary {
         row.looked_up();
     }
 
-    /// Pre-populate rows from a fresh local disk cache without network I/O.
-    fn hydrate_from_cache(&mut self, cache: &ScheduleCache, base_url: &str) -> usize {
-        let now = Utc::now();
-        let mut loaded = 0;
-        for i in 0..self.rows.len() {
-            if !self.checkable(&self.rows[i]) {
-                continue;
-            }
-            let name = self.rows[i].name.clone();
-            let Some(cached) = cache.get(base_url, true, &name, now, SCHEDULE_CACHE_TTL) else {
-                continue;
-            };
-            self.record_schedule(i, cached);
-            loaded += 1;
-        }
-        if loaded > 0 {
-            self.checked_any = true;
-        }
-        loaded
-    }
-
     /// Count of checked shows that still have ungrabbed ready episodes.
     fn ready_count(&self) -> usize {
         self.rows
@@ -469,6 +450,11 @@ impl UpNextLibrary {
 
 /// A worker → foreground message for Up Next.
 pub enum UpNextMsg {
+    /// Fresh disk-cache hits for the newly opened dialog; no network requests.
+    Hydrated {
+        screen: u64,
+        rows: BTreeMap<Vec<String>, ShowRow>,
+    },
     /// From the ready-queue search of the Up Next dialog `screen`.
     Search { screen: u64, message: SearchMessage },
     /// One show's schedule lookup in check run `check`.
@@ -501,6 +487,11 @@ pub enum UpNextMsg {
 impl std::fmt::Debug for UpNextMsg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Hydrated { screen, rows } => f
+                .debug_struct("Hydrated")
+                .field("screen", screen)
+                .field("count", &rows.len())
+                .finish(),
             Self::Search { screen, message } => f
                 .debug_struct("Search")
                 .field("screen", screen)
@@ -548,6 +539,13 @@ impl std::fmt::Debug for UpNextMsg {
     }
 }
 
+/// A quick `r` must still skip fresh cache hits. Only an explicit request
+/// may start a network check when the disk worker answers.
+enum Hydration {
+    Loading,
+    CheckAfterLoad { force: bool },
+}
+
 struct Check {
     id: u64,
     cancel: CancellationToken,
@@ -558,6 +556,7 @@ pub struct UpNext {
     screen: u64,
     library: UpNextLibrary,
     status: String,
+    hydration: Option<Hydration>,
     checking: Option<Check>,
     queue: VecDeque<usize>,
     current: Option<usize>,
@@ -590,7 +589,7 @@ pub(crate) struct UpNextHost {
     client: ProwlarrClient,
     limit: Magnitude,
     tvmaze_url: Option<String>,
-    tvmaze_cache_path: Option<PathBuf>,
+    cache_file: Option<CacheFile>,
     spawn: Spawn,
     post: Mailbox,
     next_screen: u64,
@@ -612,7 +611,7 @@ impl UpNextHost {
             client,
             limit,
             tvmaze_url,
-            tvmaze_cache_path,
+            cache_file: tvmaze_cache_path.map(CacheFile::new),
             spawn,
             post,
             next_screen: 0,
@@ -694,37 +693,33 @@ impl UpNextHost {
             .cache
             .take()
             .filter(|cached| cached.matches(library, today, indexer));
-        let (library, loaded) = match cached {
-            Some(cached) => (cached, 0),
-            None => {
-                let mut lib =
-                    UpNextLibrary::new(library.clone(), today, indexer.map(str::to_owned))
-                        .ok_or("Up Next needs a readable TV library with series folders.")?;
-                let loaded = self
-                    .tvmaze_cache_path
-                    .as_deref()
-                    .map(|path| {
-                        let disk = ScheduleCache::load(path, Utc::now(), SCHEDULE_CACHE_TTL);
-                        lib.hydrate_from_cache(&disk, &tvmaze_url)
-                    })
-                    .unwrap_or(0);
-                (lib, loaded)
-            }
-        };
-        let status = if loaded > 0 {
-            format!(
-                "Loaded {loaded} cached schedule{}",
-                if loaded == 1 { "" } else { "s" }
-            )
-        } else if library.checked_any {
+        let fresh = cached.is_none();
+        let library = cached
+            .or_else(|| UpNextLibrary::new(library.clone(), today, indexer.map(str::to_owned)))
+            .ok_or("Up Next needs a readable TV library with series folders.")?;
+        let eligible = library.rows.iter().any(|row| row.show.is_eligible());
+        let status = if library.checked_any {
             String::new()
-        } else if library.rows.iter().any(|row| row.show.is_eligible()) {
+        } else if eligible {
             "Check library series names with TVmaze; no downloads.".into()
         } else {
             "No eligible series to check.".into()
         };
         self.next_screen += 1;
         let screen = self.next_screen;
+        let hydration = self
+            .cache_file
+            .clone()
+            .filter(|_| fresh && eligible)
+            .map(|file| {
+                let post = self.post.clone();
+                let snapshot = library.library.clone();
+                (self.spawn)(Box::pin(async move {
+                    let rows = file.hydrate(snapshot, today, tvmaze_url).await;
+                    post(WorkflowMsg::UpNext(UpNextMsg::Hydrated { screen, rows }));
+                }));
+                Hydration::Loading
+            });
         let post = self.post.clone();
         let search_post: Post = Arc::new(move |message| {
             post(WorkflowMsg::UpNext(UpNextMsg::Search { screen, message }))
@@ -771,6 +766,7 @@ impl UpNextHost {
             screen,
             library,
             status,
+            hydration,
             checking: None,
             queue: VecDeque::new(),
             current: None,
@@ -791,7 +787,9 @@ impl UpNextHost {
         if !up_next.opened {
             up_next.remember_cursor();
         }
-        self.cache = Some(up_next.library);
+        // An unfinished load has no session results yet. Retry on reopen;
+        // its old screen's reply must not affect the new one.
+        self.cache = up_next.hydration.is_none().then_some(up_next.library);
     }
 
     pub(crate) fn shutdown(&mut self) {
@@ -808,6 +806,16 @@ impl UpNextHost {
         can_open: bool,
     ) -> Option<Box<SearchOutcome>> {
         match msg {
+            UpNextMsg::Hydrated { screen, rows } => {
+                if let Some(up_next) = up_next.filter(|u| u.screen == screen)
+                    && let Some(request) = up_next.hydration.take()
+                {
+                    up_next.hydrated(rows);
+                    if let Hydration::CheckAfterLoad { force } = request {
+                        self.check(up_next, force);
+                    }
+                }
+            }
             UpNextMsg::Panicked { check, panic } => {
                 // A cancelled or replaced check's panic is as stale as its
                 // replies; the current one's is a bug and surfaces.
@@ -903,6 +911,11 @@ impl UpNextHost {
         if up_next.busy() {
             return;
         }
+        if up_next.hydration.is_some() {
+            up_next.hydration = Some(Hydration::CheckAfterLoad { force });
+            up_next.status = "Loading cached schedules…".into();
+            return;
+        }
         let Some(url) = self.tvmaze_url.clone() else {
             return;
         };
@@ -931,11 +944,11 @@ impl UpNextHost {
         };
         up_next.status = format!("Checking dates with TVmaze · 0/{}", unchecked.len());
         let (id, cancel, post) = (check.id, check.cancel.clone(), self.post.clone());
-        let cache_path = self.tvmaze_cache_path.clone();
+        let cache_file = self.cache_file.clone();
         up_next.checking = Some(check);
         let panicked = self.post.clone();
         (self.spawn)(Box::pin(async move {
-            let work = tokio::spawn(check_worker(url, cache_path, unchecked, id, cancel, post));
+            let work = tokio::spawn(check_worker(url, cache_file, unchecked, id, cancel, post));
             if let Err(error) = work.await
                 && error.is_panic()
             {
@@ -948,24 +961,17 @@ impl UpNextHost {
     }
 }
 
-async fn persist_cache(cache: Option<ScheduleCache>, path: Option<PathBuf>, dirty: bool) {
-    if !dirty {
-        return;
+async fn persist_cache(cache: Option<ScheduleCache>, file: Option<CacheFile>, dirty: bool) {
+    if dirty && let (Some(cache), Some(file)) = (cache, file) {
+        file.save(cache).await;
     }
-    let (Some(cache), Some(path)) = (cache, path) else {
-        return;
-    };
-    let _ = tokio::task::spawn_blocking(move || {
-        let _ = cache.save(&path);
-    })
-    .await;
 }
 
 /// Look up each show in turn, waiting and retrying on TVmaze HTTP 429 rate
 /// limits, and persisting confirmed results to the local schedule cache.
 async fn check_worker(
     url: String,
-    cache_path: Option<PathBuf>,
+    cache_file: Option<CacheFile>,
     rows: Vec<(usize, String)>,
     check: u64,
     cancel: CancellationToken,
@@ -973,12 +979,8 @@ async fn check_worker(
 ) {
     let total = rows.len();
     let send = |msg| post(WorkflowMsg::UpNext(msg));
-    let mut disk_cache = match cache_path.clone() {
-        Some(path) => tokio::task::spawn_blocking(move || {
-            ScheduleCache::load(&path, Utc::now(), SCHEDULE_CACHE_TTL)
-        })
-        .await
-        .ok(),
+    let mut disk_cache = match &cache_file {
+        Some(file) => file.load().await,
         None => None,
     };
     let mut cache_dirty = false;
@@ -988,7 +990,7 @@ async fn check_worker(
             let outcome = tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
-                    persist_cache(disk_cache, cache_path, cache_dirty).await;
+                    persist_cache(disk_cache, cache_file, cache_dirty).await;
                     return;
                 }
                 result = fetch_schedule_with_retry_after(&url, &name, true) => result,
@@ -1010,14 +1012,14 @@ async fn check_worker(
                         tokio::select! {
                             biased;
                             () = cancel.cancelled() => {
-                                persist_cache(disk_cache, cache_path, cache_dirty).await;
+                                persist_cache(disk_cache, cache_file, cache_dirty).await;
                                 return;
                             }
                             () = tokio::time::sleep(wait) => {}
                         }
                         continue;
                     }
-                    persist_cache(disk_cache, cache_path, cache_dirty).await;
+                    persist_cache(disk_cache, cache_file, cache_dirty).await;
                     send(UpNextMsg::CheckedAll {
                         check,
                         message: "TVmaze rate limit · try again later",
@@ -1041,7 +1043,7 @@ async fn check_worker(
             total,
         });
     }
-    persist_cache(disk_cache, cache_path, cache_dirty).await;
+    persist_cache(disk_cache, cache_file, cache_dirty).await;
     if !cancel.is_cancelled() {
         send(UpNextMsg::CheckedAll {
             check,
@@ -1102,7 +1104,9 @@ impl UpNext {
     }
 
     fn busy(&self) -> bool {
-        self.checking.is_some() || self.current.is_some()
+        self.checking.is_some()
+            || self.current.is_some()
+            || matches!(self.hydration, Some(Hydration::CheckAfterLoad { .. }))
     }
 
     /// Within a section, `z` toggles that section. From a primary show,
@@ -1130,6 +1134,25 @@ impl UpNext {
         }
     }
 
+    fn hydrated(&mut self, mut rows: BTreeMap<Vec<String>, ShowRow>) {
+        let loaded = rows.len();
+        if loaded == 0 {
+            return;
+        }
+        let previous = self.highlighted_item();
+        for row in &mut self.library.rows {
+            if let Some(cached) = rows.remove(&row.tokens) {
+                *row = cached;
+            }
+        }
+        self.library.checked_any = true;
+        self.follow_selection(previous, self.library.rows.iter().any(ShowRow::is_ready));
+        self.status = format!(
+            "Loaded {loaded} cached schedule{}",
+            if loaded == 1 { "" } else { "s" }
+        );
+    }
+
     fn checked(
         &mut self,
         index: usize,
@@ -1138,13 +1161,6 @@ impl UpNext {
         total: usize,
     ) {
         let previous = self.highlighted_item();
-        let awaiting_first = matches!(
-            previous,
-            Some(DisplayItem::Heading {
-                section: Section::Unchecked,
-                ..
-            })
-        ) && self.highlighted() == 0;
         match result {
             Ok(schedule) => {
                 self.library.record_schedule(index, schedule);
@@ -1158,7 +1174,19 @@ impl UpNext {
                 row.note = error.to_string();
             }
         }
-        if awaiting_first && self.library.rows[index].is_ready() {
+        self.follow_selection(previous, self.library.rows[index].is_ready());
+        self.status = format!("Checked {n}/{total}");
+    }
+
+    fn follow_selection(&mut self, previous: Option<DisplayItem>, ready: bool) {
+        let awaiting_first = matches!(
+            previous,
+            Some(DisplayItem::Heading {
+                section: Section::Unchecked,
+                ..
+            })
+        ) && self.highlighted() == 0;
+        if awaiting_first && ready {
             // Jump from the initial heading to the first READY result, but
             // don't steal selection from a show the user is following.
             self.list.highlight(Some(0));
@@ -1170,7 +1198,6 @@ impl UpNext {
             }
             self.sync_highlight(previous);
         }
-        self.status = format!("Checked {n}/{total}");
     }
 
     fn all_ready(&mut self) {
@@ -1382,7 +1409,10 @@ impl UpNext {
     }
 
     fn back(&mut self) -> UpNextReply {
-        if let Some(check) = self.checking.take() {
+        if matches!(self.hydration, Some(Hydration::CheckAfterLoad { .. })) {
+            self.hydration = Some(Hydration::Loading);
+            self.status = "Schedule check cancelled".into();
+        } else if let Some(check) = self.checking.take() {
             check.cancel.cancel();
             self.status = "Schedule check cancelled".into();
         } else if self.current.is_some() {
