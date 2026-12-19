@@ -48,8 +48,9 @@ rows across all indexers. To reduce memory use, limit the indexers or lower
 `--limit` (per indexer); `--show` only shortens the final listing.
 
 A [network timeout](configuration.md#connect) cannot cancel a filesystem
-syscall already running on a blocking thread. The CLI stops waiting for a
-library scan after five seconds or on search failure. Up Next allows two
+syscall already running on a blocking thread. A scan cannot delay a
+successful search past five seconds from scan start. A slower search can
+still use a scan that has finished by then. Failed searches don't wait. Up Next allows two
 seconds for a cache operation, serializing access even if a worker is still
 blocked. A cache miss can mean another TVmaze request on explicit refresh.
 The executable shuts down without joining abandoned blocking work.

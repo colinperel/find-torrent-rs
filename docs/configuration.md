@@ -11,9 +11,9 @@ The default server is `http://127.0.0.1:9696/`. Use `PROWLARR_URL` to
 change it. Include the URL base if there is one. Use the final address:
 redirects and system proxies are disabled. Do not put credentials in URLs.
 
-Regular Prowlarr discovery and search requests allow 180 seconds of read
+Ordinary CLI discovery and per-indexer searches allow 180 seconds of read
 inactivity and at most 12 minutes per GET attempt, even if bytes keep
-arriving. This is a per-request limit, not a deadline for the full search.
+arriving. Fullscreen discovery uses shorter limits (5 seconds idle, 20 total). This is a per-request limit, not a deadline for the full search.
 A bulk TVmaze request has a five-second idle limit and a 20-second total
 limit; the optional lookup during a normal search has the shorter overall
 limit described below.
@@ -120,8 +120,9 @@ the server. Movies match immediate `Title (Year)` folders. TV uses series
 folders with episode filenames like `Example Show S01E02.mkv`, directly
 inside or one subdirectory deeper. A movie folder alone counts as a match;
 the scan does not inspect video contents. Press `L` in results to rescan.
-The CLI overlaps this optional scan with search and waits up to five seconds
-from scan start. If the scan times out, it warns and omits library annotations.
+The CLI overlaps the optional scan with search. It uses a scan already
+finished when the results arrive. Otherwise it waits only until five seconds
+from scan start, then warns and omits library annotations.
 CLI row selection is independent of these annotations.
 
 Search text goes to Prowlarr. When air dates are enabled, a TV query can
@@ -143,7 +144,9 @@ Exit waits at most 2 seconds for pending saves, then warns on stderr
 that history may not have been saved.
 
 Up Next caches confirmed schedule lookups in `tvmaze-cache.json` for 18
-hours. Both live under `$XDG_STATE_HOME/find-torrent/` (default
+hours. If reading the cache takes longer than two seconds, the refresh
+can still show results but skips writing them to avoid overwriting existing
+entries. Both the cache and history live under `$XDG_STATE_HOME/find-torrent/` (default
 `~/.local/state/find-torrent/`). Set `history = false` to keep query
 recall in memory only. Disabling a feature does not erase prior files.
 To clear state, close all sessions and remove the corresponding file.
