@@ -279,8 +279,10 @@ def main():
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="ft-candidate-") as directory:
         work = Path(directory).resolve()
         path = f"{sysroot}/bin:{os.environ['PATH']}"
+        limits = {k: os.environ[k] for k in ("CARGO_BUILD_JOBS", "RUST_TEST_THREADS") if k in os.environ}
         os.environ.clear()
-        os.environ.update(PATH=path, HOME=str(work), CARGO_HOME=str(work / "cargo"), LC_ALL="C.UTF-8")
+        os.environ.update(PATH=path, HOME=str(work), CARGO_HOME=str(work / "cargo"),
+                          LC_ALL="C.UTF-8", **limits)
         if args.rebuild:
             build(ROOT, work, destination, sysroot)
             privacy(destination.read_bytes(), ROOT, work, home, sysroot)
