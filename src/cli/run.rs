@@ -539,7 +539,9 @@ async fn run(
         library: &library,
         rows: &rows,
     })?;
-    if let Some(status) = library.show_status(schedule.as_ref(), today, ui.width()) {
+    if let Some(status) =
+        crate::formatting::show_status(&library, schedule.as_ref(), today, ui.width())
+    {
         ui.show_status(&status)?;
     }
     if rows.is_empty() {

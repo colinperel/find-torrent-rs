@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 use find_torrent::airdates::{Episode, ShowSchedule, lookup_show};
-use find_torrent::formatting::cell_len;
+use find_torrent::formatting::{self, StatusCache, cell_len, library_counts};
 use find_torrent::library::{
     EpisodeIndex, LibraryIndex, LibraryRoots, LibraryScan, episode_progress, scan_libraries,
 };
@@ -67,7 +67,7 @@ fn tv(root: &Path) -> LibraryScan {
 }
 
 fn show_status(library: &LibraryScan, schedule: &ShowSchedule, width: usize) -> Arc<str> {
-    library.show_status(Some(schedule), today(), width).unwrap()
+    formatting::show_status(library, Some(schedule), today(), width).unwrap()
 }
 
 #[test]
@@ -113,9 +113,12 @@ fn show_library_status() {
             &*show_status(&library, &schedule, width),
             format!("VisionQuest · {expected}")
         );
-        assert_eq!(library.show_status(None, today(), width), None);
         assert_eq!(
-            LibraryScan::default().show_status(Some(&schedule), today(), width),
+            formatting::show_status(&library, None, today(), width),
+            None
+        );
+        assert_eq!(
+            formatting::show_status(&LibraryScan::default(), Some(&schedule), today(), width),
             None
         );
     }
@@ -493,14 +496,17 @@ fn status_fits_terminal_cells_and_sanitizes_the_schedule_name() {
 fn status_cache_tracks_day_width_schedule_and_library_snapshot() {
     let root = tempdir().unwrap();
     own(root.path(), "VisionQuest", [(1, 1)]);
-    let library = tv(root.path());
+    let library = Arc::new(tv(root.path()));
+    let mut cache = StatusCache::default();
     let old = schedule("VisionQuest", [((1, 1), aired())], None, []);
-    let cached = show_status(&library, &old, 80);
+    let cached = cache.render(&library, Some(&old), today(), 80).unwrap();
     assert!(Arc::ptr_eq(
         &cached,
-        &show_status(&library, &old.clone(), 80)
+        &cache
+            .render(&library, Some(&old.clone()), today(), 80)
+            .unwrap()
     ));
-    let resized = show_status(&library, &old, 120);
+    let resized = cache.render(&library, Some(&old), today(), 120).unwrap();
     assert!(!Arc::ptr_eq(&cached, &resized));
     let weak_cached = Arc::downgrade(&cached);
     let weak_resized = Arc::downgrade(&resized);
@@ -511,26 +517,26 @@ fn status_cache_tracks_day_width_schedule_and_library_snapshot() {
         None,
         [],
     );
-    let latest = show_status(&library, &new, 80);
+    let latest = cache.render(&library, Some(&new), today(), 80).unwrap();
     assert!(latest.contains("library complete: 1 of 1 aired · next S01E02"));
     assert!(weak_cached.upgrade().is_none() && weak_resized.upgrade().is_none());
     let tomorrow = date(2026, 10, 24);
     assert!(
-        library
-            .show_status(Some(&new), tomorrow, 80)
+        cache
+            .render(&library, Some(&new), tomorrow, 80)
             .unwrap()
             .contains("new: S01E02")
     );
     own(root.path(), "VisionQuest", [(1, 2)]);
     assert!(
-        tv(root.path())
-            .show_status(Some(&new), tomorrow, 80)
+        cache
+            .render(&Arc::new(tv(root.path())), Some(&new), tomorrow, 80)
             .unwrap()
             .contains("library complete: 2 of 2 aired")
     );
     let weak_latest = Arc::downgrade(&latest);
     drop(latest);
-    assert_eq!(library.show_status(None, today(), 80), None);
+    assert_eq!(cache.render(&library, None, today(), 80), None);
     assert!(weak_latest.upgrade().is_none());
 }
 
@@ -543,7 +549,8 @@ fn large_show_reuses_coverage_and_fitted_text_on_repeated_reads() {
         "Daily Show",
         episodes.clone().filter(|&(_, e)| e % 2 == 1),
     );
-    let library = tv(root.path());
+    let library = Arc::new(tv(root.path()));
+    let mut cache = StatusCache::default();
     let schedule = schedule(
         "Daily Show",
         episodes.map(|ep| (ep, aired())),
@@ -553,18 +560,27 @@ fn large_show_reuses_coverage_and_fitted_text_on_repeated_reads() {
     let coverage = schedule.episode_coverage(today());
     assert_eq!(coverage.aired.len(), 15_000);
     assert_eq!(coverage.complete_seasons.len(), 60);
-    assert_eq!(
-        library.describe().as_deref(),
-        Some("library 7,500 episodes")
-    );
-    let fitted = show_status(&library, &schedule, 100);
+    assert_eq!(library_counts(&library).as_deref(), Some("7,500 episodes"));
+    let fitted = cache
+        .render(&library, Some(&schedule), today(), 100)
+        .unwrap();
     assert!(fitted.starts_with("Daily Show · missing 7500:") && fitted.contains('+'));
     assert!(cell_len(&fitted) <= 100);
     for _ in 0..100 {
-        assert!(Arc::ptr_eq(&fitted, &show_status(&library, &schedule, 100)));
+        assert!(Arc::ptr_eq(
+            &fitted,
+            &cache
+                .render(&library, Some(&schedule), today(), 100)
+                .unwrap()
+        ));
         assert!(Arc::ptr_eq(&coverage, &schedule.episode_coverage(today())));
     }
-    assert_ne!(fitted, show_status(&library, &schedule, 120));
+    assert_ne!(
+        fitted,
+        cache
+            .render(&library, Some(&schedule), today(), 120)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -939,12 +955,12 @@ fn scan_warns_only_for_unreadable_explicit_roots() {
         ..Default::default()
     };
     let (library, warnings) = scan_libraries(&roots);
-    assert_eq!(library.describe(), None);
+    assert!(!library.is_active());
     assert!(warnings.is_empty());
     roots.movies_dir_explicit = true;
     roots.tv_dir_explicit = true;
     let (library, warnings) = scan_libraries(&roots);
-    assert_eq!(library.describe(), None);
+    assert!(!library.is_active());
     assert_eq!(
         warnings,
         [
@@ -961,7 +977,7 @@ fn scan_warns_only_for_unreadable_explicit_roots() {
     roots.movies_dir = None;
     roots.tv_dir = None;
     let (library, warnings) = scan_libraries(&roots);
-    assert_eq!(library.describe(), None);
+    assert!(!library.is_active());
     assert!(warnings.is_empty());
     let movies = root.path().join("Movies");
     fs::create_dir_all(movies.join("It (2017)")).unwrap();
@@ -971,8 +987,8 @@ fn scan_warns_only_for_unreadable_explicit_roots() {
     roots.tv_dir = Some(shows);
     let (library, warnings) = scan_libraries(&roots);
     assert_eq!(
-        library.describe().as_deref(),
-        Some("library 1 film + 1 episode")
+        library_counts(&library).as_deref(),
+        Some("1 film + 1 episode")
     );
     assert!(warnings.is_empty());
 }

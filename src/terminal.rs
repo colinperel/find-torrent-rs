@@ -765,8 +765,8 @@ impl TerminalUi {
                 CYAN,
             );
         }
-        if let Some(library) = listing.library.describe() {
-            segment(&mut line, &library, PLAIN, false);
+        if let Some(counts) = crate::formatting::library_counts(listing.library) {
+            segment(&mut line, &format!("library {counts}"), PLAIN, false);
         }
         console.print(buf, &line);
     }

@@ -15,7 +15,9 @@ use super::{
 };
 use crate::{
     client::REQUEST_TIMEOUT,
-    formatting::{cell_len, ellipsize, grouped, human_age, human_size, terminal_text},
+    formatting::{
+        cell_len, ellipsize, grouped, human_age, human_size, library_counts, terminal_text,
+    },
     library::LibraryScan,
     models::{
         IndexerRef, ProtocolFilter, RESOLUTIONS, Release, categories_label, invalid_rows_note,
@@ -125,7 +127,9 @@ pub(super) fn header_line(
         let described = if library.is_none() || rescanning {
             Some("library scanning…".to_owned())
         } else {
-            library.and_then(LibraryScan::describe)
+            library
+                .and_then(library_counts)
+                .map(|counts| format!("library {counts}"))
         };
         if let Some(described) = described {
             if !context.spans.is_empty() {
@@ -764,12 +768,9 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
     }
     status.push_span(label(match splash.library {
         None => " · library scanning…".into(),
-        Some(library) => library.describe().map_or_else(
+        Some(library) => library_counts(library).map_or_else(
             || " · library check off".into(),
-            |description| {
-                let counts = description.strip_prefix("library ").unwrap_or(&description);
-                format!(" · library index ready ({})", terminal_text(counts))
-            },
+            |counts| format!(" · library index ready ({counts})"),
         ),
     }));
     lines.push(status);

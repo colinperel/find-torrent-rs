@@ -270,8 +270,9 @@ async fn wide_schedule_orders_progress_and_does_not_expand_title_or_file_markers
         Some(format!("S01E{SECOND}"))
     );
 
-    let library = LibraryScan::new(None, Some(index));
-    let status = library.show_status(Some(&schedule), today, 240).unwrap();
+    let library = Arc::new(LibraryScan::new(None, Some(index)));
+    let mut cache = find_torrent::formatting::StatusCache::default();
+    let status = cache.render(&library, Some(&schedule), today, 240).unwrap();
     assert_eq!(
         &*status,
         format!(
@@ -280,8 +281,8 @@ async fn wide_schedule_orders_progress_and_does_not_expand_title_or_file_markers
     );
     assert!(Arc::ptr_eq(
         &status,
-        &library
-            .show_status(Some(&schedule.clone()), today, 240)
+        &cache
+            .render(&library, Some(&schedule.clone()), today, 240)
             .unwrap()
     ));
     assert_eq!(

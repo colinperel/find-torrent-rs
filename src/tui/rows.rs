@@ -139,6 +139,7 @@ pub struct RowModel {
     clock: Box<dyn Fn() -> NaiveDate + Send>,
     today: NaiveDate,
     matches: RefCell<Option<MatchCache>>,
+    status: RefCell<crate::formatting::StatusCache>,
 }
 
 impl RowModel {
@@ -170,6 +171,7 @@ impl RowModel {
             clock: Box::new(local_today),
             today: local_today(),
             matches: RefCell::new(None),
+            status: RefCell::default(),
         }
     }
 
@@ -244,14 +246,16 @@ impl RowModel {
     pub fn show_status(&self, width: usize) -> Option<Arc<str>> {
         let library = self.library.as_ref()?;
         let outcome = self.outcome.as_ref()?;
-        library.show_status(outcome.schedule.as_ref(), self.today, width)
+        self.status
+            .borrow_mut()
+            .render(library, outcome.schedule.as_ref(), self.today, width)
     }
 
     /// True once a scan has run and at least one root was readable.
     pub fn library_check_active(&self) -> bool {
         self.library
             .as_ref()
-            .is_some_and(|library| library.describe().is_some())
+            .is_some_and(|library| library.is_active())
     }
 
     pub fn library_match(&self, release: &Release) -> Option<String> {
