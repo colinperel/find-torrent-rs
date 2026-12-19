@@ -17,6 +17,7 @@ Choose one credential source, in descending precedence:
 2. `PROWLARR_CONFIG_XML` pointing at a readable Prowlarr config.xml.
 3. A top-level `api_key` in the TOML file below.
 
+TOML and Prowlarr XML must be regular files no larger than 4 MiB each.
 An explicitly set but invalid source is an error. Do not paste credentials
 into commands, bug reports or screenshots. If using TOML, create the file
 privately before entering a key: on Unix, group and other users must have
@@ -109,11 +110,16 @@ the server. Movies match immediate `Title (Year)` folders. TV uses series
 folders with episode filenames like `Example Show S01E02.mkv`, directly
 inside or one subdirectory deeper. A movie folder alone counts as a match;
 the scan does not inspect video contents. Press `L` in results to rescan.
+The CLI overlaps this optional scan with search and waits up to five seconds
+from scan start. If the scan times out, it warns and omits library annotations.
+CLI row selection is independent of these annotations.
 
 Search text goes to Prowlarr. When air dates are enabled, a TV query can
 also send a show name to TVmaze, not the full release title or Prowlarr key.
 Ordinary searches allow five seconds for this optional lookup and continue
-without a schedule if it fails or times out. In Up Next (`Ctrl+N`), `r` checks
+listing results with a warning if it fails or times out. An unattended
+grab then requires [explicit consent](compatibility.md#unattended-grabs).
+In Up Next (`Ctrl+N`), `r` checks
 remaining library series names with TVmaze and `R` refreshes them. Opening
 the dialog alone does not send them. Set `airdates = false` to disable
 these lookups and Up Next. This also disables checks for unaired episodes.

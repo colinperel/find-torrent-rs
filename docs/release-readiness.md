@@ -6,9 +6,12 @@ This checklist does not authorize publishing either.
 
 ## Before publishing source
 
-- Enable GitHub private vulnerability reporting and verify the **Report
-  a vulnerability** button is available as described in [SECURITY.md](../SECURITY.md).
-  This requires repository administrator access and is not a CI step.
+- While private, keep Issues enabled for the **contact request only**
+  fallback in [SECURITY.md](../SECURITY.md). Confirm a maintainer can
+  receive it. GitHub private vulnerability reporting is only available on
+  public repositories. At the visibility change, an administrator must
+  enable reporting and verify **Security → Report a vulnerability** from
+  a non-maintainer account. Do not send a test report containing private data.
 - Choose exactly which refs to publish. A clean source archive does not
   clear the history of a branch, and clearing one branch does not clear
   all refs. Do not publish build directories or local state.
@@ -20,15 +23,23 @@ This checklist does not authorize publishing either.
   libraries with `otool -L` or `ldd`. Review dependency license choices,
   retain required notices, and check the lockfile against RustSec. Cargo
   metadata alone does not cover linked libraries, adapted source or data.
-  Run `cargo audit` with a current advisory database. Treat yanked packages
+  Run `cargo audit -D yanked -D unsound` with a current advisory database. Treat yanked packages
   separately from vulnerabilities. [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
   reports that Chrono is unmaintained, not a known vulnerability. Track a
   replacement separately: it affects parsing, time zones and TV schedules;
   updating the patch version alone does not address the warning.
+  Recheck this decision for each release. The exact `expat` beta pin
+  protects the XML parser's DTD and encoding policy; run the XML rejection
+  fixtures on any upgrade. The `termina` pin protects key, mouse and paste
+  decoding; rerun PTY and terminal restoration tests before moving it.
+  Recheck candidate notice mappings whenever the lockfile changes.
 - Inspect the exact refs intended for publication, including authors,
   commit messages, old blobs, paths, fixtures and screenshots. Run
   `gitleaks git --redact --log-opts=HEAD .` on the candidate branch. Review
   findings privately; never attach raw scan reports to an issue.
+  The historical hit in `84e06a9:src/tui/links.rs` is an invented link
+  validation fixture replaced in `3290e08`, not a production credential.
+  Do not blanket-ignore the rule or file.
 - Verify a clean installation on Linux and macOS, including dynamic library
   resolution, terminal restoration, synthetic search and grab, and operation
   without a configured media library. Run `just verify`. Cross-compilation
@@ -40,11 +51,14 @@ This checklist does not authorize publishing either.
   the selected oracle fixtures.
 - Review the [changelog](../CHANGELOG.md), synthetic screenshots and
   [compatibility notes](compatibility.md) against the candidate.
-  CI tests the checkout; it does not upload artifacts or create releases.
+  Ordinary CI tests the checkout and an isolated source install. The
+  separate manual candidate workflow retains builds for three days only
+  on private repositories. Neither workflow creates releases.
 
 ## Additional requirements for binaries
 
-A source review does **not** clear a binary for distribution. For each
+Follow the [native candidate instructions](binaries.md) on the exact
+reviewed commit. A source review does **not** clear a binary for distribution. For each
 build, identify the exact crate and system library versions, record the
 selected licenses and include required notices. Prepare complete
 corresponding source and build instructions, including applicable GNU

@@ -10,7 +10,34 @@ and a major increment for intentionally incompatible CLI, configuration or
 JSON changes. Document migrations here before release. Terminal layout and
 Rust library internals are not stable automation interfaces.
 
-## Unreleased
+## Unreleased — 3.0.0
+
+### Migration from 2.x
+
+- **Breaking:** `--yes` refuses to grab from incomplete results by default.
+  Handle exit 1 without assuming a request was sent. After upgrading the
+  executable, opt into the former best-effort policy only if appropriate
+  with `--allow-incomplete`. Remove that flag before rolling back; older
+  executables can grab from partial results without it. No JSON fields or
+  stored state formats changed.
+- Malformed selections and noninteractive grabs lacking `--yes` now fail
+  before configuration or network access. A valid position outside the
+  displayed range still depends on the search.
+- TOML and XML inputs must be regular files no larger than 4 MiB.
+  Replace pipes with private files before upgrading.
+
+### Other changes
+
+- Create private starter settings with `--init-config` and diagnose
+  connectivity, authentication and indexer availability with `--doctor`.
+- Configure audio, resolution, codec and size preferences under
+  [ranking](docs/configuration.md#ranking).
+- Report failed schedule checks instead of silently omitting them.
+  Bound the CLI wait for library annotations and keep schedule cache I/O
+  off the fullscreen event loop.
+- Make terminal dependencies optional for library-only builds and narrow
+  the unversioned Rust implementation interface. Library scans take
+  `&settings.library_roots()`, not the full credential-bearing settings.
 
 - Show recent searches when history is enabled and offer Up Next only
   when the TV library is ready. Use Ctrl+G to leave the query over SSH.

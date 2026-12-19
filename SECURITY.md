@@ -2,8 +2,13 @@
 
 Use **Security → Report a vulnerability** on this repository on GitHub
 ([private reporting instructions](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)).
-If the button is missing, ask the maintainer to enable private reporting
-without describing the issue publicly.
+GitHub only offers this channel on public repositories with private
+reporting enabled. If you cannot see the button, [open a contact
+request](https://github.com/colinperel/find-torrent-rs/issues/new) titled
+“Request for private security contact” with **no details or attachments**.
+Wait for the maintainer to arrange a private channel or enable private
+reporting before sending the report. Never describe the issue in a public
+issue, discussion or pull request.
 
 Include the commit or version, operating system, terminal and relevant
 options, the impact, and steps to reproduce with invented data and a

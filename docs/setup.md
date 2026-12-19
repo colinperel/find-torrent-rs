@@ -22,6 +22,12 @@ your Prowlarr key there, not on the command line. Keep the file private.
 For credential alternatives, library paths, or a server other than
 `http://127.0.0.1:9696/`, see [configuration](configuration.md).
 
+Before searching, review the top-level privacy switches. By default
+`history = true` saves recent fullscreen queries locally, and
+`airdates = true` allows show names to go to TVmaze for schedule checks.
+Set either to `false` to opt out. Without air dates, unaired episodes
+cannot be flagged and Up Next is unavailable.
+
 ## 2. Check connectivity
 
 ```sh
@@ -40,12 +46,14 @@ your media, search for releases, submit grabs or contact TVmaze.
 ## 3. List releases without grabbing
 
 ```sh
-find-torrent ubuntu server --list-only
+find-torrent "Big Buck Bunny" --list-only
 ```
 
 This sends the query to Prowlarr and prints matching releases without a
 selection prompt. If you see no matches, check your indexers and
-[filter defaults](configuration.md#example).
+[filter defaults](configuration.md#example). Looking for Linux installation
+images? The default suspect filter hides `.iso` files. To list them without
+grabbing, try `find-torrent ubuntu server --include-suspect --list-only`.
 
 Use the leading dashes for setup commands. `find-torrent doctor` and
 `find-torrent config init` are ordinary searches.

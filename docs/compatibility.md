@@ -12,6 +12,61 @@ The Rust library is an implementation interface, not a versioned SDK.
 The historical Python client is an optional comparison tool for selected
 fixtures, not an authority on ranking or terminal design.
 
+## Unattended grabs
+
+Starting with 3.0, `--grab SPEC --yes` and `--grab-top --yes` refuse
+incomplete results by default (exit 1, no submission). This covers failed
+indexers, invalid rows skipped in discovery or search, and failures of a
+requested schedule check. A disabled lookup or a valid no-match response
+is not a failure. Listings still use the available data with warnings on
+stderr. For a deliberate best-effort selection use `--allow-incomplete`
+with the explicit unattended action. It does not relax normal eligibility
+checks or retry uncertain submissions. Check Prowlarr before retrying a
+failed batch: exit 1 alone does **not** prove nothing was submitted.
+
+## JSON output
+
+`--json` writes one array to stdout. A successful empty search writes
+`[]` and exits 1. A nonempty listing exits 0 even if incomplete; keep
+stderr for warnings. Operational errors can exit 1 without a document.
+Never feed positions back into a later search as stable identifiers:
+replies, ranking, and even the inclusion of suspect rows can differ.
+
+```json
+[
+  {
+    "position": 1,
+    "title": "Example.Show.S01E02.1080p",
+    "indexer": "Fixture",
+    "protocol": "torrent",
+    "seeders": 42,
+    "size": 1500000000,
+    "publishDate": "2026-01-03T12:00:00+00:00",
+    "infoHash": null,
+    "canGrab": true,
+    "inLibrary": false,
+    "libraryMatch": null,
+    "suspect": null,
+    "languages": [],
+    "kind": "episode"
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `position` | One-based integer in this filtered, ranked and capped JSON listing. |
+| `title`, `indexer` | Strings from the provider; missing indexer names use `?`. Treat text as untrusted. |
+| `protocol` | `torrent`, `usenet` or `unknown`. |
+| `seeders`, `size` | Nonnegative seeder count and positive byte count, each an integer or null. Use arbitrary-precision JSON numbers, not floating point. |
+| `publishDate` | UTC RFC 3339 string (optional microseconds), or null for missing, invalid or pre-2000 timestamps. |
+| `infoHash` | Provider string or null; not guaranteed to be a validated hash. |
+| `canGrab` | Boolean: a submission target exists, not a safety assessment or a guarantee of success. |
+| `inLibrary`, `libraryMatch` | Boolean and matching label or null. False/null also covers absent or unavailable library data. |
+| `suspect` | `archive`, `unaired` or null. Null is not evidence that an external check succeeded. |
+| `languages` | Array of language names inferred from title metadata, possibly empty. |
+| `kind` | `pack`, `episode` or null for uncertain classification. |
+
 ## Differences from the Python version
 
 Rust rejects results that name an indexer outside the requested IDs.

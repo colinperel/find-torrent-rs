@@ -194,7 +194,9 @@ const STARTER_CONFIG_TOML: &str = "\
 # find-torrent configuration
 # Keep this file private (chmod 600) if you store api_key here.
 
+# Save up to 200 recent fullscreen searches on this machine.
 history = true
+# Send show names to TVmaze to check unaired episodes and enable Up Next.
 airdates = true
 
 # Optional: store your Prowlarr API key here instead of PROWLARR_API_KEY or PROWLARR_CONFIG_XML.

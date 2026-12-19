@@ -7,11 +7,15 @@ same Prowlarr client and domain rules.
 
 ## From query to results
 
-1. [config](../src/config.rs) loads settings.
+1. [config](../src/config.rs) resolves defaults, TOML, XML credentials
+   and endpoint policy. Library workers receive only paths and their
+   explicitness, not a copy of the API key.
    [results](../src/results.rs) resolves launch filters. An implicit sort
    follows protocol and browse mode; an explicit choice stays selected.
-2. [client](../src/client.rs) fans out to indexers with bounded network
-   concurrency. Answers may finish out of order. The merge places each
+2. The CLI and TUI share [search](../src/search.rs) for target discovery
+   and fanout. [Prowlarr](../src/client.rs) and TVmaze use a neutral
+   [transport](../src/transport.rs) for request policy and body limits.
+   A bounded channel feeds indexer answers to the collector or TUI worker. Answers may finish out of order. The merge places each
    batch in target order, not completion order. A failed indexer is not
    the same as a successful empty answer.
 3. [titles](../src/titles) interprets release names. The fullscreen
@@ -19,11 +23,15 @@ same Prowlarr client and domain rules.
    answer at a time. Two CPU slots are shared across searches. Cancellation
    stops waiting immediately; a thread already analyzing a batch checks
    between listings and holds its slot until it returns. Search generations
-   keep stale answers out of a newer view.
+   keep stale answers out of a newer view. Pending analyzed batches use
+   separate capacity so control messages need not wait on result delivery.
 4. [Rows](../src/tui/rows.rs) apply the current filters, schedule and
    library information, sort and group the results. These decisions can
    change without another network request. The table fits sanitized text
    to the terminal; display offsets aren't offsets into raw indexer data.
+   [Library presentation](../src/formatting/library.rs) fits episode
+   progress to available cells. A fullscreen view caches the fitted text
+   by library, schedule, date and width; scans carry no rendering state.
 5. A displayed position is temporary. [Models](../src/models.rs) distinguish
    a listing, a content match and a grab target. Fullscreen confirmation
    reviews a fixed selection, not whatever later occupies those positions.
@@ -40,7 +48,9 @@ adapter. This reuses the process-level signal implementation without
 giving the library a dependency on a line editor at runtime.
 
 `cargo check --locked --no-default-features --lib` checks the library
-without building the binding. It does not build a standalone executable.
+without building the binding, CLI parser, Ratatui or fullscreen drivers.
+The optional `terminal` feature enables the adapters without the native
+line editor. Neither configuration builds a standalone executable.
 The supported executable includes both interfaces and requires GNU
 Readline even when started with `--tui`. See [terminal behavior](terminal.md)
 for the job-control and paste contracts.

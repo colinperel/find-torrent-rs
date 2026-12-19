@@ -1,2 +1,10 @@
 /target/
 /.worktrees/
+.env
+.env.*
+/config.toml
+/config.xml
+/history
+/history.lock
+/tvmaze-cache.json
+/candidates/

@@ -20,14 +20,17 @@ The binary links GNU Readline dynamically and runs a child process per
 prompt. macOS's built-in libedit is not supported.
 `FIND_TORRENT_READLINE_PREFIX` points the build at another installation. Readline is GPL-3.0-or-later; a binary linking it must not be given to others except under those terms. Programs using the library never link Readline; `default-features = false` also stops them building it. See `crates/readline-ffi/README.md`, which holds the workspace's only `unsafe` code.
 
-See [configuration and privacy](docs/configuration.md) for a TOML example, library layout, and how to disable history or external lookups.
+By default, fullscreen searches are saved locally and TV searches can send
+show names to TVmaze. Set `history = false` and `airdates = false` to disable
+these features. Disabling air dates also disables unaired-episode checks.
+See [configuration and privacy](docs/configuration.md) before searching.
 
 ## CLI
 
 ```sh
-find-torrent ubuntu server --list-only            # list, never grab
+find-torrent "Big Buck Bunny" --list-only        # list, never grab
 find-torrent --browse -c movies --show 5 --json  # ranked results on stdout
-find-torrent debian --grab 1,3-4                 # review these displayed rows
+find-torrent "Big Buck Bunny" --grab 1           # review this run's first row
 ```
 
 On a terminal, a plain search offers a selection prompt; press Enter to
@@ -35,14 +38,19 @@ leave without grabbing. Without a terminal it only lists. Unattended grabs
 require both an explicit selection (`--grab` or `--grab-top`) and `--yes`.
 The row limit (`--show`) applies after filters and mirror selection;
 `--limit` instead sets the number requested from each indexer.
-Warnings go to stderr, including with `--json`. JSON preserves the reference's
-field order, starting with `position` and `title`, and includes suspect rows
-with a reason even when the human listing hides them.
+Warnings go to stderr, including with `--json`. [JSON output](docs/compatibility.md#json-output)
+includes suspect rows with a reason even when the human listing hides them.
+For example, disk images such as `.iso` are flagged as archives. Use
+`--include-suspect` to inspect these in a human listing.
 
 Each indexer search discards rows that name a different indexer ID. Rows
-without an ID can still be listed but cannot be grabbed. If some indexers
-fail, the CLI warns and uses the remaining results, including for unattended
-grabs. Positional selections refer to that run's displayed rows.
+without an ID can still be listed but cannot be grabbed. Partial listings
+remain available with warnings. **Unattended grabs stop before submission**
+if an indexer fails, discovery or search skips malformed rows, or a relevant
+TVmaze lookup fails. This matters because a missing result can change which
+release occupies row 1. Only add `--allow-incomplete` to an explicit
+`--grab … --yes` or `--grab-top --yes` if you accept that risk. Positions
+are specific to this run, not a previous listing or JSON response.
 
 Exit 0 means a successful listing or batch, 1 means no results, an
 operational error, cancellation of a requested grab, or an incomplete batch,
@@ -124,15 +132,16 @@ mouse controls, job control, paste handling and disconnects.
 Install `just` to run the local gates. `just build` produces
 `target/release/find-torrent`. `just check` runs formatting, Clippy,
 workspace tests (including terminal and PTY tests) and the library-only check. `just verify` adds
-the release CLI suite. CI mirrors `just verify` on Linux and macOS.
+the release CLI suite. CI also runs the library tests without terminal
+features, tests a fresh install on Linux and macOS and audits the lockfile.
 `just bench` times synthetic batches separately: title analysis, merge and
 snapshot, row derivation, refinement, sorting, restoration and settled table
 preparation at 80, 100 and 160 columns. Compare repeated runs on the same
 idle machine. These CPU timings exclude scheduling, library and network I/O,
 and terminal paint.
-See the [distribution checklist](docs/release-readiness.md) before sharing builds.
+See the [distribution checklist](docs/release-readiness.md) and [candidate build instructions](docs/binaries.md) before sharing builds.
 
-`just cli` builds the debug binary and runs the 293-check black-box suite.
+`just cli` builds the debug binary and runs the black-box suite.
 `just cli-release` runs the same suite on the release binary. Both use
 loopback fixtures and temporary configuration, not your Prowlarr settings.
 These gates need Bash, Python 3, curl, and a populated Cargo cache; the
