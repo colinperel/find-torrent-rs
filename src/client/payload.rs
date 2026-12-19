@@ -1,7 +1,7 @@
 //! Map Prowlarr's wire fields into releases and indexer references.
 
-use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
+use time::UtcDateTime;
 
 use crate::models::{
     IndexerRef, Magnitude, ParsedRows, Release, ReleaseProtocol, invalid_rows_note, magnet_hashes,
@@ -18,11 +18,11 @@ fn visible(v: &Value) -> Option<String> {
 }
 
 /// A naive time is taken as UTC; earlier than 2000-01-01 UTC is a sentinel.
-fn parse_datetime(v: &Value) -> Option<DateTime<Utc>> {
+fn parse_datetime(v: &Value) -> Option<UtcDateTime> {
     let parsed = crate::datetime::parse_datetime(wire_text(v)?)?;
     let utc = match parsed.offset {
         Some(_) => parsed.utc()?,
-        None => parsed.local.and_utc(),
+        None => parsed.local.as_utc(),
     };
     (utc.year() >= 2000).then_some(utc)
 }

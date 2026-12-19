@@ -10,11 +10,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use chrono::NaiveDate;
 use find_torrent::airdates::{AirdatesError, Episode, fetch_optional_schedule, fetch_schedule};
 use find_torrent::library::{EpisodeIndex, LibraryScan, episode_progress};
 use serde_json::{Value, json};
 use server::Server;
+use time::Date;
 
 async fn fixture(f: impl Fn(Request) -> Response + Clone + Send + Sync + 'static) -> Server {
     let serve = move |r: Request| std::future::ready(f(r));
@@ -78,12 +78,12 @@ async fn single_show_sends_only_the_query_and_preserves_incomplete_coverage() {
     ] {
         assert_eq!(
             s.airdates().get(&Episode::new(season, number)),
-            NaiveDate::from_ymd_opt(2000, 1, d).as_ref()
+            Some(&Date::from_calendar_date(2000, time::Month::January, d).unwrap())
         );
     }
     assert_eq!(s.airdates().len(), 6);
     assert!(
-        s.episode_coverage(NaiveDate::from_ymd_opt(2001, 1, 1).unwrap())
+        s.episode_coverage(time::macros::date!(2001 - 01 - 01))
             .complete_seasons
             .is_empty()
     );
@@ -112,7 +112,7 @@ async fn each_wide_coordinate_retains_one_aired_episode() {
                 .await
                 .unwrap()
                 .unwrap();
-            let today = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+            let today = time::macros::date!(2000 - 01 - 01);
             let coverage = schedule.episode_coverage(today);
             counts.push(coverage.aired.len());
             if let Some(Episode(s, n)) = coverage.aired.first() {
@@ -174,7 +174,7 @@ async fn coordinate_tokens_keep_existing_type_and_zero_rules() {
         schedule.known_episodes(),
         &BTreeSet::from([Episode::new(0, 1), Episode::new(1, 1)])
     );
-    let today = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
+    let today = time::macros::date!(2000 - 01 - 01);
     assert_eq!(
         schedule.episode_coverage(today).aired,
         BTreeSet::from([Episode::new(1, 1)])
@@ -235,8 +235,8 @@ async fn wide_schedule_orders_progress_and_does_not_expand_title_or_file_markers
     }
     let index = EpisodeIndex::scan(root.path()).unwrap();
     assert_eq!(index.episode_count(), 2);
-    let today = NaiveDate::from_ymd_opt(2000, 1, 2).unwrap();
-    let future = today.succ_opt().unwrap();
+    let today = time::macros::date!(2000 - 01 - 02);
+    let future = today.next_day().unwrap();
     let owned = index.series().get(schedule.tokens()).unwrap().episodes();
     let progress = episode_progress(&schedule, owned, today);
     let label = |Episode(s, n): &Episode| format!("S{s:02}E{n:02}");
@@ -533,8 +533,8 @@ async fn number_sentinel_objects_are_not_episode_coordinates() {
         .await
         .unwrap()
         .unwrap();
-    let today = NaiveDate::from_ymd_opt(2000, 1, 1).unwrap();
-    let airdate = NaiveDate::from_ymd_opt(2000, 1, 5).unwrap();
+    let today = time::macros::date!(2000 - 01 - 01);
+    let airdate = time::macros::date!(2000 - 01 - 05);
     assert_eq!(schedule.known_episodes().len(), 2);
     assert_eq!(schedule.airdates().len(), 2);
     assert_eq!(

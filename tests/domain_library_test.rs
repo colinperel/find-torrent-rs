@@ -3,7 +3,6 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Arc;
 
-use chrono::NaiveDate;
 use find_torrent::airdates::{Episode, ShowSchedule, lookup_show};
 use find_torrent::formatting::{self, StatusCache, cell_len, library_counts};
 use find_torrent::library::{
@@ -12,16 +11,17 @@ use find_torrent::library::{
 use find_torrent::models::Release;
 use serde_json::json;
 use tempfile::tempdir;
+use time::Date;
 
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+fn date(year: i32, month: u8, day: u8) -> Date {
+    Date::from_calendar_date(year, month.try_into().unwrap(), day).unwrap()
 }
 
-fn today() -> NaiveDate {
+fn today() -> Date {
     date(2026, 10, 23)
 }
 
-fn aired() -> NaiveDate {
+fn aired() -> Date {
     date(2026, 10, 20)
 }
 
@@ -31,7 +31,7 @@ fn episode_set(pairs: impl IntoIterator<Item = (u32, u32)>) -> BTreeSet<Episode>
 
 fn schedule(
     name: &str,
-    dates: impl IntoIterator<Item = ((u32, u32), NaiveDate)>,
+    dates: impl IntoIterator<Item = ((u32, u32), Date)>,
     status: Option<&str>,
     known: impl IntoIterator<Item = (u32, u32)>,
 ) -> ShowSchedule {
@@ -629,7 +629,7 @@ fn unaired_checks_only_whole_known_future_episodes() {
         Some(date(2026, 10, 29))
     );
     assert_eq!(
-        schedule.unaired("VisionQuest S01E07 1080p", NaiveDate::MAX),
+        schedule.unaired("VisionQuest S01E07 1080p", Date::MAX),
         None
     );
 }

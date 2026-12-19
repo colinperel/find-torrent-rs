@@ -1,8 +1,8 @@
-use chrono::NaiveDate;
 use find_torrent::models::*;
 use find_torrent::results::*;
 use find_torrent::titles::{KindFilter, TITLE_PARSE_CHARS};
 use serde_json::json;
+use time::Date;
 fn row(title: &str) -> Release {
     Release::from_payload(&json!({"title":title,"seeders":50,"size":1_000_000_000u64,"indexer":"YTS","indexerId":2,"infoHash":title,"guid":format!("magnet:?xt=urn:btih:{title}")})).unwrap()
 }
@@ -240,7 +240,7 @@ fn language_and_suspect_filters_apply_before_display_limit() {
         "Show S01E02 720p WEB-GRP",
     ]
     .map(row);
-    let today = NaiveDate::from_ymd_opt(2026, 10, 23).unwrap();
+    let today = time::macros::date!(2026 - 10 - 23);
     let r = filter_results(
         &rows,
         &Filters {
@@ -276,7 +276,7 @@ fn language_and_suspect_filters_apply_before_display_limit() {
 #[test]
 fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
     use find_torrent::airdates::{Episode, ShowSchedule};
-    let today = NaiveDate::from_ymd_opt(2026, 10, 29).unwrap();
+    let today = time::macros::date!(2026 - 10 - 29);
     let single = row("MobLand S02E07 Ace of Spades 1080p AMZN WEB-DL");
     let batch = [
         single.clone(),
@@ -285,8 +285,8 @@ fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
         row("MobLand S02E08 1080p rar"),
     ];
     for (day, hidden) in [(29, false), (30, false), (31, true)] {
-        let date = NaiveDate::from_ymd_opt(2026, 10, day).unwrap();
-        let future = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap();
+        let date = Date::from_calendar_date(2026, time::Month::October, day).unwrap();
+        let future = time::macros::date!(2026 - 11 - 06);
         let schedule = ShowSchedule::new(
             "MobLand",
             [(Episode::new(2, 7), date), (Episode::new(2, 8), future)].into(),

@@ -5,8 +5,8 @@ use crate::tui::dialogs::{Effect, Modal};
 use serde_json::json;
 use tempfile::TempDir;
 
-fn today() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 11, 1).expect("date")
+fn today() -> Date {
+    time::macros::date!(2026 - 11 - 01)
 }
 
 /// The oracle's `_up_next_catalog`: a library and TVmaze catalog where
@@ -489,7 +489,7 @@ fn other_section_orders_by_standing_not_note_text() {
         std::fs::write(show.join(format!("{name}.S01E01.mkv")), "").expect("episode file");
     }
     let schedule = |name: &str, status: &str| {
-        let day = NaiveDate::from_ymd_opt(2026, 10, 1).expect("date");
+        let day = time::macros::date!(2026 - 10 - 01);
         ShowSchedule::new(
             name,
             [(Episode::new(1, 1), day)].into_iter().collect(),

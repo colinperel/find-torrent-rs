@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::NaiveDate;
+use time::Date;
 
 use super::{CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding};
 use crate::airdates::{Episode, ShowSchedule};
 use crate::library::{Series, UpNextSearchPlan, release_coverage};
 
-fn day(month: u32, date: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, month, date).expect("date")
+fn day(month: u8, date: u8) -> Date {
+    Date::from_calendar_date(2026, month.try_into().unwrap(), date).expect("date")
 }
 
-fn today() -> NaiveDate {
+fn today() -> Date {
     day(11, 1)
 }
 
@@ -23,7 +23,7 @@ fn series(owned: &[(u32, u32)], incomplete: bool) -> Series {
     }
 }
 
-fn schedule(status: Option<&str>, aired: &[(u32, u32, NaiveDate)]) -> ShowSchedule {
+fn schedule(status: Option<&str>, aired: &[(u32, u32, Date)]) -> ShowSchedule {
     ShowSchedule::new(
         "Alpha",
         aired
@@ -76,7 +76,7 @@ fn eligibility_and_unchecked_lookups_have_typed_standings() {
 #[test]
 fn schedule_status_decides_ended_unknown_incomplete_and_caught_up() {
     let aired = [(1, 1, day(10, 1)), (1, 2, day(10, 8))];
-    let standing = |status, owned: &[(u32, u32)], aired: &[(u32, u32, NaiveDate)]| {
+    let standing = |status, owned: &[(u32, u32)], aired: &[(u32, u32, Date)]| {
         checked(owned, schedule(status, aired)).1.standing()
     };
     assert_eq!(

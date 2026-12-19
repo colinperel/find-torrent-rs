@@ -746,7 +746,6 @@ mod tests {
     use axum::Router;
     use axum::extract::RawQuery;
     use axum::routing::get;
-    use chrono::NaiveDate;
     use serde_json::{Value, json};
     use tokio::sync::{Notify, mpsc, watch};
     use tokio::task::JoinHandle;
@@ -778,7 +777,7 @@ mod tests {
     }
 
     fn schedule() -> ShowSchedule {
-        let day = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap_or_default();
+        let day = time::macros::date!(2026 - 01 - 01);
         ShowSchedule::new(
             "Fixture Show",
             BTreeMap::from([(Episode::new(1, 1), day)]),

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use chrono::NaiveDate;
+use time::Date;
 
 use crate::airdates::{ShowSchedule, local_today};
 use crate::formatting::grouped;
@@ -78,7 +78,7 @@ pub fn keep_top(anchor: Option<CursorAnchor>, cursor_row: usize) -> Option<Curso
 struct MatchCache {
     library: Option<Arc<LibraryScan>>,
     schedule: Option<ShowSchedule>,
-    today: NaiveDate,
+    today: Date,
     matches: HashMap<String, Option<String>>,
 }
 
@@ -87,7 +87,7 @@ impl MatchCache {
         &self,
         library: &Arc<LibraryScan>,
         schedule: Option<&ShowSchedule>,
-        today: NaiveDate,
+        today: Date,
     ) -> bool {
         self.library
             .as_ref()
@@ -136,8 +136,8 @@ pub struct RowModel {
     groups: Vec<Vec<ResultRow>>,
     /// `(group, member)` of each row on screen, in table order.
     visible: Vec<(usize, usize)>,
-    clock: Box<dyn Fn() -> NaiveDate + Send>,
-    today: NaiveDate,
+    clock: Box<dyn Fn() -> Date + Send>,
+    today: Date,
     matches: RefCell<Option<MatchCache>>,
     status: RefCell<crate::formatting::StatusCache>,
 }
@@ -176,18 +176,18 @@ impl RowModel {
     }
 
     /// Today, for the unaired check; replaceable so tests pin the date.
-    pub fn set_clock(&mut self, clock: Box<dyn Fn() -> NaiveDate + Send>) {
+    pub fn set_clock(&mut self, clock: Box<dyn Fn() -> Date + Send>) {
         self.today = clock();
         self.clock = clock;
     }
 
     /// The date the current rows were derived against.
-    pub fn today(&self) -> NaiveDate {
+    pub fn today(&self) -> Date {
         self.today
     }
 
     /// The clock's date now (Up Next compares it to its cache).
-    pub fn clock_today(&self) -> NaiveDate {
+    pub fn clock_today(&self) -> Date {
         (self.clock)()
     }
 
@@ -910,9 +910,7 @@ mod tests {
 
     fn model() -> RowModel {
         let mut model = RowModel::new(10, true);
-        model.set_clock(Box::new(|| {
-            NaiveDate::from_ymd_opt(2026, 10, 23).unwrap_or_default()
-        }));
+        model.set_clock(Box::new(|| time::macros::date!(2026 - 10 - 23)));
         model
     }
 

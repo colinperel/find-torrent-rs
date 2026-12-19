@@ -2,9 +2,9 @@
 use super::{cell_len, ellipsize, grouped, terminal_text};
 use crate::airdates::{Episode, ShowSchedule};
 use crate::library::{LibraryScan, Series, episode_progress};
-use chrono::NaiveDate;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
+use time::Date;
 
 /// Cache the fitted text only for the current presentation snapshot.
 /// Keep at most the two widths used for the inline and standalone status.
@@ -12,7 +12,7 @@ use std::sync::{Arc, Weak};
 pub struct StatusCache {
     library: Weak<LibraryScan>,
     schedule: Option<ShowSchedule>,
-    day: Option<NaiveDate>,
+    day: Option<Date>,
     fitted: BTreeMap<usize, Arc<str>>,
 }
 
@@ -21,7 +21,7 @@ impl StatusCache {
         &mut self,
         library: &Arc<LibraryScan>,
         schedule: Option<&ShowSchedule>,
-        today: NaiveDate,
+        today: Date,
         width: usize,
     ) -> Option<Arc<str>> {
         let library_id = Arc::downgrade(library);
@@ -72,7 +72,7 @@ fn describe_count(count: usize, noun: &str) -> String {
 pub fn show_status(
     library: &LibraryScan,
     schedule: Option<&ShowSchedule>,
-    today: NaiveDate,
+    today: Date,
     width: usize,
 ) -> Option<Arc<str>> {
     let schedule = schedule?;
@@ -83,7 +83,7 @@ pub fn show_status(
 fn render_status(
     schedule: &ShowSchedule,
     series: Option<&Series>,
-    today: NaiveDate,
+    today: Date,
     width: usize,
 ) -> String {
     let coverage = schedule.episode_coverage(today);

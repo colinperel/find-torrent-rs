@@ -1,12 +1,12 @@
 //! Terminal-safe text, cell fitting, and shared display units.
 use crate::models::{Magnitude, Release, ReleaseProtocol};
 use crate::python::DECIMAL_PRECISION;
-use chrono::{DateTime, Utc};
 use num_bigint::BigUint;
 use regex::Regex;
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::LazyLock;
+use time::UtcDateTime;
 
 mod cell_table;
 mod discovery;
@@ -342,14 +342,14 @@ pub fn human_size(n: Option<&Magnitude>) -> String {
 pub fn compact_size(n: Option<&Magnitude>) -> String {
     n.map_or_else(|| "?".into(), |n| size(n.as_biguint(), true))
 }
-pub fn human_age(published: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
+pub fn human_age(published: Option<UtcDateTime>, now: UtcDateTime) -> String {
     let Some(p) = published else {
         return "?".into();
     };
     if p > now {
         return "now".into();
     }
-    let seconds = (now - p).num_seconds();
+    let seconds = (now - p).whole_seconds();
     let (divisor, suffix) = match seconds {
         0..=59 => return "<1m".into(),
         60..=3599 => (60.0, "m"),

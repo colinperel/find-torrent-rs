@@ -8,8 +8,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use chrono::NaiveDate;
 use regex::Regex;
+use time::Date;
 
 use crate::airdates::{Episode, ShowSchedule, local_today};
 use crate::formatting::terminal_text;
@@ -357,12 +357,12 @@ pub struct EpisodeProgress {
     pub backlog: Vec<Episode>,
     pub ready: Option<Episode>,
     pub ready_episodes: Vec<Episode>,
-    pub upcoming: Vec<(NaiveDate, Episode)>,
+    pub upcoming: Vec<(Date, Episode)>,
     pub dates_incomplete: bool,
 }
 
 impl EpisodeProgress {
-    pub fn future(&self) -> Option<&(NaiveDate, Episode)> {
+    pub fn future(&self) -> Option<&(Date, Episode)> {
         self.upcoming.first()
     }
 }
@@ -372,7 +372,7 @@ impl EpisodeProgress {
 pub fn episode_progress(
     schedule: &ShowSchedule,
     owned: &BTreeSet<Episode>,
-    today: NaiveDate,
+    today: Date,
 ) -> EpisodeProgress {
     let coverage = schedule.episode_coverage(today);
     let missing: BTreeSet<_> = coverage.aired.difference(owned).cloned().collect();
@@ -437,7 +437,7 @@ impl LibraryScan {
         &self,
         title: &str,
         schedule: Option<&ShowSchedule>,
-        today: Option<NaiveDate>,
+        today: Option<Date>,
     ) -> Option<String> {
         let title = parsed_title(title);
         if let Some(index) = self.episodes() {

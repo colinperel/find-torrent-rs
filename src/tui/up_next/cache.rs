@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{NaiveDate, Utc};
+use time::{Date, UtcDateTime};
 use tokio::sync::Mutex;
 
 use super::{LibraryScan, ScheduleCache, ShowRow, UpNextShow};
@@ -48,7 +48,7 @@ impl CacheFile {
     pub(super) async fn hydrate(
         &self,
         library: Arc<LibraryScan>,
-        today: NaiveDate,
+        today: Date,
         url: String,
     ) -> BTreeMap<Vec<String>, ShowRow> {
         self.run(move |path| {
@@ -56,7 +56,7 @@ impl CacheFile {
                 return BTreeMap::new();
             };
             let cache = load(path);
-            let now = Utc::now();
+            let now = UtcDateTime::now();
             index
                 .series()
                 .iter()
@@ -79,7 +79,7 @@ impl CacheFile {
 }
 
 fn load(path: &Path) -> ScheduleCache {
-    ScheduleCache::load(path, Utc::now(), SCHEDULE_CACHE_TTL)
+    ScheduleCache::load(path, UtcDateTime::now(), SCHEDULE_CACHE_TTL)
 }
 
 #[cfg(test)]

@@ -2,7 +2,6 @@
 pub use crate::magnitude::Magnitude;
 use crate::python::{DECIMAL_PRECISION, python_int_text, python_repr, python_strip};
 use crate::titles::casefold;
-use chrono::{DateTime, SecondsFormat, Utc};
 use data_encoding::{BASE32_NOPAD, HEXLOWER};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -10,6 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::LazyLock;
+use time::UtcDateTime;
 use url::form_urlencoded;
 
 pub const DEFAULT_MIN_SEEDERS: u64 = 5;
@@ -382,7 +382,7 @@ pub struct Release {
     pub protocol: ReleaseProtocol,
     pub seeders: Option<Magnitude>,
     pub size_bytes: Option<Magnitude>,
-    pub published: Option<DateTime<Utc>>,
+    pub published: Option<UtcDateTime>,
     pub info_hash: Option<String>,
     pub guid: Option<String>,
     pub indexer_id: Option<Magnitude>,
@@ -493,14 +493,15 @@ impl Release {
         kind: Option<&str>,
     ) -> Value {
         let published = self.published.map(|d| {
-            d.to_rfc3339_opts(
-                if d.timestamp_subsec_micros() == 0 {
-                    SecondsFormat::Secs
-                } else {
-                    SecondsFormat::Micros
-                },
-                false,
-            )
+            // Preserve the JSON contract: +00:00 (not Z), and either zero
+            // or exactly six fractional digits, including trailing zeros.
+            let (hour, minute, second, micros) = d.as_hms_micro();
+            let date = d.date();
+            if micros == 0 {
+                format!("{date}T{hour:02}:{minute:02}:{second:02}+00:00")
+            } else {
+                format!("{date}T{hour:02}:{minute:02}:{second:02}.{micros:06}+00:00")
+            }
         });
         json!({"position":position,"title":self.title,"indexer":self.indexer,"protocol":self.protocol.as_str(),"seeders":self.seeders,"size":self.size_bytes,"publishDate":published,"infoHash":self.info_hash,"canGrab":self.can_grab(),"inLibrary":library_match.is_some(),"libraryMatch":library_match,"suspect":suspect,"languages":languages,"kind":kind})
     }

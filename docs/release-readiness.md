@@ -23,12 +23,11 @@ This checklist does not authorize publishing either.
   libraries with `otool -L` or `ldd`. Review dependency license choices,
   retain required notices, and check the lockfile against RustSec. Cargo
   metadata alone does not cover linked libraries, adapted source or data.
-  Run `cargo audit -D yanked -D unsound` with a current advisory database. Treat yanked packages
-  separately from vulnerabilities. [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
-  reports that Chrono is unmaintained, not a known vulnerability. Track a
-  replacement separately: it affects parsing, time zones and TV schedules;
-  updating the patch version alone does not address the warning.
-  Recheck this decision for each release. The exact `expat` beta pin
+  Run `cargo audit -D yanked -D unsound` with a current advisory database.
+  Treat yanked packages and maintenance warnings separately from
+  vulnerabilities. Recheck calendar parsing, local air dates, cached
+  schedules and JSON timestamps when upgrading `time`.
+  The exact `expat` beta pin
   protects the XML parser's DTD and encoding policy; run the XML rejection
   fixtures on any upgrade. The `termina` pin protects key, mouse and paste
   decoding; rerun PTY and terminal restoration tests before moving it.

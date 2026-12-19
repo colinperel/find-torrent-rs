@@ -42,12 +42,12 @@ use crate::models::{
 };
 use crate::results::{ExclusionReason, FilteredResults, Filters, LaunchFilters, Suspicion};
 use crate::titles::{KindFilter, casefold};
-use chrono::Utc;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use time::UtcDateTime;
 
 mod input;
 pub use input::{LineEditor, Terminal, install_line_editor};
@@ -530,7 +530,7 @@ impl TerminalUi {
             columns.push(Column::fixed("In lib", 6, Justify::Center));
         }
 
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let body = rows
             .iter()
             .enumerate()
@@ -846,7 +846,7 @@ impl TerminalUi {
         );
         console.print(&mut buf, &heading);
 
-        let now = Utc::now();
+        let now = UtcDateTime::now();
         let mut body = Vec::new();
         for &index in picks {
             let Some(row) = rows.get(index) else { continue };

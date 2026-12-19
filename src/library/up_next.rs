@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::NaiveDate;
+use time::Date;
 
 use super::{
     EpisodeProgress, ReleaseCoverage, Series, UpNextSearchPlan, episode_progress,
@@ -128,7 +128,7 @@ impl UpNextShow {
         &mut self,
         schedule: Option<ShowSchedule>,
         owned: &BTreeSet<Episode>,
-        today: NaiveDate,
+        today: Date,
     ) {
         let previous = std::mem::replace(&mut self.lookup, Lookup::Unmatched);
         let Some(schedule) = schedule else {

@@ -10,7 +10,7 @@ pub use fetch::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use chrono::{Local, NaiveDate};
+use time::{Date, OffsetDateTime};
 
 use crate::models::{Magnitude, Release};
 use crate::titles::{query_show, release_episodes, title_tokens};
@@ -26,8 +26,10 @@ impl Episode {
     }
 }
 
-pub fn local_today() -> NaiveDate {
-    Local::now().date_naive()
+pub fn local_today() -> Date {
+    OffsetDateTime::now_local()
+        .unwrap_or_else(|_| OffsetDateTime::now_utc())
+        .date()
 }
 
 #[derive(Debug)]
@@ -44,16 +46,16 @@ pub struct ShowSchedule(Arc<ScheduleData>);
 struct ScheduleData {
     name: String,
     tokens: Vec<String>,
-    airdates: BTreeMap<Episode, NaiveDate>,
+    airdates: BTreeMap<Episode, Date>,
     status: Option<String>,
     known_episodes: BTreeSet<Episode>,
-    coverage: Mutex<BTreeMap<NaiveDate, Arc<EpisodeCoverage>>>,
+    coverage: Mutex<BTreeMap<Date, Arc<EpisodeCoverage>>>,
 }
 
 impl ShowSchedule {
     pub fn new(
         name: impl Into<String>,
-        airdates: BTreeMap<Episode, NaiveDate>,
+        airdates: BTreeMap<Episode, Date>,
         status: Option<String>,
         mut known_episodes: BTreeSet<Episode>,
     ) -> Self {
@@ -82,7 +84,7 @@ impl ShowSchedule {
         self.0.status.as_deref()
     }
 
-    pub fn airdates(&self) -> &BTreeMap<Episode, NaiveDate> {
+    pub fn airdates(&self) -> &BTreeMap<Episode, Date> {
         &self.0.airdates
     }
 
@@ -95,7 +97,7 @@ impl ShowSchedule {
     }
 
     /// Aired regular episodes and seasons whose every known episode has aired.
-    pub fn episode_coverage(&self, today: NaiveDate) -> Arc<EpisodeCoverage> {
+    pub fn episode_coverage(&self, today: Date) -> Arc<EpisodeCoverage> {
         let mut cache = self
             .0
             .coverage
@@ -124,7 +126,7 @@ impl ShowSchedule {
     }
 
     /// A release is unaired only if every named episode is known and more than a day away.
-    pub fn unaired(&self, title: &str, today: NaiveDate) -> Option<NaiveDate> {
+    pub fn unaired(&self, title: &str, today: Date) -> Option<Date> {
         let (tokens, season, episodes) = release_episodes(title)?;
         if tokens != self.tokens() {
             return None;
@@ -132,10 +134,10 @@ impl ShowSchedule {
         let mut first = None;
         for number in episodes {
             let &day = self.airdates().get(&Episode::new(season, number))?;
-            if day.signed_duration_since(today).num_days() <= 1 {
+            if (day - today).whole_days() <= 1 {
                 return None;
             }
-            first = Some(first.map_or(day, |earliest: NaiveDate| earliest.min(day)));
+            first = Some(first.map_or(day, |earliest: Date| earliest.min(day)));
         }
         first
     }

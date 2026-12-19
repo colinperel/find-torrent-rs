@@ -3,14 +3,14 @@
 use crate::airdates::ShowSchedule;
 use crate::models::{Magnitude, ProtocolFilter, Release, ReleaseProtocol, SortOrder};
 use crate::titles::{self, KindFilter};
-use chrono::{DateTime, NaiveDate};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use time::{Date, UtcDateTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Suspicion {
     Archive(&'static str),
-    Unaired(NaiveDate),
+    Unaired(Date),
 }
 impl Suspicion {
     pub fn reason(&self) -> &'static str {
@@ -26,11 +26,7 @@ impl Suspicion {
         }
     }
 }
-pub fn suspicion(
-    r: &Release,
-    schedule: Option<&ShowSchedule>,
-    today: NaiveDate,
-) -> Option<Suspicion> {
+pub fn suspicion(r: &Release, schedule: Option<&ShowSchedule>, today: Date) -> Option<Suspicion> {
     titles::archive_token(&r.title)
         .map(Suspicion::Archive)
         .or_else(|| schedule?.unaired(&r.title, today).map(Suspicion::Unaired))
@@ -142,14 +138,14 @@ fn rank(
                     |facts| facts[i].quality.rank(r, &filters.ranking),
                 ),
                 r.seeders.as_ref(),
-                r.published.unwrap_or(DateTime::UNIX_EPOCH),
+                r.published.unwrap_or(UtcDateTime::UNIX_EPOCH),
             ))
         }),
         SortOrder::Seeders => indices.sort_by_key(|&i| {
             let r = releases[i];
             Reverse((
                 r.seeders.as_ref(),
-                r.published.unwrap_or(DateTime::UNIX_EPOCH),
+                r.published.unwrap_or(UtcDateTime::UNIX_EPOCH),
             ))
         }),
         SortOrder::Newest => indices.sort_by_key(|&i| {
@@ -169,7 +165,7 @@ fn rank(
             Reverse((
                 r.size_bytes.as_ref(),
                 r.seeders.as_ref(),
-                r.published.unwrap_or(DateTime::UNIX_EPOCH),
+                r.published.unwrap_or(UtcDateTime::UNIX_EPOCH),
             ))
         }),
         SortOrder::Smallest => indices.sort_by_key(|&i| {

@@ -10,8 +10,8 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use time::UtcDateTime;
 
 use super::{Episode, ShowSchedule};
 use crate::config::tvmaze_base_url;
@@ -108,8 +108,8 @@ impl ScheduleCache {
         Some(format!("{normalized_url}|{mode}|{}", tokens.join(" ")))
     }
 
-    fn is_fresh(fetched_at: i64, now: DateTime<Utc>, ttl: Duration) -> bool {
-        let now_ts = now.timestamp();
+    fn is_fresh(fetched_at: i64, now: UtcDateTime, ttl: Duration) -> bool {
+        let now_ts = now.unix_timestamp();
         let ttl_secs = i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX);
         fetched_at <= now_ts.saturating_add(FUTURE_SKEW_SECS)
             && now_ts.saturating_sub(fetched_at) <= ttl_secs
@@ -117,7 +117,7 @@ impl ScheduleCache {
 
     /// Load fresh entries from `path`. Missing, oversized, or malformed cache
     /// files are ignored so schedule checks fall back cleanly to TVmaze.
-    pub fn load(path: &Path, now: DateTime<Utc>, ttl: Duration) -> Self {
+    pub fn load(path: &Path, now: UtcDateTime, ttl: Duration) -> Self {
         let Ok(data) = crate::state_file::read(path, MAX_CACHE_BYTES) else {
             return Self::default();
         };
@@ -140,7 +140,7 @@ impl ScheduleCache {
         base_url: &str,
         unique: bool,
         show: &str,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
         ttl: Duration,
     ) -> Option<Option<ShowSchedule>> {
         let key = Self::cache_key(base_url, unique, show)?;
@@ -162,7 +162,7 @@ impl ScheduleCache {
         unique: bool,
         show: &str,
         schedule: Option<&ShowSchedule>,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) {
         let Some(key) = Self::cache_key(base_url, unique, show) else {
             return;
@@ -170,7 +170,7 @@ impl ScheduleCache {
         self.entries.insert(
             key,
             CachedEntry {
-                fetched_at: now.timestamp(),
+                fetched_at: now.unix_timestamp(),
                 schedule: schedule.map(CachedSchedule::from_schedule),
             },
         );
@@ -265,24 +265,21 @@ fn encode_bounded(entries: &BTreeMap<String, CachedEntry>, max_bytes: u64) -> io
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use time::Date;
 
     #[test]
     fn schedule_cache_round_trips_wide_coordinates_negative_hits_and_ttl() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state/find-torrent/tvmaze-cache.json");
-        let now = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let now = UtcDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let ttl = Duration::from_secs(12 * 3600);
         let url = "https://api.tvmaze.com";
 
         let mut airdates = BTreeMap::new();
-        airdates.insert(
-            Episode::new(1, 1),
-            NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
-        );
+        airdates.insert(Episode::new(1, 1), time::macros::date!(2026 - 10 - 01));
         airdates.insert(
             Episode(1u64.into(), 9_999_999_999u64.into()),
-            NaiveDate::from_ymd_opt(2026, 10, 20).unwrap(),
+            time::macros::date!(2026 - 10 - 20),
         );
         let mut undated = BTreeSet::new();
         undated.insert(Episode::new(2, 1));
@@ -309,13 +306,13 @@ mod tests {
             );
         }
 
-        let loaded = ScheduleCache::load(&path, now + chrono::Duration::hours(6), ttl);
+        let loaded = ScheduleCache::load(&path, now + time::SignedDuration::hours(6), ttl);
         let hit = loaded
             .get(
                 url,
                 true,
                 "severance",
-                now + chrono::Duration::hours(6),
+                now + time::SignedDuration::hours(6),
                 ttl,
             )
             .expect("fresh hit")
@@ -330,12 +327,18 @@ mod tests {
         );
 
         let negative = loaded
-            .get(url, true, "Remake", now + chrono::Duration::hours(6), ttl)
+            .get(
+                url,
+                true,
+                "Remake",
+                now + time::SignedDuration::hours(6),
+                ttl,
+            )
             .expect("negative cache hit");
         assert!(negative.is_none());
 
         // Expired after TTL.
-        let expired_time = now + chrono::Duration::hours(13);
+        let expired_time = now + time::SignedDuration::hours(13);
         let expired = ScheduleCache::load(&path, expired_time, ttl);
         assert!(
             expired
@@ -353,7 +356,7 @@ mod tests {
     fn save_evicts_oldest_entries_to_fit_byte_budget() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tvmaze-cache.json");
-        let base = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let base = UtcDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let ttl = Duration::from_secs(12 * 3600);
         let url = "https://api.tvmaze.com";
 
@@ -363,7 +366,8 @@ mod tests {
             for ep in 1..=10u32 {
                 airdates.insert(
                     Episode::new(1, ep),
-                    NaiveDate::from_ymd_opt(2026, 10, ep).unwrap(),
+                    Date::from_calendar_date(2026, time::Month::October, ep.try_into().unwrap())
+                        .unwrap(),
                 );
             }
             let name = format!("Show{i}");
@@ -373,7 +377,7 @@ mod tests {
                 true,
                 &name,
                 Some(&sched),
-                base + chrono::Duration::seconds(i64::from(i)),
+                base + time::SignedDuration::seconds(i64::from(i)),
             );
         }
         let full_len = serialize_entries(&cache.entries).unwrap().len() as u64;
@@ -383,7 +387,7 @@ mod tests {
         let written_len = fs::metadata(&path).unwrap().len();
         assert!(written_len <= budget, "{written_len} > {budget}");
 
-        let loaded = ScheduleCache::load(&path, base + chrono::Duration::seconds(10), ttl);
+        let loaded = ScheduleCache::load(&path, base + time::SignedDuration::seconds(10), ttl);
         // Newest entry survived; oldest entry was evicted to fit the budget.
         assert!(
             loaded
@@ -391,7 +395,7 @@ mod tests {
                     url,
                     true,
                     "Show4",
-                    base + chrono::Duration::seconds(10),
+                    base + time::SignedDuration::seconds(10),
                     ttl
                 )
                 .is_some()
@@ -402,7 +406,7 @@ mod tests {
                     url,
                     true,
                     "Show0",
-                    base + chrono::Duration::seconds(10),
+                    base + time::SignedDuration::seconds(10),
                     ttl
                 )
                 .is_none()

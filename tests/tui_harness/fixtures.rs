@@ -2,9 +2,9 @@
 //! `find_torrent_tui_harness.py`. Never touches the real filesystem outside caller TempDirs.
 #![allow(dead_code)]
 
-use chrono::{Duration, NaiveDate, Utc};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
+use time::{Date, SignedDuration, UtcDateTime, format_description::well_known::Rfc3339};
 
 pub const API_KEY: &str = "testkey123";
 pub const PROXIED_URL: &str = "http://127.0.0.1:9696/1/download?apikey=testkey123&link=abc";
@@ -174,20 +174,12 @@ pub fn rich_release() -> Value {
 }
 
 pub fn age_releases() -> Vec<Value> {
-    let now = Utc::now();
+    let now = UtcDateTime::now();
     let dates = [
-        (now - Duration::days(0))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
-        (now - Duration::days(59))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
-        (now - Duration::days(335))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
-        (now - Duration::days(710))
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string(),
+        (now - SignedDuration::days(0)).format(&Rfc3339).unwrap(),
+        (now - SignedDuration::days(59)).format(&Rfc3339).unwrap(),
+        (now - SignedDuration::days(335)).format(&Rfc3339).unwrap(),
+        (now - SignedDuration::days(710)).format(&Rfc3339).unwrap(),
         "2000-01-02T00:00:00Z".to_string(),
     ];
     dates
@@ -432,9 +424,9 @@ fn design_release(
     category: &str,
     protocol: &str,
 ) -> Value {
-    let published = (Utc::now() - Duration::days(days))
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string();
+    let published = (UtcDateTime::now() - SignedDuration::days(days))
+        .format(&Rfc3339)
+        .unwrap();
     let indexer_id = if indexer == "The Pirate Bay" { 1 } else { 2 };
     json!({
         "title": title,
@@ -709,9 +701,9 @@ pub fn visionquest_releases() -> Vec<Value> {
 /// - E04 aired 3 days ago
 /// - E05 airs 4 days from `today` (unaired suspect: >1 day after today)
 /// - E06 has no airdate (null)
-pub fn visionquest_show(today: NaiveDate) -> Value {
-    let e04 = (today - Duration::days(3)).format("%Y-%m-%d").to_string();
-    let e05 = (today + Duration::days(4)).format("%Y-%m-%d").to_string();
+pub fn visionquest_show(today: Date) -> Value {
+    let e04 = (today - SignedDuration::days(3)).to_string();
+    let e05 = (today + SignedDuration::days(4)).to_string();
     json!({
         "name": "VisionQuest",
         "_embedded": {

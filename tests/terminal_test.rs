@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use chrono::{Duration, Utc};
 use find_torrent::library::LibraryScan;
 use find_torrent::models::{
     ConfigDefaults, GrabSummary, IndexerRef, ProtocolFilter, Release, ReleaseProtocol,
@@ -18,6 +17,7 @@ use find_torrent::terminal::{
     Activity, ColumnsProbe, DisplayRow, Listing, TerminalEnv, TerminalUi,
 };
 use find_torrent::titles::KindFilter;
+use time::{SignedDuration, UtcDateTime};
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -114,7 +114,7 @@ fn release(
         protocol,
         seeders: seeders.map(Into::into),
         size_bytes: size.map(Into::into),
-        published: age_days.map(|days| Utc::now() - Duration::days(days)),
+        published: age_days.map(|days| UtcDateTime::now() - SignedDuration::days(days)),
         info_hash: info_hash.map(Into::into),
         guid: grabbable.then(|| "g".into()),
         indexer_id: Some(1.into()),

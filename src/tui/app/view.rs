@@ -12,7 +12,6 @@ use crate::{
         table_view::{GroupBadge, TableRow, TableView},
     },
 };
-use chrono::Utc;
 use ratatui::{
     Frame, Terminal,
     backend::Backend,
@@ -20,6 +19,7 @@ use ratatui::{
     text::Span,
     widgets::{Block, Borders, Clear, Paragraph},
 };
+use time::UtcDateTime;
 
 /// A spinner changes the progress line, not the release descriptions, link eligibility or picks.
 pub(super) struct Chrome {
@@ -252,7 +252,7 @@ impl App {
         let s = self.session.searching();
         let t = TableView {
             rows: &rows,
-            now: Utc::now(),
+            now: UtcDateTime::now(),
             show_protocol: self.filters.live().protocol_filter == ProtocolFilter::Any,
             show_library: self.rows.library.is_none() || self.rows.library_check_active(),
             library_pending: self.rows.library.is_none(),
@@ -327,7 +327,7 @@ impl App {
                     self.rows.library_match(&r.release).as_deref(),
                     r.suspect.as_ref(),
                     self.width(),
-                    Utc::now(),
+                    UtcDateTime::now(),
                 )
             })
             .unwrap_or_default();

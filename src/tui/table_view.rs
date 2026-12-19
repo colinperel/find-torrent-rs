@@ -14,13 +14,13 @@ use crate::{
     formatting::{cell_len, compact_size, ellipsize, grouped, human_age, terminal_text},
     models::{Release, ReleaseProtocol, SortOrder},
 };
-use chrono::{DateTime, Utc};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use time::UtcDateTime;
 
 #[derive(Clone, Copy)]
 pub struct TableRow<'a> {
@@ -65,7 +65,7 @@ impl From<&ResultRow> for GroupBadge {
 #[derive(Clone, Copy)]
 pub struct TableView<'a> {
     pub rows: &'a [TableRow<'a>],
-    pub now: DateTime<Utc>,
+    pub now: UtcDateTime,
     pub show_protocol: bool,
     pub show_library: bool,
     pub library_pending: bool,
@@ -309,7 +309,7 @@ impl TableColumns {
         data: &TableRow<'_>,
         title: Line<'static>,
         pending: bool,
-        now: DateTime<Utc>,
+        now: UtcDateTime,
     ) -> Line<'static> {
         let layout = self.columns.layout;
         let release = data.release;

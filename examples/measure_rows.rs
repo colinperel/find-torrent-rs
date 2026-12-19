@@ -119,7 +119,7 @@ fn main() {
             .collect();
         let table = TableView {
             rows: &table_rows,
-            now: chrono::Utc::now(),
+            now: time::UtcDateTime::now(),
             show_protocol: false,
             show_library: false,
             library_pending: false,

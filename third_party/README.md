@@ -28,8 +28,8 @@ newer one. `src/formatting.rs` reproduces Rich's `cells.cell_len` and its
 `Modules/_datetimemodule.c` (`parse_isoformat_date`, `parse_hh_mm_ss_ff`,
 `parse_isoformat_time`, `_find_isoformat_datetime_separator`,
 `datetime_fromisoformat`) into Rust. It returns `Option` instead of raising
-`ValueError`, uses chrono types instead of Python objects, and validates
-dates and times with chrono. `licenses/CPython-PSF.txt` is the PSF License
+`ValueError`, uses Rust types instead of Python objects, and validates
+dates and times with the `time` crate. `licenses/CPython-PSF.txt` is the PSF License
 Version 2 and history file shipped with CPython 3.14.6 as `LICENSE.txt`.
 
 ## CPython XML byte decoders

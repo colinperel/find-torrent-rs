@@ -26,7 +26,7 @@ fn prepare(results: &[ResultRow], width: usize, settled: bool) -> PreparedTable 
         .collect();
     TableView {
         rows: &rows,
-        now: Utc::now(),
+        now: UtcDateTime::now(),
         show_protocol: false,
         show_library: true,
         library_pending: false,
@@ -54,7 +54,7 @@ fn upstream_suffixes_survive_quality_extraction_without_inventing_missing_text()
             .zip(results.iter().zip(&table.rows))
         {
             assert_eq!(result.release.title, raw);
-            let details = details_text(&result.release, None, None, 205, Utc::now());
+            let details = details_text(&result.release, None, None, 205, UtcDateTime::now());
             assert_eq!(plain(&details[0]), raw);
             let text = plain(row);
             let (title, _) = text.split_once("2160p WEB-DL HEVC DD+").unwrap();

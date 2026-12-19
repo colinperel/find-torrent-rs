@@ -10,27 +10,28 @@
 //! a zero day or month, which CPython rolls into the first of the month or
 //! year), and `Z` or signed offsets of hours with optional minutes, seconds,
 //! and fraction. Reads past the end see a NUL byte, as in the C string.
-//! Results are validated with chrono instead of CPython's constructors.
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeDelta, Utc, Weekday};
+//! Results are validated with `time` instead of CPython's constructors.
+use time::{Date, PlainDateTime, SignedDuration, UtcDateTime, Weekday};
 
 /// A parsed `datetime`; `offset` is None for a naive value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IsoDateTime {
-    pub local: NaiveDateTime,
-    pub offset: Option<TimeDelta>,
+    pub local: PlainDateTime,
+    // Python accepts fractional-second offsets, not just whole seconds.
+    pub offset: Option<SignedDuration>,
 }
 
 impl IsoDateTime {
     /// Python's `astimezone(UTC)` for an aware value. None for a naive value
     /// or when the instant falls outside Python's year range 1..=9999.
-    pub fn utc(&self) -> Option<DateTime<Utc>> {
-        let utc = self.local.checked_sub_signed(self.offset?)?;
-        (1..=9999).contains(&utc.year()).then(|| utc.and_utc())
+    pub fn utc(&self) -> Option<UtcDateTime> {
+        let utc = self.local.checked_sub(self.offset?)?;
+        (1..=9999).contains(&utc.year()).then(|| utc.as_utc())
     }
 }
 
 /// Python `date.fromisoformat`.
-pub fn parse_date(s: &str) -> Option<NaiveDate> {
+pub fn parse_date(s: &str) -> Option<Date> {
     if ![7, 8, 10].contains(&s.len()) {
         return None;
     }
@@ -59,11 +60,11 @@ pub fn parse_datetime(s: &str) -> Option<IsoDateTime> {
     // CPython reads a zero-second offset as UTC, ignoring its fraction.
     let offset = match time.offset {
         None => None,
-        Some((0, _)) => Some(TimeDelta::zero()),
+        Some((0, _)) => Some(SignedDuration::ZERO),
         Some((seconds, micros)) => {
-            let offset =
-                TimeDelta::seconds(seconds.into()) + TimeDelta::microseconds(micros.into());
-            if offset.abs() >= TimeDelta::days(1) {
+            let offset = SignedDuration::seconds(seconds.into())
+                + SignedDuration::microseconds(micros.into());
+            if offset.abs() >= SignedDuration::days(1) {
                 return None;
             }
             Some(offset)
@@ -83,20 +84,27 @@ pub fn parse_datetime(s: &str) -> Option<IsoDateTime> {
             }
         }
     }
-    let local = calendar_date(year, month, day)?.and_hms_micro_opt(
-        hour,
-        time.minute,
-        time.second,
-        time.micro,
-    )?;
+    let local = calendar_date(year, month, day)?
+        .with_hms_micro(
+            hour.try_into().ok()?,
+            time.minute.try_into().ok()?,
+            time.second.try_into().ok()?,
+            time.micro,
+        )
+        .ok()?;
     Some(IsoDateTime { local, offset })
 }
 
-fn calendar_date(year: u32, month: u32, day: u32) -> Option<NaiveDate> {
+fn calendar_date(year: u32, month: u32, day: u32) -> Option<Date> {
     if !(1..=9999).contains(&year) {
         return None;
     }
-    NaiveDate::from_ymd_opt(year.try_into().ok()?, month, day)
+    Date::from_calendar_date(
+        year.try_into().ok()?,
+        u8::try_from(month).ok()?.try_into().ok()?,
+        day.try_into().ok()?,
+    )
+    .ok()
 }
 
 /// CPython's `days_in_month`, whose table gives 0 for month 0.
@@ -181,12 +189,18 @@ impl Text<'_> {
                 }
                 weekday = self.digits(p, 1)?;
             }
-            let weekday = Weekday::try_from(u8::try_from(weekday).ok()?.checked_sub(1)?).ok()?;
-            if !(1..=9999).contains(&year) {
+            if !(1..=9999).contains(&year) || !(1..=7).contains(&weekday) {
                 return None;
             }
-            let date = NaiveDate::from_isoywd_opt(year.try_into().ok()?, week, weekday)?;
-            return Some((date.year().try_into().ok()?, date.month(), date.day()));
+            let weekday = Weekday::Monday.nth_next((weekday - 1).try_into().ok()?);
+            let date =
+                Date::from_iso_week_date(year.try_into().ok()?, week.try_into().ok()?, weekday)
+                    .ok()?;
+            return Some((
+                date.year().try_into().ok()?,
+                date.month() as u32,
+                date.day().into(),
+            ));
         }
         let month = self.digits(p, 2)?;
         p += 2;

@@ -17,7 +17,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{NaiveDate, Utc};
 use crossterm::event::KeyCode;
 use ratatui::{
     buffer::Buffer,
@@ -25,6 +24,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use time::{Date, UtcDateTime};
 use tokio_util::sync::CancellationToken;
 
 use crate::airdates::{
@@ -309,7 +309,7 @@ impl ShowRow {
 /// The session's Up Next rows for one library snapshot, day and indexer.
 pub struct UpNextLibrary {
     library: Arc<LibraryScan>,
-    today: NaiveDate,
+    today: Date,
     indexer: Option<String>,
     pub rows: Vec<ShowRow>,
     pub cursor: usize,
@@ -323,11 +323,7 @@ pub struct UpNextLibrary {
 
 impl UpNextLibrary {
     /// `None` when the library has no readable TV series.
-    pub fn new(
-        library: Arc<LibraryScan>,
-        today: NaiveDate,
-        indexer: Option<String>,
-    ) -> Option<Self> {
+    pub fn new(library: Arc<LibraryScan>, today: Date, indexer: Option<String>) -> Option<Self> {
         let index = library.episodes()?;
         // Series folders in name order, as scanned.
         let mut series: Vec<_> = index.series().iter().collect();
@@ -353,7 +349,7 @@ impl UpNextLibrary {
     }
 
     /// Reusable for this snapshot, day and indexer.
-    fn matches(&self, library: &Arc<LibraryScan>, today: NaiveDate, indexer: Option<&str>) -> bool {
+    fn matches(&self, library: &Arc<LibraryScan>, today: Date, indexer: Option<&str>) -> bool {
         Arc::ptr_eq(&self.library, library)
             && self.today == today
             && self.indexer.as_deref() == indexer
@@ -625,7 +621,7 @@ impl UpNextHost {
         &self,
         open: Option<&UpNext>,
         library: Option<&Arc<LibraryScan>>,
-        today: NaiveDate,
+        today: Date,
         indexer: Option<&str>,
     ) -> Option<usize> {
         let library = library?;
@@ -678,7 +674,7 @@ impl UpNextHost {
         &mut self,
         library: Option<&Arc<LibraryScan>>,
         rescanning: bool,
-        today: NaiveDate,
+        today: Date,
         indexer: Option<&str>,
     ) -> Result<UpNext, &'static str> {
         let Some(tvmaze_url) = self.tvmaze_url.clone() else {
@@ -1031,7 +1027,7 @@ async fn check_worker(
         if let Ok(schedule) = &result
             && let Some(cache) = disk_cache.as_mut()
         {
-            cache.insert(&url, true, &name, schedule.as_ref(), Utc::now());
+            cache.insert(&url, true, &name, schedule.as_ref(), UtcDateTime::now());
             cache_dirty = true;
         }
         send(UpNextMsg::Checked {

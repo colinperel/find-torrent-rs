@@ -30,6 +30,8 @@ Rust library internals are not stable automation interfaces.
 
 ### Other changes
 
+- Replaced unmaintained Chrono ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html))
+  with `time` and `httpdate`. No cache migration is needed.
 - Create private starter settings with `--init-config` and diagnose
   connectivity, authentication and indexer availability with `--doctor`.
 - Configure audio, resolution, codec and size preferences under

@@ -22,9 +22,9 @@ pub(crate) mod fake;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::NaiveDate;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{Frame, layout::Rect};
+use time::Date;
 
 pub use chrome::Scroll;
 pub use grab::{ConfirmGrab, GrabLog, GrabProgress, QuitGuard};
@@ -262,7 +262,7 @@ impl Workflows {
     pub fn up_next_ready_count(
         &self,
         library: Option<&Arc<LibraryScan>>,
-        today: NaiveDate,
+        today: Date,
         indexer: Option<&str>,
     ) -> Option<usize> {
         self.up_next
@@ -353,7 +353,7 @@ impl Workflows {
         &mut self,
         library: Option<&Arc<LibraryScan>>,
         rescanning: bool,
-        today: NaiveDate,
+        today: Date,
         indexer: Option<&str>,
     ) -> Vec<Effect> {
         match self.up_next.open(library, rescanning, today, indexer) {

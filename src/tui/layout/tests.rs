@@ -11,7 +11,6 @@ use crate::{
         table_view::{GroupBadge, TableRow, TableView},
     },
 };
-use chrono::{TimeZone, Utc};
 use ratatui::{
     Terminal,
     backend::TestBackend,
@@ -19,6 +18,7 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
+use time::{UtcDateTime, macros::utc_datetime};
 
 fn view<'a>(body: Body<'a>, hints: &'a [Hint<'a>]) -> View<'a> {
     View {
@@ -154,7 +154,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     );
     let listing = outcome.listings().next().unwrap();
     let release = listing.release.as_ref();
-    let now = Utc.with_ymd_and_hms(2026, 10, 17, 12, 0, 0).unwrap();
+    let now = utc_datetime!(2026-10-17 12:00);
     let rows = [TableRow {
         release,
         title: &listing.title,
@@ -311,7 +311,7 @@ fn full_width_numbers_fill_their_table_cells() {
             library_pending: false,
             skeleton: false,
             settled: true,
-            now: Utc.with_ymd_and_hms(2026, 10, 17, 12, 0, 0).unwrap(),
+            now: utc_datetime!(2026-10-17 12:00),
         };
         let table = source.prepare(usize::from(width));
         let view = view(
@@ -609,7 +609,7 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
     ];
     let prepared = TableView {
         rows: &table_rows,
-        now: Utc::now(),
+        now: UtcDateTime::now(),
         show_protocol: false,
         show_library: true,
         library_pending: false,
@@ -675,20 +675,20 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
 fn details_hide_unknown_audio_languages_but_keep_subtitles_and_named_audio() {
     let mut unnamed_only = fixture_release();
     unnamed_only.title = "Film 2024 1080p DUAL WEB-DL".into();
-    let lines_unnamed = lines::details_text(&unnamed_only, None, None, 80, Utc::now());
+    let lines_unnamed = lines::details_text(&unnamed_only, None, None, 80, UtcDateTime::now());
     let text_unnamed: String = lines_unnamed.iter().map(ToString::to_string).collect();
     assert!(!text_unnamed.contains("audio languages"), "{text_unnamed}");
 
     let mut subs_only = fixture_release();
     subs_only.title = "Film 2024 1080p ENG SUBS WEB-DL".into();
-    let lines_subs = lines::details_text(&subs_only, None, None, 80, Utc::now());
+    let lines_subs = lines::details_text(&subs_only, None, None, 80, UtcDateTime::now());
     let text_subs: String = lines_subs.iter().map(ToString::to_string).collect();
     assert!(!text_subs.contains("audio languages"), "{text_subs}");
     assert!(text_subs.contains("subtitles: English"), "{text_subs}");
 
     let mut named_audio = fixture_release();
     named_audio.title = "Film 2024 1080p ENGLISH WEB-DL".into();
-    let lines_named = lines::details_text(&named_audio, None, None, 80, Utc::now());
+    let lines_named = lines::details_text(&named_audio, None, None, 80, UtcDateTime::now());
     let text_named: String = lines_named.iter().map(ToString::to_string).collect();
     assert!(
         text_named.contains("audio languages: English"),

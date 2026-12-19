@@ -4,9 +4,9 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, NaiveDateTime, Utc};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
+use time::{OffsetDateTime, UtcDateTime, format_description::well_known::Rfc2822};
 use url::Url;
 
 use super::{Episode, ShowSchedule};
@@ -41,32 +41,28 @@ impl std::error::Error for AirdatesError {}
 const MAX_RETRY_AFTER_SECS: u64 = 30;
 const OPTIONAL_AIRDATES_DEADLINE: Duration = Duration::from_secs(5);
 
-fn parse_http_date(raw: &str) -> Option<DateTime<Utc>> {
-    if let Ok(dt) = DateTime::parse_from_rfc2822(raw) {
-        return Some(dt.to_utc());
+fn parse_http_date(raw: &str) -> Option<UtcDateTime> {
+    // RFC 9110 §5.6.7, including RFC 850 and ANSI C asctime.
+    if let Ok(date) = httpdate::parse_http_date(raw) {
+        return Some(date.into());
     }
-    // RFC 9110 §5.6.7 obsolete HTTP-date formats (RFC 850 and ANSI C asctime).
-    for fmt in ["%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(raw, fmt) {
-            return Some(naive.and_utc());
-        }
-    }
-    None
+    // Also accept the numeric offsets understood by the old RFC 2822 parser.
+    OffsetDateTime::parse(raw, &Rfc2822).ok()?.checked_to_utc()
 }
 
-fn parse_retry_after_value(raw: &str, now: DateTime<Utc>) -> Option<Duration> {
+fn parse_retry_after_value(raw: &str, now: UtcDateTime) -> Option<Duration> {
     let raw = raw.trim();
     if let Ok(secs) = raw.parse::<u64>() {
         return Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
     }
     let until = parse_http_date(raw)?;
-    let wait = (until - now).to_std().unwrap_or(Duration::ZERO);
+    let wait = Duration::try_from(until - now).unwrap_or_default();
     Some(wait.min(Duration::from_secs(MAX_RETRY_AFTER_SECS)))
 }
 
 fn parse_retry_after(response: &reqwest::Response) -> Option<Duration> {
     let raw = response.headers().get("retry-after")?.to_str().ok()?;
-    parse_retry_after_value(raw, Utc::now())
+    parse_retry_after_value(raw, UtcDateTime::now())
 }
 
 async fn request(
@@ -254,9 +250,7 @@ mod tests {
 
     #[test]
     fn retry_after_parses_delay_seconds_and_http_dates_bounded() {
-        let now = DateTime::parse_from_rfc2822("Thu, 10 Dec 2026 19:00:00 GMT")
-            .unwrap()
-            .to_utc();
+        let now = time::macros::utc_datetime!(2026-12-10 19:00);
         assert_eq!(
             parse_retry_after_value("12", now),
             Some(Duration::from_secs(12))
@@ -281,6 +275,15 @@ mod tests {
             parse_retry_after_value("Thursday, 10-Dec-26 19:00:15 GMT", now),
             Some(Duration::from_secs(15))
         );
+        for date in [
+            "Thu Dec 10 19:00:15 2026",
+            "Thu, 10 Dec 2026 20:00:15 +0100",
+        ] {
+            assert_eq!(
+                parse_retry_after_value(date, now),
+                Some(Duration::from_secs(15))
+            );
+        }
         assert_eq!(parse_retry_after_value("not-a-delay", now), None);
     }
 }

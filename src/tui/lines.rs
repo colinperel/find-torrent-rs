@@ -25,12 +25,12 @@ use crate::{
     results::Suspicion,
     titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
 };
-use chrono::{DateTime, Utc};
 use ratatui::{
     style::Color,
     text::{Line, Span},
 };
 use std::{ops::Range, path::Path, time::Duration};
+use time::UtcDateTime;
 
 const APP_NAME: &str = "find-torrent";
 
@@ -595,7 +595,7 @@ pub fn details_text(
     library_match: Option<&str>,
     suspect: Option<&Suspicion>,
     width: usize,
-    now: DateTime<Utc>,
+    now: UtcDateTime,
 ) -> Vec<Line<'static>> {
     const QUALITY_LABEL: &str = "quality   ";
     const HASH_LABEL: &str = "infohash  ";
@@ -659,7 +659,7 @@ pub fn details_text(
     if let Some(published) = release.published {
         context.push(format!(
             "published {} ({} ago)",
-            published.date_naive(),
+            published.date(),
             human_age(Some(published), now)
         ));
     }
