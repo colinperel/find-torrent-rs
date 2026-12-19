@@ -20,6 +20,8 @@ Rust library internals are not stable automation interfaces.
   with `--allow-incomplete`. Remove that flag before rolling back; older
   executables can grab from partial results without it. No JSON fields or
   stored state formats changed.
+- `--all-languages` and `--hide-suspect` let you reverse the corresponding
+  audio and suspect filters for one run without editing TOML.
 - Malformed selections and noninteractive grabs lacking `--yes` now fail
   before configuration or network access. A valid position outside the
   displayed range still depends on the search.

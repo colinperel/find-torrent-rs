@@ -11,6 +11,28 @@ fn parse<const N: usize>(args: [&str; N]) -> Result<Arguments, clap::Error> {
 }
 
 #[test]
+fn explicit_filter_switches_override_toml_in_either_direction() {
+    let defaults = ConfigDefaults {
+        english_only: Some(true),
+        hide_suspect: Some(false),
+        ..Default::default()
+    };
+    for mode in ["--list-only", "--tui"] {
+        let launch = parse(["film", mode, "--all-languages", "--hide-suspect"])
+            .unwrap()
+            .resolve_filters(&defaults);
+        assert!(!launch.filters.english_only && launch.filters.hide_suspect);
+    }
+    for (first, second) in [
+        ("--english-only", "--all-languages"),
+        ("--include-suspect", "--hide-suspect"),
+    ] {
+        assert!(parse(["film", first, second]).is_err());
+        assert!(parse(["--doctor", second]).is_err());
+    }
+}
+
+#[test]
 fn accepts_short_flags_before_and_after_trimmed_query_terms() {
     let args = parse([
         "-i",

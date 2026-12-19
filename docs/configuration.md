@@ -95,7 +95,10 @@ movie_min_2160p = "8GiB"
 
 `prefer_english` puts known non-English-only audio last in automatic search
 sorts, not browse or explicit sorts. It does not override `english_only`;
-set that filter to false to see those rows in fullscreen.
+set that filter to false or use `--all-languages` to see those rows in
+fullscreen. `--english-only` does the reverse. Likewise `--hide-suspect`
+and `--include-suspect` override `hide_suspect` for one run. JSON still
+includes suspect results with their reasons.
 
 The remaining settings affect quality sort only, including explicit
 `--sort quality`. List preferred labels first, without duplicates (case

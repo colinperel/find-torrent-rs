@@ -93,13 +93,21 @@ pub struct Arguments {
     pub kind: Option<KindFilter>,
 
     /// Hide releases tagged with only non-English audio (unknown audio stays).
-    #[arg(long, action = ArgAction::SetTrue)]
-    pub english_only: Option<bool>,
+    #[arg(long, conflicts_with = "all_languages")]
+    english_only: bool,
+
+    /// Include all audio languages even if english_only is set.
+    #[arg(long)]
+    all_languages: bool,
 
     /// Show and allow grabbing likely fakes, which are hidden by default.
     /// JSON always includes them with a suspect reason.
-    #[arg(long, action = ArgAction::SetTrue)]
-    pub include_suspect: Option<bool>,
+    #[arg(long, conflicts_with = "hide_suspect")]
+    include_suspect: bool,
+
+    /// Hide suspect releases even if disabled in config (except in JSON).
+    #[arg(long)]
+    hide_suspect: bool,
 
     /// Skip confirmation for an explicit --grab or --grab-top action.
     #[arg(short = 'y', long = "yes")]
@@ -147,8 +155,10 @@ impl Arguments {
                 resolution: self.resolution.clone(),
                 protocol_filter: self.protocol_filter,
                 sort_order: self.sort_order,
-                english_only: self.english_only,
-                hide_suspect: self.include_suspect.map(|include| !include),
+                english_only: (self.english_only || self.all_languages)
+                    .then_some(self.english_only),
+                hide_suspect: (self.hide_suspect || self.include_suspect)
+                    .then_some(self.hide_suspect),
                 categories: self.categories.clone(),
                 ..ConfigDefaults::default()
             },
@@ -175,18 +185,18 @@ fn kind_parser() -> impl TypedValueParser<Value = KindFilter> {
 }
 
 const HELP_EPILOG: &str = "Examples:
-  find-torrent ubuntu 24.04 server
-  find-torrent debian 12 netinst -s 20 -S 10
-  find-torrent big buck bunny --indexer archive --grab 1
-  find-torrent fedora workstation --grab-top --yes
+  find-torrent big buck bunny --list-only
+  find-torrent ubuntu server --include-suspect --list-only
+  find-torrent big buck bunny --grab 1
   find-torrent arch linux --categories apps --json | jq
   find-torrent --browse -c movies
   find-torrent --browse -c tv -s 50 --list-only
 
 Exit codes:
   0  success (results shown, or every requested grab succeeded)
-  1  no results, cancelled confirmation, or a grab failed
-  2  usage or configuration error";
+  1  no results, operational error, or a requested grab cancelled or failed
+  2  usage or configuration error
+  141  broken output pipe during a requested grab";
 
 fn command() -> Command {
     let config_path = default_config_path().map_or_else(
@@ -220,7 +230,7 @@ fn command() -> Command {
                     .value_name("QUERY")
                     .allow_negative_numbers(true)
                     .num_args(0..)
-                    .help("Search terms; quotes are optional, e.g. ubuntu 24.04"),
+                    .help("Search terms; quotes are optional, e.g. big buck bunny"),
             )
             .after_help(HELP_EPILOG),
     )
@@ -428,10 +438,6 @@ where
     args.indexer = args
         .indexer
         .map(|indexer| python_strip(&indexer).to_owned());
-    // clap's SetTrue fills in false even when the option is absent. Only a
-    // supplied flag overrides config or a mode-specific default.
-    args.english_only = args.english_only.filter(|&set| set);
-    args.include_suspect = args.include_suspect.filter(|&set| set);
 
     let wants_grab = args.wants_grab();
     let has_search_or_filter_flags = args.browse
@@ -450,8 +456,10 @@ where
         || args.sort_order.is_some()
         || args.resolution.is_some()
         || args.kind.is_some()
-        || args.english_only.is_some()
-        || args.include_suspect.is_some()
+        || args.english_only
+        || args.all_languages
+        || args.include_suspect
+        || args.hide_suspect
         || limit_explicit;
     let usage_error = if args.init_config && args.doctor {
         "--init-config cannot be combined with --doctor"

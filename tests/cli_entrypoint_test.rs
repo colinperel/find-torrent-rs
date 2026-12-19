@@ -29,7 +29,7 @@ fn help_and_version_keep_their_layout_and_never_read_settings() {
     let help = String::from_utf8(help.stdout).unwrap();
     let config = root.path().join("percent%config/find-torrent/config.toml");
     assert!(help.contains(config.to_str().unwrap()));
-    assert!(help.contains("Examples:\n  find-torrent ubuntu"));
+    assert!(help.contains("Examples:\n  find-torrent big buck bunny --list-only"));
     assert!(help.contains("Exit codes:\n  0  success"));
     let version = run(&root, &["--version"]);
     assert!(version.status.success() && version.stderr.is_empty());
