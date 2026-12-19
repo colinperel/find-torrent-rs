@@ -196,6 +196,7 @@ Exit codes:
   0  success (results shown, or every requested grab succeeded)
   1  no results, operational error, or a requested grab cancelled or failed
   2  usage or configuration error
+  130  interrupted (Ctrl-C)
   141  broken output pipe during a requested grab";
 
 fn command() -> Command {

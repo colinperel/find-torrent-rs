@@ -31,14 +31,13 @@ use crate::airdates::{
     AirdatesError, Episode, ScheduleCache, ShowSchedule, fetch_schedule_with_retry_after,
 };
 use crate::client::ProwlarrClient;
-use crate::formatting::{measure_cells, terminal_text};
+use crate::formatting::{
+    format_episode_ranges, format_ready_summary, measure_cells, terminal_text,
+};
 use crate::library::up_next::{
     CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding,
 };
-use crate::library::{
-    LibraryScan, ReleaseCoverage, Series, UpNextSearchPlan, format_episode_ranges,
-    format_ready_summary,
-};
+use crate::library::{LibraryScan, ReleaseCoverage, Series, UpNextSearchPlan};
 use crate::models::{Magnitude, category_ids};
 use crate::titles::EpisodeTarget;
 use crate::tui::dialogs::chrome::{

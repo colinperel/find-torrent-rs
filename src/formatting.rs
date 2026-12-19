@@ -13,6 +13,8 @@ mod discovery;
 mod library;
 pub use library::{StatusCache, library_counts, show_status};
 #[cfg(feature = "terminal")]
+pub(crate) use library::{format_episode_ranges, format_ready_summary};
+#[cfg(feature = "terminal")]
 mod wrap;
 
 #[cfg(feature = "terminal")]

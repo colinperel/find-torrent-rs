@@ -351,53 +351,6 @@ pub fn up_next_search_plan(ready_episodes: &[Episode]) -> Option<UpNextSearchPla
     }
 }
 
-/// Format sorted, unique episodes into compact contiguous ranges per season,
-/// e.g. `["S04E08–E10", "S05E01"]`.
-pub fn format_episode_ranges(episodes: &[Episode]) -> Vec<String> {
-    let mut ranges = Vec::new();
-    let mut iter = episodes.iter().peekable();
-    while let Some(Episode(season, first)) = iter.next() {
-        let mut numbers = vec![first];
-        while let Some(Episode(_, number)) = iter.next_if(|Episode(s, _)| s == season) {
-            numbers.push(number);
-        }
-        let mut numbers = numbers.into_iter().peekable();
-        while let Some(start) = numbers.next() {
-            let mut end = start;
-            while let Some(next) =
-                numbers.next_if(|next| end.as_biguint() + 1u32 == *next.as_biguint())
-            {
-                end = next;
-            }
-            if start == end {
-                ranges.push(format!("S{season:02}E{start:02}"));
-            } else {
-                ranges.push(format!("S{season:02}E{start:02}–E{end:02}"));
-            }
-        }
-    }
-    ranges
-}
-
-/// Human summary for all aired-but-missing frontier episodes of a running show:
-/// `S01E04` for one episode, `S04E08–E10 (3 aired)` for multiple.
-pub fn format_ready_summary(ready_episodes: &[Episode]) -> Option<String> {
-    let count = ready_episodes.len();
-    if count == 0 {
-        return None;
-    }
-    let ranges = format_episode_ranges(ready_episodes);
-    if count == 1 {
-        return ranges.into_iter().next();
-    }
-    let shown = if ranges.len() > 3 {
-        format!("{}, …", ranges[..3].join(", "))
-    } else {
-        ranges.join(", ")
-    };
-    Some(format!("{shown} ({count} aired)"))
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct EpisodeProgress {
     pub missing: BTreeSet<Episode>,
@@ -567,17 +520,15 @@ fn scan_warning(kind: &str, path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Episode, ReleaseCoverage, UpNextSearchPlan, format_episode_ranges, format_ready_summary,
-        release_coverage, release_series_tokens, up_next_search_plan,
+        Episode, ReleaseCoverage, UpNextSearchPlan, release_coverage, release_series_tokens,
+        up_next_search_plan,
     };
 
     #[test]
-    fn ready_summary_and_search_plan_handle_single_multi_and_season_pack_fallback() {
-        assert_eq!(format_ready_summary(&[]), None);
+    fn search_plan_handles_single_multi_and_season_pack_fallback() {
         assert_eq!(up_next_search_plan(&[]), None);
 
         let one = vec![Episode::new(4, 8)];
-        assert_eq!(format_ready_summary(&one).as_deref(), Some("S04E08"));
         assert_eq!(
             up_next_search_plan(&one),
             Some(UpNextSearchPlan::Episode(Episode::new(4, 8)))
@@ -585,19 +536,11 @@ mod tests {
 
         let two = vec![Episode::new(4, 8), Episode::new(4, 9)];
         assert_eq!(
-            format_ready_summary(&two).as_deref(),
-            Some("S04E08–E09 (2 aired)")
-        );
-        assert_eq!(
             up_next_search_plan(&two),
             Some(UpNextSearchPlan::Episode(Episode::new(4, 8)))
         );
 
         let three = vec![Episode::new(4, 8), Episode::new(4, 9), Episode::new(4, 10)];
-        assert_eq!(
-            format_ready_summary(&three).as_deref(),
-            Some("S04E08–E10 (3 aired)")
-        );
         assert_eq!(
             up_next_search_plan(&three),
             Some(UpNextSearchPlan::Season {
@@ -607,11 +550,6 @@ mod tests {
         );
 
         let cross = vec![Episode::new(3, 10), Episode::new(4, 1), Episode::new(4, 2)];
-        assert_eq!(format_episode_ranges(&cross), ["S03E10", "S04E01–E02"]);
-        assert_eq!(
-            format_ready_summary(&cross).as_deref(),
-            Some("S03E10, S04E01–E02 (3 aired)")
-        );
         // Only 1 episode missing in season 3 -> search exact S03E10 rather than whole S03 pack.
         assert_eq!(
             up_next_search_plan(&cross),
