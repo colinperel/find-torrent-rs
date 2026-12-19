@@ -912,8 +912,11 @@ mod tests {
         assert!(!paint_now(&searching, shown.as_ref()));
         let partial = controller.outcome().unwrap_or_else(|| unreachable!());
         assert_eq!(titles(&partial), ["A1", "A2", "C1"]);
-        assert_eq!(partial.failures.len(), 1);
-        assert_eq!((partial.target_count, partial.skipped_indexers), (3, 1));
+        assert_eq!(partial.issues.failures.len(), 1);
+        assert_eq!(
+            (partial.target_count, partial.issues.skipped_indexers),
+            (3, 1)
+        );
 
         let landed = controller.handle(SearchMessage::Completed { generation });
         assert!(

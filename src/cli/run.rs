@@ -12,10 +12,9 @@ use crate::formatting::{
     confirmation_size_fits, human_size_fits, shared_target_note, terminal_lines, terminal_text,
 };
 use crate::library::{LibraryScan, scan_libraries};
-use crate::models::{
-    GrabPlan, GrabSummary, IndexerRef, Release, Settings, invalid_rows_note, plan_grabs,
-};
+use crate::models::{GrabPlan, GrabSummary, Release, Settings, invalid_rows_note, plan_grabs};
 use crate::results::{LaunchFilters, Overlays, filter_results, suspicion};
+use crate::search::{CollectedSearch, SearchSession};
 use crate::terminal::{
     Activity, ConfirmationAction, DisplayRow, Listing, TerminalUi, displayed_seed_floor,
 };
@@ -323,18 +322,12 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
     Ok(0)
 }
 
-struct Found {
-    releases: Vec<Release>,
-    matched_indexers: Option<Vec<IndexerRef>>,
-    incomplete: bool,
-}
-
 async fn search(
     args: &Arguments,
     launch: &LaunchFilters,
     client: &ProwlarrClient,
     ui: &TerminalUi,
-) -> Result<Found> {
+) -> Result<CollectedSearch> {
     let activity = || {
         if args.browse {
             Activity::Browsing
@@ -352,17 +345,17 @@ async fn search(
     let session = ui
         .spin(
             needle.map_or_else(activity, Activity::ResolvingIndexers),
-            crate::search::SearchSession::discover(client, needle, request, None),
+            SearchSession::discover(client, needle, request, None),
         )
         .await?;
     if session.skipped_indexers() != 0 {
         ui.warning(&invalid_rows_note("indexer", session.skipped_indexers()))?;
     }
-    let (targets, answers) = ui
+    let found = ui
         .spin(activity(), session.collect())
         .await
         .map_err(Failure::Operational)?;
-    for answer in answers.failures() {
+    for answer in found.issues.failures.iter() {
         if let Some(cause) = &answer.error {
             ui.warning(&format!(
                 "indexer {} failed: {cause}",
@@ -370,19 +363,11 @@ async fn search(
             ))?;
         }
     }
-    let skipped = answers.skipped_releases();
+    let skipped = found.issues.skipped_releases;
     if skipped != 0 {
         ui.warning(&invalid_rows_note("release", skipped))?;
     }
-    Ok(Found {
-        incomplete: targets.skipped != 0 || skipped != 0 || answers.failures().next().is_some(),
-        releases: answers
-            .answers
-            .into_iter()
-            .flat_map(|a| a.releases)
-            .collect(),
-        matched_indexers: args.indexer.is_some().then_some(targets.rows),
-    })
+    Ok(found)
 }
 
 type ScheduleResult = std::result::Result<Option<ShowSchedule>, AirdatesError>;
@@ -466,7 +451,7 @@ async fn run(
         |msg| ui.warning(msg),
     )
     .await?;
-    let incomplete = found.incomplete || schedule.is_err();
+    let incomplete = found.issues.incomplete() || schedule.is_err();
     let schedule = match schedule {
         Ok(schedule) => schedule,
         Err(error) => {

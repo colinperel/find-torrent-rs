@@ -1352,8 +1352,9 @@ impl UpNext {
                     } else {
                         format!("{summary} · {} exact listings", outcome.len())
                     };
-                    if !outcome.failures.is_empty() {
-                        row.note += &format!(" · {} indexer(s) failed", outcome.failures.len());
+                    if !outcome.issues.failures.is_empty() {
+                        row.note +=
+                            &format!(" · {} indexer(s) failed", outcome.issues.failures.len());
                     }
                     if single_search && outcome.is_empty() {
                         empty_query = Some(outcome.request.query.clone());

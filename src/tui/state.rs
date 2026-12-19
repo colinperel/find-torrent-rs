@@ -16,6 +16,7 @@ use crate::models::{
 };
 use crate::python::python_strip;
 use crate::results::{LaunchFilters, Suspicion, effective_sort};
+use crate::search::SearchIssues;
 use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, TitleYear, query_kind};
 use crate::tui::presentation::AnalyzedTitle;
 
@@ -374,14 +375,11 @@ pub struct SearchOutcome {
     /// The non-empty replies, in target order.
     batches: Arc<[Batch]>,
     pub matched_indexers: Option<Arc<[IndexerRef]>>,
-    /// Indexers that failed while others answered; their rows are missing.
-    pub failures: Arc<[IndexerAnswer]>,
+    pub(crate) issues: SearchIssues,
     /// The TVmaze answer for this search's show: `None` until it lands, when
     /// no show matched, or when the query names none.
     pub schedule: Option<ShowSchedule>,
     pub airdates_failed: bool,
-    pub skipped_indexers: usize,
-    pub skipped_releases: usize,
     pub target_count: usize,
     pub other_episodes: usize,
 }
@@ -402,11 +400,9 @@ impl SearchOutcome {
             request,
             batches,
             matched_indexers: matched_indexers.map(Arc::from),
-            failures: Arc::from([]),
+            issues: SearchIssues::default(),
             schedule: None,
             airdates_failed: false,
-            skipped_indexers: 0,
-            skipped_releases: 0,
             target_count: 0,
             other_episodes: 0,
         }
@@ -452,7 +448,7 @@ impl fmt::Debug for SearchOutcome {
         f.debug_struct("SearchOutcome")
             .field("request", &self.request)
             .field("releases", &self.len())
-            .field("failures", &self.failures.len())
+            .field("failures", &self.issues.failures.len())
             .field("schedule", &self.schedule.as_ref().map(ShowSchedule::name))
             .field("airdates_failed", &self.airdates_failed)
             .finish_non_exhaustive()
@@ -600,11 +596,13 @@ impl Searching {
             request: self.request.clone(),
             batches: merged.batches.clone(),
             matched_indexers: self.matched_indexers.clone(),
-            failures: merged.failures.clone(),
+            issues: SearchIssues {
+                failures: merged.failures.clone(),
+                skipped_indexers: self.skipped_indexers,
+                skipped_releases: merged.skipped_releases(),
+            },
             target_count: merged.indexers().len(),
             other_episodes: self.other_episodes,
-            skipped_indexers: self.skipped_indexers,
-            skipped_releases: merged.skipped_releases(),
             schedule: self.schedule.clone(),
             airdates_failed: self.airdates_failed,
         })

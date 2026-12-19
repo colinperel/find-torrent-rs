@@ -485,7 +485,11 @@ pub fn search_progress(
 }
 
 pub fn search_warnings(outcome: &SearchOutcome) -> Option<Line<'static>> {
-    let mut notes: Vec<_> = outcome
+    let issues = &outcome.issues;
+    if !issues.incomplete() {
+        return None;
+    }
+    let mut notes: Vec<_> = issues
         .failures
         .iter()
         .filter_map(|answer| {
@@ -495,14 +499,16 @@ pub fn search_warnings(outcome: &SearchOutcome) -> Option<Line<'static>> {
                 .map(|err| format!("indexer {} failed: {err}", answer.indexer.name))
         })
         .collect();
-    if outcome.skipped_indexers > 0 {
-        notes.push(invalid_rows_note("indexer", outcome.skipped_indexers));
+    if issues.skipped_indexers > 0 {
+        notes.push(invalid_rows_note("indexer", issues.skipped_indexers));
     }
-    if outcome.skipped_releases > 0 {
-        notes.push(invalid_rows_note("release", outcome.skipped_releases));
+    if issues.skipped_releases > 0 {
+        notes.push(invalid_rows_note("release", issues.skipped_releases));
     }
-    (!notes.is_empty())
-        .then(|| Line::styled(format!("⚠ {}", terminal_text(&notes.join(" · "))), WARNING))
+    Some(Line::styled(
+        format!("⚠ {}", terminal_text(&notes.join(" · "))),
+        WARNING,
+    ))
 }
 
 pub fn library_status(
@@ -856,7 +862,7 @@ pub fn zero_results_text(
     let needle = filters.title_contains.trim();
     let reason = if let Some((prepared, outcome)) = model.prepared().zip(model.outcome()) {
         if prepared.received_count == 0 {
-            let failed = outcome.failures.len();
+            let failed = outcome.issues.failures.len();
             let ok = outcome.target_count.saturating_sub(failed);
             let mut scope = format!("{ok} indexer{} answered", if ok == 1 { "" } else { "s" });
             if failed > 0 {
