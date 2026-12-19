@@ -57,7 +57,7 @@ def inputs(directory, download):
             sys.exit(f"SHA-256 mismatch: {path.name}")
 
 
-def build(source, work, binary):
+def build(source, work, binary, sysroot):
     # Compile against a known GPL source, with the system library's install name.
     # DESTDIR stages only in scratch space; no host installation or library shipped.
     inputs(source, download=False)
@@ -71,11 +71,14 @@ def build(source, work, binary):
     stage = work / "stage"
     run("make", "install", f"DESTDIR={stage}", "SHLIB_LIBS=-lcurses", cwd=lib,
         stdout=subprocess.DEVNULL)
-    mappings = [f"{work}=build", f"{source}=find-torrent"]
+    mappings = [f"{work}=build", f"{source}=find-torrent", f"{sysroot}=toolchain"]
     env = dict(os.environ, CARGO_HOME=str(work / "empty-cargo"),
                FIND_TORRENT_READLINE_PREFIX=str(stage) + prefix,
                CARGO_ENCODED_RUSTFLAGS="\x1f".join(f"--remap-path-prefix={m}" for m in mappings),
                CFLAGS=" ".join(f"-ffile-prefix-map={m}" for m in mappings))
+    # Direct toolchain binaries bypass rustup. Restore its library search path
+    # so rust-objcopy can load LLVM and strip native object paths on macOS.
+    env["DYLD_FALLBACK_LIBRARY_PATH" if MAC else "LD_LIBRARY_PATH"] = str(sysroot / "lib")
     target = work / "target"
     run("cargo", "build", "--quiet", "--release", "--frozen", "--target-dir", target,
         cwd=source, env=env)
@@ -84,7 +87,7 @@ def build(source, work, binary):
 
 def privacy(data, *roots):
     markers = (b"/Users/", b"/home/", b"/var/folders/", b"/private/tmp/", b"/.cargo/registry/",
-               b"/tmp/ft-candidate-", *(os.fsencode(p) for p in roots))
+               b"/tmp/ft-candidate-", *(os.fsencode(p) + b"/" for p in roots))
     if any(marker in data for marker in markers):
         sys.exit("Private path in final candidate; inspect locally, do not distribute")
 
@@ -229,7 +232,8 @@ def package(work, destination, sysroot, home):
     shutil.copy(source / "docs/binaries.md", bundle / "README.md")
     shutil.copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", bundle)
     binary = bundle / "find-torrent"
-    build(source, work, binary)
+    build(source, work, binary, sysroot)
+    privacy(binary.read_bytes(), ROOT, work, home, sysroot)
     provenance = dict(commit=commit, version=version, target=target, rustc=output("rustc", "-vV"),
                       cargo=output("cargo", "-V"), cc=output("cc", "--version").splitlines()[0],
                       inputs=INPUTS, lock_sha256=digest(source / "Cargo.lock"),
@@ -278,7 +282,7 @@ def main():
         os.environ.clear()
         os.environ.update(PATH=path, HOME=str(work), CARGO_HOME=str(work / "cargo"), LC_ALL="C.UTF-8")
         if args.rebuild:
-            build(ROOT, work, destination)
+            build(ROOT, work, destination, sysroot)
             privacy(destination.read_bytes(), ROOT, work, home, sysroot)
         else:
             package(work, destination, sysroot, home)
