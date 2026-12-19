@@ -313,7 +313,7 @@ impl RowModel {
     /// Re-rank and re-narrow `outcome`: local, never a request.
     ///
     /// Without an explicit `--show` or `+`/`-` cap (`show_manual`), every
-    /// filtered encode group up to [`SHOW_CEILING`] is kept and scrolled.
+    /// filtered encode group up to `SHOW_CEILING` is kept and scrolled.
     pub fn derive(&mut self, outcome: Option<SearchOutcome>, filters: &TuiFilters) {
         let same = match (&self.outcome, &outcome) {
             (Some(old), Some(new)) => old.same_listings(new),

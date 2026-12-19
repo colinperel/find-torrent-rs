@@ -463,7 +463,7 @@ impl fmt::Debug for SearchOutcome {
 ///
 /// The client's [`MergedSearch`] orders the replies (its answers keep only
 /// their indexer, error and skip count here); each reply's listings move
-/// into a shared [`Batch`] once, so a reply costs one pointer per earlier
+/// into a shared `Batch` once, so a reply costs one pointer per earlier
 /// non-empty reply and an empty or failed reply leaves the snapshot as is.
 #[derive(Clone)]
 pub struct StreamedSearch {
