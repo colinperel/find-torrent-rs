@@ -105,6 +105,11 @@ pub struct Arguments {
     #[arg(short = 'y', long = "yes")]
     pub assume_yes: bool,
 
+    /// With --yes and --grab or --grab-top, accept incomplete search results
+    /// after indexer failures, skipped rows, or a failed TVmaze air-date check.
+    #[arg(long)]
+    pub allow_incomplete: bool,
+
     /// Emit credential-safe JSON instead of a table.
     #[arg(short = 'j', long = "json")]
     pub json_output: bool,
@@ -434,6 +439,7 @@ where
         || wants_grab
         || args.list_only
         || args.assume_yes
+        || args.allow_incomplete
         || args.json_output
         || args.indexer.is_some()
         || args.categories.is_some()
@@ -474,24 +480,70 @@ where
         "--tui selects and confirms interactively, so it cannot be combined with --grab, --grab-top, --list-only, --yes or --json"
     } else if args.json_output && wants_grab {
         "--json cannot be combined with --grab or --grab-top"
+    } else if args.allow_incomplete && (!args.assume_yes || !wants_grab) {
+        "--allow-incomplete requires --yes with --grab or --grab-top"
     } else if args.assume_yes && !wants_grab {
         "--yes requires --grab or --grab-top"
     } else {
+        if let Some(spec) = &args.grab_spec {
+            selection_syntax(spec).map_err(|error| {
+                command.error(
+                    ErrorKind::ValueValidation,
+                    format!("invalid --grab: {error}"),
+                )
+            })?;
+        }
         return Ok(args);
     };
     Err(command.error(ErrorKind::ArgumentConflict, usage_error))
 }
 
-/// Parse one-based displayed-row numbers into distinct indices in input order.
-/// `count` is the actual number of displayed rows, not the requested cap.
-pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
+enum Selection {
+    All,
+    Ranges(Vec<(String, String)>),
+}
+
+/// Validate one-based syntax without expanding ranges or assuming a row count.
+fn selection_syntax(spec: &str) -> Result<Selection, String> {
     if matches!(
         python_strip(spec).to_ascii_lowercase().as_str(),
         "all" | "a" | "*"
     ) {
-        return Ok((0..count).collect());
+        return Ok(Selection::All);
     }
 
+    let mut ranges = Vec::new();
+    for part in split_nonempty_csv(spec, "selection")? {
+        let (low, high) = if let Some((low, high)) = part.split_once('-') {
+            let endpoint = |text| {
+                python_int_text(text).ok_or_else(|| format!("bad range: {}", python_repr(part)))
+            };
+            let (low, high) = (endpoint(low)?, endpoint(high)?);
+            // The first '-' is the delimiter, so a valid low cannot be negative.
+            // Normalized decimal strings compare exactly even far beyond usize.
+            if high.starts_with('-') || (low.len(), &low) > (high.len(), &high) {
+                return Err(format!("reversed range: {}", python_repr(part)));
+            }
+            (low, high)
+        } else {
+            let number =
+                python_int_text(part).ok_or_else(|| format!("bad value: {}", python_repr(part)))?;
+            (number.clone(), number)
+        };
+        if low == "0" {
+            return Err("result 0 is out of range (numbering starts at 1)".into());
+        }
+        ranges.push((low, high));
+    }
+    Ok(Selection::Ranges(ranges))
+}
+
+/// Parse one-based displayed-row numbers into distinct indices in input order.
+/// `count` is the actual number of displayed rows, not the requested cap.
+pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
+    let Selection::Ranges(ranges) = selection_syntax(spec)? else {
+        return Ok((0..count).collect());
+    };
     let check = |number: &str| {
         number
             .parse::<usize>()
@@ -502,24 +554,8 @@ pub fn parse_selection(spec: &str, count: usize) -> Result<Vec<usize>, String> {
     };
     let mut seen = HashSet::new();
     let mut selected = Vec::new();
-    for part in split_nonempty_csv(spec, "selection")? {
-        let range = if let Some((low, high)) = part.split_once('-') {
-            let endpoint = |text| {
-                python_int_text(text).ok_or_else(|| format!("bad range: {}", python_repr(part)))
-            };
-            let (low, high) = (endpoint(low)?, endpoint(high)?);
-            // The first '-' is the delimiter, so a valid low cannot be negative.
-            // Normalized decimal strings compare exactly even far beyond usize.
-            if high.starts_with('-') || (low.len(), &low) > (high.len(), &high) {
-                return Err(format!("reversed range: {}", python_repr(part)));
-            }
-            check(&low)?..=check(&high)?
-        } else {
-            let number =
-                python_int_text(part).ok_or_else(|| format!("bad value: {}", python_repr(part)))?;
-            let index = check(&number)?;
-            index..=index
-        };
+    for (low, high) in ranges {
+        let range = check(&low)?..=check(&high)?;
         selected.extend(range.filter(|&index| seen.insert(index)));
     }
     Ok(selected)

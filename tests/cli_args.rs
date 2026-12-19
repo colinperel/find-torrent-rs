@@ -111,9 +111,10 @@ fn accepts_long_flags_and_action_modes() {
         parse(["film", "--show=1", "--show=2"]).unwrap().show,
         Some(2.into())
     );
-    let empty_grab = parse(["film", "--grab", "", "--yes"]).unwrap();
-    assert!(empty_grab.wants_grab());
-    assert!(parse_selection(empty_grab.grab_spec.as_deref().unwrap(), 2).is_err());
+    let huge = "9".repeat(100);
+    for spec in ["all", " +０_２, ٤-５, 4", &format!("1-{huge}")] {
+        assert!(parse(["film", "--grab", spec, "--yes", "--allow-incomplete"]).is_ok());
+    }
 }
 
 #[test]
@@ -137,6 +138,12 @@ fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
             "--json cannot be combined",
         ),
         (&["film", "--yes"], "--yes requires --grab or --grab-top"),
+        (&["film", "--grab-top", "--allow-incomplete"], "--yes"),
+        (&["film", "--yes", "--allow-incomplete"], "--grab"),
+        (&["film", "--list-only", "--allow-incomplete"], "--yes"),
+        (&["film", "--grab", "", "--yes"], "empty item"),
+        (&["film", "--grab", "0-2"], "out of range"),
+        (&["film", "--grab", "1-0"], "reversed range"),
         (
             &["--tui", "--grab", ""],
             "--tui selects and confirms interactively",
@@ -378,10 +385,8 @@ fn negative_numbers_are_values_and_query_words_stay_together() {
             parse(["q", "--indexer", word]).unwrap().indexer.as_deref(),
             Some(word)
         );
-        assert_eq!(
-            parse(["q", "--grab", word]).unwrap().grab_spec.as_deref(),
-            Some(word)
-        );
+        let error = parse(["q", "--grab", word]).unwrap_err();
+        assert!(error.to_string().contains("bad range"), "{word}: {error}");
     }
     assert_eq!(
         parse(["q", "--min-seeders", "-０"]).unwrap().min_seeders,
@@ -395,13 +400,6 @@ fn negative_numbers_are_values_and_query_words_stay_together() {
     assert_eq!(parse(["--no-color", "q", "--"]).unwrap().query, "q");
     assert_eq!(parse(["q", "--", "--"]).unwrap().query, "q --");
     assert_eq!(parse(["film", "--", "-x"]).unwrap().query, "film -x");
-    assert_eq!(
-        parse(["film", "--grab", "-1"])
-            .unwrap()
-            .grab_spec
-            .as_deref(),
-        Some("-1")
-    );
     assert_eq!(
         parse(["--indexer", "-1", "film"])
             .unwrap()

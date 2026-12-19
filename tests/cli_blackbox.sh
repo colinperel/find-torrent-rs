@@ -402,12 +402,12 @@ assert "intake reports both skipped counts, forwards the per-indexer limit and o
     && grep -q 'indexerIds=1&limit=7&query=mixed-intake' '${REQLOG}' \
     && ! grep -q 'fixture-private\|fixture-named-target' '${WORK}/out' '${WORK}/err'"
 : > "${REQLOG}"
-TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --show 2 --grab-top --yes </dev/null; rc=$?
-assert "--grab-top --yes sends only the first grabbable displayed row, never an untitled or wrong-indexer target" \
+TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --show 2 --grab-top --yes --allow-incomplete </dev/null; rc=$?
+assert "--allow-incomplete sends only the first grabbable displayed row, never an untitled or wrong-indexer target" \
   python3 -c 'import json,sys; assert sys.argv[2] == "0"; assert [json.loads(line.split("\t", 2)[2]) for line in open(sys.argv[1]) if line.startswith("POST\t")] == [{"guid": "https://tracker.invalid/download?passkey=fixture-named-target", "indexerId": 1}]' "${REQLOG}" "${rc}"
 : > "${REQLOG}"
-TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --show 1 --grab-top --yes </dev/null; rc=$?
-assert "--grab-top --yes cannot use a grabbable row beyond the displayed cap" \
+TEST_SERVER_BASE=/intake run_ft mixed-intake --indexer pirate --sort prowlarr --show 1 --grab-top --yes --allow-incomplete </dev/null; rc=$?
+assert "--allow-incomplete cannot use a grabbable row beyond the displayed cap" \
   bash -c "[[ ${rc} -eq 1 ]] && grep -q 'no displayed release can be grabbed' '${WORK}/err' && ! grep -q '^POST' '${REQLOG}'"
 
 : > "${REQLOG}"
@@ -1603,15 +1603,15 @@ import json, sys
 rows = {r['infoHash']: r['suspect'] for r in json.load(open(sys.argv[1]))}
 sys.exit(0 if rows['MS05'] is None and rows['VQ03'] is None else 1)\" '${WORK}/out'"
 
-# A failed lookup skips only the air-date check, silently.
+# A failed lookup skips only the air-date check and warns on stderr.
 run_ft "Outage Show S01E05" --json --show 30 </dev/null; rc=$?
 assert "suspect: a TVmaze failure keeps the search and the archive check" \
   bash -c "[[ ${rc} -eq 0 ]] && python3 -c \"
 import json, sys
 rows = {r['infoHash']: r['suspect'] for r in json.load(open(sys.argv[1]))}
 sys.exit(0 if rows['OS05'] is None and rows['VQ01'] == 'archive' else 1)\" '${WORK}/out'"
-assert "suspect: a TVmaze failure prints nothing" \
-  bash -c "[[ ! -s '${WORK}/err' ]]"
+assert "suspect: a TVmaze failure warns that the air-date check was skipped" \
+  grep -q 'warning:.*TVmaze.*air-date' "${WORK}/err"
 
 # airdates = false in config.toml sends nothing to TVmaze; the archive-token
 # check still flags, and the 2999 episode is no longer called unaired.

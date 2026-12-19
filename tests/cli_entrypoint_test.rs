@@ -134,6 +134,189 @@ fn search_command(root: &TempDir, fake: &server::Server) -> Command {
     cmd
 }
 
+async fn execute(mut cmd: Command, args: &[&str]) -> Output {
+    cmd.args(args);
+    tokio::task::spawn_blocking(move || cmd.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[derive(Clone, Copy)]
+enum SearchFault {
+    None,
+    IndexerFailure,
+    InvalidIndexer,
+    InvalidRelease,
+    AirDates,
+}
+
+async fn grab_server(fault: SearchFault) -> (server::Server, Arc<Mutex<Vec<String>>>) {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let recorded = requests.clone();
+    let fake = server::Server::start(Router::new().fallback(move |req: axum::extract::Request| {
+        let request = format!("{} {}", req.method(), req.uri().path());
+        recorded.lock().unwrap().push(request.clone());
+        async move {
+            let upstream_failure = (StatusCode::BAD_GATEWAY, "private-upstream-body");
+            let mut rows = Vec::new();
+            match request.as_str() {
+                "GET /api/v1/indexer" => {
+                    rows.push(json!({"id": 1, "name": "fixture", "enable": true}));
+                    match fault {
+                        SearchFault::IndexerFailure => {
+                            rows.push(json!({"id": 2, "name": "broken", "enable": true}))
+                        }
+                        SearchFault::InvalidIndexer => rows.push(Value::Null),
+                        _ => {}
+                    }
+                }
+                "GET /api/v1/search" => {
+                    if req.uri().query().unwrap().contains("indexerIds=2") {
+                        return Err(upstream_failure);
+                    }
+                    rows.push(
+                        json!({"title":"Example.S01E01", "protocol":"torrent", "seeders":11,
+                                     "guid":"synthetic", "indexerId":1}),
+                    );
+                    if matches!(fault, SearchFault::InvalidRelease) {
+                        rows.push(Value::Null);
+                    }
+                }
+                "GET /singlesearch/shows" if matches!(fault, SearchFault::AirDates) => {
+                    return Err(upstream_failure);
+                }
+                "POST /api/v1/search" => {}
+                _ => return Err((StatusCode::NOT_FOUND, "no match")),
+            }
+            Ok(Json(rows))
+        }
+    }))
+    .await;
+    (fake, requests)
+}
+
+#[tokio::test]
+async fn invalid_grabs_do_not_contact_either_service() {
+    let root = TempDir::new().unwrap();
+    let (fake, requests) = grab_server(SearchFault::None).await;
+    let query = "Example S01E01";
+    for spec in ["", "  ", "1,,2", "x", "1-", "0", "+０-2", "3-2", "99,0"] {
+        let args = [query, "--grab", spec, "--yes"];
+        // A missing configuration must not hide the syntax error.
+        let unconfigured = run(&root, &args);
+        assert_eq!(unconfigured.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&unconfigured.stderr).contains("--grab"));
+        let configured = execute(search_command(&root, &fake), &args).await;
+        assert_eq!(configured.status.code(), Some(2), "{spec}");
+    }
+    for args in [
+        &[query, "--grab-top"][..],
+        &[query, "--grab", "1"],
+        &[query, "--allow-incomplete", "--grab-top"],
+        &[query, "--allow-incomplete", "--yes"],
+    ] {
+        let output = execute(search_command(&root, &fake), args).await;
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+    assert!(requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn incomplete_searches_require_explicit_consent_before_any_post() {
+    let root = TempDir::new().unwrap();
+    for (query, fault, warning) in [
+        ("film", SearchFault::IndexerFailure, "indexer broken failed"),
+        (
+            "film",
+            SearchFault::InvalidIndexer,
+            "skipped 1 invalid indexer row",
+        ),
+        (
+            "film",
+            SearchFault::InvalidRelease,
+            "skipped 1 invalid release row",
+        ),
+        ("Example S01E01", SearchFault::AirDates, "TVmaze"),
+        ("Example", SearchFault::AirDates, "TVmaze"),
+    ] {
+        let (fake, requests) = grab_server(fault).await;
+        for (args, code, posts) in [
+            (&[query, "--json"][..], 0, 0),
+            (&[query, "--list-only"], 0, 0),
+            (&[query, "--grab", "1", "--yes"], 1, 0),
+            (&[query, "--grab-top", "--yes"], 1, 0),
+            (&[query, "--grab-top", "--yes", "--allow-incomplete"], 0, 1),
+            (&[query, "--grab", "1", "--yes", "--allow-incomplete"], 0, 1),
+        ] {
+            requests.lock().unwrap().clear();
+            let output = execute(search_command(&root, &fake), args).await;
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+            assert!(stderr.contains(warning), "{args:?}: {stderr}");
+            assert!(!stderr.contains("private-upstream-body") && !stderr.contains(&fake.url));
+            if code == 1 {
+                assert!(stderr.contains("grab not sent") && stderr.contains("--allow-incomplete"));
+            }
+            if args.contains(&"--json") {
+                let rows: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(rows[0]["title"], "Example.S01E01");
+            }
+            let paths = requests.lock().unwrap();
+            assert_eq!(
+                paths.iter().filter(|p| p.starts_with("POST ")).count(),
+                posts,
+                "{args:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn displayed_bounds_and_missing_or_disabled_airdates_are_not_lookup_failures() {
+    let root = TempDir::new().unwrap();
+    let (fake, requests) = grab_server(SearchFault::None).await;
+    let run = async |spec: &str| {
+        execute(
+            search_command(&root, &fake),
+            &["Example", "--grab", spec, "--yes"],
+        )
+        .await
+    };
+    let output = run("2").await;
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("out of range (1-1)"));
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            "GET /api/v1/indexer",
+            "GET /api/v1/search",
+            "GET /singlesearch/shows"
+        ]
+    );
+    for enabled in [true, false] {
+        if !enabled {
+            let dir = root.path().join("config/find-torrent");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("config.toml"), "airdates = false\n").unwrap();
+        }
+        requests.lock().unwrap().clear();
+        let output = run("1").await;
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        let paths = requests.lock().unwrap();
+        assert_eq!(
+            paths.iter().any(|p| p == "GET /singlesearch/shows"),
+            enabled
+        );
+        assert_eq!(
+            paths.iter().filter(|p| *p == "POST /api/v1/search").count(),
+            1
+        );
+    }
+}
+
 #[tokio::test]
 async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
     let fake = server_with_releases(json!([null, {"title":"Visible.Film.2011","indexer":"fixture","protocol":"torrent","seeders":11}])).await;

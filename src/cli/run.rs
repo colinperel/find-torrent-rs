@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::airdates::{ShowSchedule, fetch_optional_schedule, local_today, lookup_show};
+use crate::airdates::{
+    AirdatesError, ShowSchedule, fetch_optional_schedule, local_today, lookup_show,
+};
 use crate::client::{ProwlarrClient, SearchRequest, TargetError, search_all, search_targets};
 use crate::config::{HostDefaults, default_config_path, init_config_file, load_settings};
 use crate::formatting::{
@@ -80,6 +82,13 @@ pub fn run_command(args: Arguments, host: &HostDefaults) -> u8 {
     let ui = TerminalUi::new(args.no_color, args.json_output);
     if args.init_config {
         return run_init_config(&ui);
+    }
+    if args.wants_grab() && !args.assume_yes && !ui.can_prompt() {
+        let _ = ui.error(concat!(
+            "refusing to grab without an interactive terminal; ",
+            "pass --yes with --grab or --grab-top if you mean it",
+        ));
+        return 2;
     }
     let settings = match load_settings(args.remote, host) {
         Ok(settings) => settings,
@@ -315,6 +324,7 @@ async fn run_doctor(args: &Arguments, settings: Settings, ui: &TerminalUi) -> Re
 struct Found {
     releases: Vec<Release>,
     matched_indexers: Option<Vec<IndexerRef>>,
+    incomplete: bool,
 }
 
 async fn search(
@@ -364,6 +374,7 @@ async fn search(
         ui.warning(&invalid_rows_note("release", skipped))?;
     }
     Ok(Found {
+        incomplete: targets.skipped != 0 || skipped != 0 || answers.failures().next().is_some(),
         releases: answers
             .answers
             .into_iter()
@@ -373,40 +384,31 @@ async fn search(
     })
 }
 
-async fn optional_schedule(base: Option<&url::Url>, name: Option<&str>) -> Option<ShowSchedule> {
-    fetch_optional_schedule(base?.as_str(), name?)
-        .await
-        .ok()
-        .flatten()
-}
+type ScheduleResult = std::result::Result<Option<ShowSchedule>, AirdatesError>;
 
 /// Run release search alongside an optional early TVmaze lookup, dropping any
 /// pending enrichment immediately if the search fails.
 async fn search_with_enrichment<T, F>(
     early: Option<&str>,
-    has_tvmaze: bool,
     search: impl Future<Output = Result<T>>,
-    mut fetch: impl FnMut(String) -> F,
+    fetch: Option<impl FnOnce(String) -> F>,
     late_show: impl FnOnce(&T) -> Option<String>,
-) -> Result<(T, Option<ShowSchedule>)>
+) -> Result<(T, ScheduleResult)>
 where
-    F: Future<Output = Option<ShowSchedule>>,
+    F: Future<Output = ScheduleResult>,
 {
-    let early_fut = async {
-        match early {
-            Some(name) if has_tvmaze => Ok(fetch(name.to_owned()).await),
-            _ => Ok(None),
-        }
+    let Some(fetch) = fetch else {
+        return Ok((search.await?, Ok(None)));
     };
-    let (found, schedule) = tokio::try_join!(search, early_fut)?;
+    if let Some(name) = early {
+        // A failed lookup is not a search failure: keep the rows for review.
+        return tokio::try_join!(search, async { Ok(fetch(name.to_owned()).await) });
+    }
+    let found = search.await?;
     // Only an exact episode-title match can turn a bare query into a TVmaze lookup.
-    let schedule = if early.is_none() && has_tvmaze {
-        match late_show(&found) {
-            Some(name) => fetch(name).await,
-            None => None,
-        }
-    } else {
-        schedule
+    let schedule = match late_show(&found) {
+        Some(name) => fetch(name).await,
+        None => Ok(None),
     };
     Ok((found, schedule))
 }
@@ -439,12 +441,13 @@ async fn run(
     let settings = Arc::new(settings);
     let scan_settings = Arc::clone(&settings);
     let early = lookup_show(&args.query, &[]);
-    let tvmaze_url = settings.tvmaze_url.as_ref();
+    let fetch = settings.tvmaze_url.as_ref().map(|url| {
+        move |name: String| async move { fetch_optional_schedule(url.as_str(), &name).await }
+    });
     let searching = search_with_enrichment(
         early.as_deref(),
-        tvmaze_url.is_some(),
         search(args, launch, &prowlarr, ui),
-        |name| async move { optional_schedule(tvmaze_url, Some(&name)).await },
+        fetch,
         |found| lookup_show(&args.query, &found.releases),
     );
     let ((found, schedule), library) = with_library(
@@ -453,6 +456,16 @@ async fn run(
         |msg| ui.warning(msg),
     )
     .await?;
+    let incomplete = found.incomplete || schedule.is_err();
+    let schedule = match schedule {
+        Ok(schedule) => schedule,
+        Err(error) => {
+            ui.warning(&format!(
+                "TVmaze air-date check skipped: {error}; unaired episodes may be listed"
+            ))?;
+            None
+        }
+    };
     let today = local_today();
     let flags = |r: &Release| suspicion(r, schedule.as_ref(), today);
     let mut filters = launch.filters.clone();
@@ -523,6 +536,12 @@ async fn run(
     }
     if rows.is_empty() {
         return Ok(1);
+    }
+    if args.assume_yes && incomplete && !args.allow_incomplete {
+        return Err(Failure::Operational(
+            "grab not sent: incomplete search; review the results or pass --allow-incomplete"
+                .into(),
+        ));
     }
     grab_releases(args, &settings, &rows, ui).await
 }
@@ -598,9 +617,6 @@ async fn grab_releases(
     let explicit = pending.is_some();
     if !explicit && (args.list_only || !ui.can_prompt()) {
         return Ok(0);
-    }
-    if explicit && !args.assume_yes && !ui.can_prompt() {
-        return Err(Failure::Usage("refusing to grab without an interactive terminal; pass --yes with --grab or --grab-top if you mean it".into()));
     }
     let mut explicit_round = explicit;
     let mut relist = false;
@@ -769,9 +785,8 @@ mod tests {
             Duration::from_millis(200),
             search_with_enrichment(
                 Some("Severance"),
-                true,
                 async { Err::<(), _>(Failure::Operational("prowlarr down".into())) },
-                |_| std::future::pending::<Option<ShowSchedule>>(),
+                Some(|_| std::future::pending::<ScheduleResult>()),
                 |_| None,
             ),
         )
