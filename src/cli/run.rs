@@ -427,17 +427,19 @@ where
 
 const LIBRARY_SCAN_BUDGET: Duration = Duration::from_secs(5);
 
-/// Ownership is informational in the CLI. Bound the scan from launch, not from
-/// search completion. A stalled mount can outlive the wait but cannot print.
+/// Ownership is informational in the CLI. Bound the wait from scan launch, but
+/// keep any result ready when search succeeds. Only the caller reports warnings.
 async fn with_library<T>(
     scan: impl FnOnce() -> (LibraryScan, Vec<String>) + Send + 'static,
     budget: Duration,
     search: impl Future<Output = Result<T>>,
     mut warn: impl FnMut(&str) -> io::Result<()>,
 ) -> Result<(T, LibraryScan)> {
-    let scan = tokio::time::timeout(budget, tokio::task::spawn_blocking(scan));
-    let (found, library) = tokio::try_join!(search, async { Ok(scan.await) })?;
-    let Ok(library) = library else {
+    let deadline = tokio::time::Instant::now() + budget;
+    let scan = tokio::task::spawn_blocking(scan);
+    let found = search.await?;
+    // timeout_at polls the handle first, even if search outlasted the budget.
+    let Ok(library) = tokio::time::timeout_at(deadline, scan).await else {
         warn("library scan timed out; ownership information unavailable")?;
         return Ok((found, LibraryScan::default()));
     };
@@ -787,6 +789,50 @@ mod tests {
             .expect("search failure waited for the filesystem");
         assert!(matches!(result, Err(Failure::Operational(msg)) if msg == "search failed"));
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_scan_ready_before_a_slower_search_keeps_ownership_even_past_budget() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let movies = tempfile::tempdir().unwrap();
+            std::fs::create_dir(movies.path().join("Fixture (2024)")).unwrap();
+            let (release, wait) = mpsc::channel();
+            let (finish, search) = oneshot::channel();
+            let work = with_library(
+                move || {
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    scan_libraries(&crate::library::LibraryRoots {
+                        movies_dir: Some(movies.path().to_owned()),
+                        ..Default::default()
+                    })
+                },
+                Duration::ZERO,
+                async { Ok(search.await.unwrap()) },
+                |_| panic!("a completed scan should not time out"),
+            );
+            tokio::pin!(work);
+            // Drive the launch deadline past expiry with both results withheld.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(10), &mut work)
+                    .await
+                    .is_err()
+            );
+            release.send(()).unwrap();
+            // The only blocking worker must finish the scan before this fence
+            // can run. Only then let the search finish.
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            finish.send("Fixture 2024 1080p").unwrap();
+            let (title, library) = work.await.unwrap();
+            assert_eq!(
+                library.match_title(title, None, None).as_deref(),
+                Some("Fixture (2024)")
+            );
+        });
     }
 
     #[tokio::test]
