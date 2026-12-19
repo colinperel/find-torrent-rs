@@ -1219,14 +1219,19 @@ fn a_paste_read_as_keys_never_answers() {
         // Let Readline act on the prefix first.
         std::thread::sleep(Duration::from_millis(100));
         session.send(&format!("{PASTE_START}\ry\r{PASTE_END}"));
-        std::thread::sleep(Duration::from_millis(200));
-        // If the prompt is still open, Enter answers it, and `q` leaves or
-        // cancels.
-        session.send("\r");
-        std::thread::sleep(Duration::from_millis(200));
-        session.send("q\r");
-        session.wait_for_report("an outcome", |report| !report.is_empty());
-        session.send("end\r");
+        if prefix == "\x12" {
+            // Enter after the paste accepts the original selection. Only
+            // the new confirmation prompt should receive the cancellation.
+            session.send("\r");
+            session.answer(PROCEED, 1, "q\r");
+            session.wait_for_report("cancellation", |report| !report.is_empty());
+            session.send("end\r");
+        } else {
+            // The paste itself must end the prompt. The next reader, not
+            // Readline, gets the first Enter typed after that.
+            session.wait_for_report("abandoned prompt", |report| !report.is_empty());
+            session.send("\r");
+        }
         let finished = session.finish();
         assert_eq!(
             finished.report,
