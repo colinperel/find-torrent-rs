@@ -824,6 +824,40 @@ async fn search_and_discovery_accept_bodies_that_keep_making_progress() {
 }
 
 #[tokio::test]
+async fn a_stream_of_progress_cannot_hold_an_indexer_slot_indefinitely() {
+    // Valid JSON in 30 parts. Each gap fits the idle budget, but the
+    // complete response takes much longer than an ordinary slow transfer.
+    let url = raw_server(|mut stream| async move {
+        read_request(&mut stream).await.unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n[")
+            .await
+            .unwrap();
+        for _ in 0..28 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if stream.write_all(b" ").await.is_err() {
+                return;
+            }
+        }
+        let _ = stream.write_all(b"]").await;
+    })
+    .await;
+    let result = client(&url)
+        .search(
+            "trickle",
+            &10.into(),
+            &[],
+            &[],
+            Some(Duration::from_millis(400)),
+        )
+        .await;
+    assert_eq!(
+        result.unwrap_err(),
+        format!("cannot reach Prowlarr at {} (Timeout)", origin(&url))
+    );
+}
+
+#[tokio::test]
 async fn timeout_overrides_reuse_the_connection_from_discovery_and_search() {
     let next_id = AtomicUsize::new(1);
     let url = raw_server(move |mut stream| {

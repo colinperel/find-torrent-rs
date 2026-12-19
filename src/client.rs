@@ -192,6 +192,7 @@ impl ProwlarrClient {
 
     /// One indexer-restricted (or unrestricted) search; `limit` is per request.
     /// `timeout` overrides the read budget and can shorten connect and pool waits.
+    /// A GET attempt lasts at most four read budgets, even while progressing.
     pub async fn search(
         &self,
         query: &str,
@@ -388,7 +389,12 @@ impl ProwlarrClient {
             ),
         };
         let (response, _permit) = self
-            .send(timeout, || self.request(Method::GET, url.clone()))
+            .send(timeout, || {
+                self.request(Method::GET, url.clone())
+                    .timeout(transport::transfer_budget(
+                        timeout.unwrap_or(REQUEST_TIMEOUT),
+                    ))
+            })
             .await
             .map_err(|failure| unreachable(failure.kind))?;
         if !response.status().is_success() {

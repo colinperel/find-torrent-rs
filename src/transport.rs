@@ -24,6 +24,12 @@ pub const MAX_IDLE_CONNECTIONS: usize = 20;
 /// How long an idle keep-alive connection is kept for reuse.
 pub const IDLE_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Admit slow, progressing downloads across multiple idle windows, without
+/// letting a trickling body monopolize a connection for the full search.
+pub(crate) fn transfer_budget(idle: Duration) -> Duration {
+    idle.saturating_mul(4)
+}
+
 /// A client with no attached credentials, proxies, redirects, or retries.
 ///
 /// A fixed read budget can use reqwest's native timer. A caller with variable
@@ -53,7 +59,9 @@ pub(crate) fn safe_http_client(read_timeout: Option<Duration>) -> Result<Client,
         .default_headers(headers)
         .user_agent(concat!("find-torrent/", env!("CARGO_PKG_VERSION")));
     let builder = match read_timeout {
-        Some(timeout) => builder.read_timeout(timeout),
+        Some(timeout) => builder
+            .read_timeout(timeout)
+            .timeout(transfer_budget(timeout)),
         None => builder,
     };
     builder

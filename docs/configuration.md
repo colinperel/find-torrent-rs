@@ -11,6 +11,13 @@ The default server is `http://127.0.0.1:9696/`. Use `PROWLARR_URL` to
 change it. Include the URL base if there is one. Use the final address:
 redirects and system proxies are disabled. Do not put credentials in URLs.
 
+Regular Prowlarr discovery and search requests allow 180 seconds of read
+inactivity and at most 12 minutes per GET attempt, even if bytes keep
+arriving. This is a per-request limit, not a deadline for the full search.
+A bulk TVmaze request has a five-second idle limit and a 20-second total
+limit; the optional lookup during a normal search has the shorter overall
+limit described below.
+
 Choose one credential source, in descending precedence:
 
 1. `PROWLARR_API_KEY` supplied through your environment.
