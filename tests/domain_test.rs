@@ -1,3 +1,5 @@
+#[path = "domain/identity.rs"]
+mod identity;
 #[path = "domain/ranking.rs"]
 mod ranking;
 
