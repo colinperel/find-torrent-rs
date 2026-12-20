@@ -105,10 +105,8 @@ fn standalone_is_independent_of_implicit_files_and_library_roots() {
     .unwrap();
     let settings = f.load(false);
     assert_eq!(settings.base_url.as_str(), "http://127.0.0.1:9696/");
-    assert_eq!(
-        settings.tvmaze_url.unwrap().as_str(),
-        "https://api.tvmaze.com/"
-    );
+    assert!(!settings.history && settings.history_path.is_none());
+    assert!(settings.tvmaze_url.is_none() && settings.tvmaze_cache_path.is_none());
     assert_eq!(settings.api_key, ENV_KEY);
     assert_eq!(settings.defaults, ConfigDefaults::default());
     assert_eq!(
@@ -628,7 +626,11 @@ fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
     let home = f.dir.path().join("home");
     let fallback = home.join(".config/trova");
     fs::create_dir_all(&fallback).unwrap();
-    fs::write(fallback.join("config.toml"), "[defaults]\nmin_seeders = 57").unwrap();
+    fs::write(
+        fallback.join("config.toml"),
+        "history = true\n[defaults]\nmin_seeders = 57",
+    )
+    .unwrap();
     for relative in [None, Some(""), Some("ignored/profile")] {
         for variable in ["XDG_CONFIG_HOME", "XDG_STATE_HOME"] {
             if let Some(value) = relative {
@@ -659,6 +661,7 @@ fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
     f.error(false, "XDG_CONFIG_HOME");
     let config_root = f.dir.path().join("xdg");
     let state_root = f.dir.path().join("state");
+    f.write("history = true\nairdates = true");
     f.env("XDG_CONFIG_HOME", config_root.to_str().unwrap());
     f.env("XDG_STATE_HOME", state_root.to_str().unwrap());
     assert_eq!(
@@ -965,12 +968,19 @@ fn history_and_airdates_toggles_and_top_level_schema_are_strict() {
     let history = f.dir.path().join("home/.local/state/trova/history");
     fs::create_dir_all(history.parent().unwrap()).unwrap();
     fs::write(&history, "untouched").unwrap();
-    assert!(f.load(false).history);
-    f.write("history = true");
+    f.write("airdates = true");
+    let settings = f.load(false);
+    assert!(!settings.history && settings.history_path.is_none());
     assert_eq!(
-        f.load(false).history_path.as_deref(),
-        Some(history.as_path())
+        settings.tvmaze_url.unwrap().as_str(),
+        "https://api.tvmaze.com/"
     );
+    assert!(settings.tvmaze_cache_path.is_some());
+    f.write("history = true");
+    let settings = f.load(false);
+    assert!(settings.history);
+    assert_eq!(settings.history_path.as_deref(), Some(history.as_path()));
+    assert!(settings.tvmaze_url.is_none() && settings.tvmaze_cache_path.is_none());
     f.write("history = false\nairdates = false");
     f.env(TVMAZE, "not a URL");
     let settings = f.load(false);
@@ -1142,6 +1152,7 @@ fn service_hosts_and_outer_whitespace_preserve_normal_consent() {
     f.error(false, "PROWLARR_ALLOW_INSECURE_HTTP=1");
     f.env("PROWLARR_ALLOW_INSECURE_HTTP", "1");
     assert_eq!(f.load(false).base_url.as_str(), "http://prowlarr_app/v1/");
+    f.write("airdates = true");
     f.env(TVMAZE, "\r\n http://tvmaze_fixture/v1\t");
     assert_eq!(
         f.load(false).tvmaze_url.unwrap().as_str(),
@@ -1153,6 +1164,7 @@ fn service_hosts_and_outer_whitespace_preserve_normal_consent() {
 fn valid_url_normalization_preserves_proxy_prefix_and_encoded_path() {
     let mut f = Fixture::new();
     f.env("PROWLARR_URL", " HTTP://127.0.0.1:9/prefix%20path/// ");
+    f.write("airdates = true");
     f.env(TVMAZE, "http://127.0.0.1:9");
     let settings = f.load(false);
     assert_eq!(
@@ -1233,7 +1245,11 @@ fn process_loader_accepts_native_paths_and_skips_inactive_text_and_home() {
     let (xdg, xml) = native_fixture_files(&root);
     let config = xdg.join("trova");
     fs::create_dir_all(&config).unwrap();
-    fs::write(config.join("config.toml"), "airdates = false").unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "history = true\nairdates = false",
+    )
+    .unwrap();
     fs::write(&xml, format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>")).unwrap();
     for has_home in [false, true] {
         let mut child = Command::new(std::env::current_exe().unwrap());
@@ -1341,8 +1357,8 @@ fn init_config_creates_private_starter_toml_without_overwriting() {
     let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let contents = fs::read_to_string(&created).unwrap();
-    assert!(contents.contains("history = true"));
-    assert!(contents.contains("airdates = true"));
+    assert!(contents.contains("history = false"));
+    assert!(contents.contains("airdates = false"));
     assert!(contents.contains("# api_key ="));
     assert!(contents.contains("prowlarr.example.invalid"));
     assert!(contents.contains("# hide_in_library = true"));
@@ -1355,6 +1371,8 @@ fn init_config_creates_private_starter_toml_without_overwriting() {
     env.insert("PROWLARR_API_KEY".into(), ENV_KEY.into());
     let loaded = load_settings_with_env(false, &HostDefaults::default(), &env).unwrap();
     assert_eq!(loaded.api_key, ENV_KEY);
+    assert!(!loaded.history && loaded.history_path.is_none());
+    assert!(loaded.tvmaze_url.is_none() && loaded.tvmaze_cache_path.is_none());
 
     // Second call refuses to overwrite and preserves existing file contents.
     fs::write(&created, "history = false\n").unwrap();

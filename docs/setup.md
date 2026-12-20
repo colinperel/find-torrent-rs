@@ -7,19 +7,18 @@ releases requires an enabled download client configured in Prowlarr.
 
 ## 1. Review privacy defaults
 
-Before your first search, note two defaults that can be turned off in
-`config.toml` (`$XDG_CONFIG_HOME/trova/config.toml`, default
-`~/.config/trova/config.toml`):
+Searches go to Prowlarr. By default, fullscreen query recall lasts only for
+the session, and trova does not contact TVmaze. To opt in, set either of
+these at the top of `$XDG_CONFIG_HOME/trova/config.toml` (default
+`~/.config/trova/config.toml`), before any tables:
 
 - `history = true` saves up to 200 recent fullscreen queries locally.
-- `airdates = true` allows TV show names to be sent to TVmaze for unaired
-  episode checks and Up Next.
+- `airdates = true` allows inferred show names to be sent to TVmaze. Without
+  it, Up Next is unavailable and even unattended grabs skip unaired-episode
+  checks.
 
-Set either to `false` in `config.toml` to opt out, even if you supply your
-Prowlarr API key via an environment variable or `config.xml` (create
-`config.toml` with `trova --init-config` or by hand if it does not
-exist yet). Disabling air dates also disables unaired-episode checks and Up
-Next. See [configuration and privacy](configuration.md) for full details.
+Existing explicit settings still apply. If you already have a configuration,
+check it before searching. See [configuration and privacy](configuration.md).
 
 ## 2. Connect to Prowlarr
 

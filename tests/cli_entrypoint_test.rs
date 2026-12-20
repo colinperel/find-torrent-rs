@@ -281,6 +281,9 @@ async fn duplicate_indexers_are_searched_once_in_discovery_order() {
 #[tokio::test]
 async fn incomplete_searches_require_explicit_consent_before_any_post() {
     let root = TempDir::new().unwrap();
+    let dir = root.path().join("config/trova");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), "airdates = true\n").unwrap();
     for (query, fault, warning) in [
         ("film", SearchFault::IndexerFailure, "indexer broken failed"),
         (
@@ -355,18 +358,12 @@ async fn displayed_bounds_and_missing_or_disabled_airdates_are_not_lookup_failur
     assert!(String::from_utf8_lossy(&output.stderr).contains("out of range (1-1)"));
     assert_eq!(
         *requests.lock().unwrap(),
-        [
-            "GET /api/v1/indexer",
-            "GET /api/v1/search",
-            "GET /singlesearch/shows"
-        ]
+        ["GET /api/v1/indexer", "GET /api/v1/search"]
     );
+    let dir = root.path().join("config/trova");
+    std::fs::create_dir_all(&dir).unwrap();
     for enabled in [true, false] {
-        if !enabled {
-            let dir = root.path().join("config/trova");
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("config.toml"), "airdates = false\n").unwrap();
-        }
+        std::fs::write(dir.join("config.toml"), format!("airdates = {enabled}\n")).unwrap();
         requests.lock().unwrap().clear();
         let output = run("1").await;
         assert_eq!(output.status.code(), Some(0));

@@ -97,12 +97,12 @@ Readline; setting `default-features = false` also avoids building
 
 ## Privacy and limitations
 
-- **Default privacy behavior:** By default, `history = true` stores up to 200
-  recent fullscreen searches under `$XDG_STATE_HOME/trova/history`, and
-  `airdates = true` can send TV show names to TVmaze for unaired-episode checks
-  and Up Next. Set `history = false` and `airdates = false` in `config.toml`
-  before searching to opt out (disabling air dates also disables unaired checks
-  and Up Next). See [configuration and privacy](docs/configuration.md).
+- **Privacy defaults:** Searches go to Prowlarr. Fullscreen query history
+  stays in memory unless you set `history = true`. TVmaze lookups are off
+  unless you set `airdates = true`, which can send inferred show names to
+  TVmaze. Without it, Up Next and unaired-episode checks are disabled,
+  including for unattended grabs. Existing explicit settings still apply.
+  See [configuration and privacy](docs/configuration.md).
 - **Network boundaries:** Neither Prowlarr nor TVmaze requests follow HTTP
   redirects or use ambient proxy environment variables. Non-loopback
   `PROWLARR_URL` endpoints require `PROWLARR_ALLOW_REMOTE=1` (and HTTPS unless

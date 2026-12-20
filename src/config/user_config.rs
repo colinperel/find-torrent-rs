@@ -46,8 +46,9 @@ pub(super) fn load_toml(path: &Path, env: &Environment<'_>) -> Result<UserConfig
         DeTable::new()
     };
 
-    let history = take(&mut config, "", "history", "a boolean", |v| v.as_bool())?.unwrap_or(true);
-    let airdates = take(&mut config, "", "airdates", "a boolean", |v| v.as_bool())?.unwrap_or(true);
+    let history = take(&mut config, "", "history", "a boolean", |v| v.as_bool())?.unwrap_or(false);
+    let airdates =
+        take(&mut config, "", "airdates", "a boolean", |v| v.as_bool())?.unwrap_or(false);
     let api_key = take_text(&mut config, "", "api_key")?.filter(|s| !s.is_empty());
     let remote_url = take_text(&mut config, "", "remote_url")?.filter(|s| !s.is_empty());
     let mut library = take_table(&mut config, "library")?;

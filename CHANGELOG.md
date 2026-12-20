@@ -14,6 +14,12 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+- **Privacy defaults:** Omitted `history` and `airdates` now default to
+  `false`, including in new starter files. Set `history = true` to keep
+  fullscreen queries across sessions. Set `airdates = true` to allow TVmaze
+  show-name lookups for Up Next and unaired-episode checks. Without those
+  checks, an unattended grab can select a previously hidden unaired release.
+  Existing settings and saved files are not changed.
 - JSON and human listings still reach stdout if stderr cannot receive a
   warning. Commands that can prompt for or submit a grab still stop.
 - Fullscreen search warnings stay with the displayed results, including

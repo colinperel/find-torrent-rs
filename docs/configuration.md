@@ -45,8 +45,8 @@ The file is `$XDG_CONFIG_HOME/trova/config.toml`, by default
 keys are errors. Put top-level keys before the tables.
 
 ```toml
-history = true
-airdates = true
+history = false
+airdates = false
 # remote_url = "https://prowlarr.example.invalid/"
 
 [library]
@@ -128,8 +128,9 @@ finished when the results arrive. Otherwise it waits only until five seconds
 from scan start, then warns and omits library annotations.
 CLI row selection is independent of these annotations.
 
-Search text goes to Prowlarr. When air dates are enabled, a TV query can
-also send a show name to TVmaze, not the full release title or Prowlarr key.
+Search text goes to Prowlarr. Both privacy settings default to `false`.
+With `airdates = true`, a TV query can also send an inferred show name to
+TVmaze, not the full release title or Prowlarr key.
 Ordinary searches allow five seconds for this optional lookup and continue
 listing results with a warning if it fails or times out. An unattended
 grab then requires [explicit consent](compatibility.md#unattended-grabs).
@@ -137,8 +138,10 @@ In Up Next (`Ctrl+N`), `r` checks
 remaining library series names with TVmaze and `R` refreshes them. Opening
 the dialog alone does not send them. Set `airdates = false` to disable
 these lookups and Up Next. This also disables checks for unaired episodes.
+A disabled check is not a lookup failure: it does not block unattended grabs.
 
-The fullscreen UI keeps the last 200 distinct queries in `history`. If the
+With `history = true`, the fullscreen UI saves the last 200 distinct
+queries in `history`. Otherwise recall is limited to the current session. If the
 snapshot exceeds 1 MiB, saving fails with a warning and the last saved file
 stays intact. Recall still works in memory. Concurrent sessions add their
 queries to the shared file, serialized through the empty `history.lock`
@@ -150,7 +153,6 @@ Up Next caches confirmed schedule lookups in `tvmaze-cache.json` for 18
 hours. If reading the cache takes longer than two seconds, the refresh
 can still show results but skips writing them to avoid overwriting existing
 entries. Both the cache and history live under `$XDG_STATE_HOME/trova/` (default
-`~/.local/state/trova/`). Set `history = false` to keep query
-recall in memory only. Disabling a feature does not erase prior files.
+`~/.local/state/trova/`). Disabling a feature does not erase prior files.
 To clear state, close all sessions and remove the corresponding file.
 Clipboard links may contain tracker passkeys; keep them private.

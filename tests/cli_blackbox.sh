@@ -1573,6 +1573,19 @@ assert "kind: explicit grabs use the filtered numbering" \
   bash -c "[[ ${rc} -eq 0 ]] && [[ \$(grep -c '^POSTVAL' '${REQLOG}') -eq 3 ]] && grep -q '^POSTVAL.*KRUN' '${REQLOG}' && ! grep -q '^POSTVAL.*KEP' '${REQLOG}'"
 
 # ── Suspect releases: archive tokens and unaired episodes ────────────────
+# Even an explicit episode and a configured TVmaze endpoint require opt-in.
+: > "${REQLOG}"
+run_ft "VisionQuest S01E05" --json --show 30 </dev/null; rc=$?
+assert "suspect: default settings send no show name and skip the unaired check" \
+  bash -c "[[ ${rc} -eq 0 ]] && ! grep -q '^TVMAZE' '${REQLOG}' \
+    && python3 -c \"
+import json, sys
+rows = {r['infoHash']: r['suspect'] for r in json.load(open(sys.argv[1]))}
+assert rows['VQ03'] is None and rows['VQ01'] == 'archive'\" '${WORK}/out'"
+
+XDG_CONFIG_HOME="${WORK}/airdates-on"
+mkdir -p "${XDG_CONFIG_HOME}/trova"
+printf 'airdates = true\n' > "${XDG_CONFIG_HOME}/trova/config.toml"
 # A bare show name is a show once a release's series equals it, so the lookup
 # starts from the rows; the fake TVmaze lists S01E05 as airing in 2999.
 : > "${REQLOG}"
@@ -1671,6 +1684,8 @@ assert "coverage: disabling airdates leaves packs unflagged" \
 TROVA_TV_DIR="" run_ft VisionQuest --list-only --show 30 </dev/null
 assert "coverage: no TV library means no show status" \
   bash -c "! grep -Eq 'library complete:|not in library ·|missing [0-9]:' '${WORK}/out'"
+
+XDG_CONFIG_HOME="${FAKEHOME}"
 
 # ── Browse: recent releases instead of a search ──────────────────────────
 # The whole feature is "send an empty query with a category", so the REQUEST
@@ -1805,4 +1820,4 @@ assert "fan-out: an abandoned search never requests the queued indexers" \
 assert "fan-out: an already-cancelled search yields no answers or requests" \
   run_cargo_test --test=client_test an_already_cancelled_fan_out_sends_nothing
 
-summary 297
+summary 298

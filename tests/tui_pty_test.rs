@@ -585,6 +585,20 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn omitted_history_keeps_queries_off_disk() {
+    let (server, _) = fixture().await;
+    let mut tui = Pty::start_with_config(&server.url, Some("success"), "");
+    tui.until("query loaded", |screen| {
+        screen.contains("witness.film.2024")
+    });
+    tui.send("q");
+    assert!(tui.wait_for_exit("quit").success());
+    let state = tui.root.path().join("state/trova");
+    assert!(!state.join("history").exists());
+    assert!(!state.join("history.lock").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quit_with_history_locked_elsewhere_restores_then_warns() {
     let (server, requests) = fixture().await;
     let mut tui = Pty::start_with_config(&server.url, None, "airdates = false\nhistory = true\n");

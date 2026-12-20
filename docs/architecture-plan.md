@@ -44,11 +44,11 @@ Use loopback services, synthetic data and temporary configuration and state.
   (`lib.rs`, `editor.rs`). Run the strict documentation check below both with
   and without `--document-private-items`. Add the public docs check and the
   terminal-only feature check to CI.
-- [ ] **1E. Decide privacy defaults explicitly.** History persists local queries;
-  air dates can send inferred show names to TVmaze. Consider opt-in, especially
-  for external lookups. Record the decision and the impact on Up Next and
-  unaired-episode checks. Keep defaults, starter configuration, tests and
-  [setup guidance](setup.md) consistent. This is a product choice, not a bug.
+- [x] **1E. Decide privacy defaults explicitly.** Both features are opt-in.
+  Without `history = true`, fullscreen query recall stays in memory. Without
+  `airdates = true`, trova sends no show names to TVmaze, disables Up Next
+  and skips unaired-episode checks, including for unattended grabs. Existing
+  explicit settings still apply. See [setup guidance](setup.md).
 
 **Exit:** the regressions are covered, checks pass, and the defaults are
 settled. Review [compatibility](compatibility.md) and document any user-visible

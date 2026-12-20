@@ -76,6 +76,14 @@ def projection(command, args, env, cwd):
 
 
 def compare(rust, oracle, root):
+    # Match the historical client's enabled schedule checks explicitly.
+    config_paths = [
+        root / "config/find-torrent/config.toml",
+        root / "config/trova/config.toml",
+    ]
+    for path in config_paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("airdates = true\n")
     movies, tv = root / "movies", root / "tv"
     (movies / "Movie (2012)").mkdir(parents=True)
     episodes = tv / "Fixture Show" / "Season 1"
@@ -200,12 +208,6 @@ def compare(rust, oracle, root):
             assert not any(kind.startswith("POST") for kind, *_ in actual_requests)
         print("Wide-ID POST matched; three unrenderable unattended grabs sent no POST in either CLI.")
 
-        config_paths = [
-            root / "config/find-torrent/config.toml",
-            root / "config/trova/config.toml",
-        ]
-        for path in config_paths:
-            path.parent.mkdir(parents=True, exist_ok=True)
         oversized = "0x" + "f" * 3600
         largest_decimal = 10**4300 - 1
         for floor, protocol, expected_status in [
