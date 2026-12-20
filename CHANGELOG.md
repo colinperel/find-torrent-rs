@@ -5,14 +5,18 @@ onward. The application version in the root Cargo manifest identifies
 the build line. For unreleased builds, include the Git revision too.
 A manifest version is not evidence of a published artifact.
 
-Use a patch increment for fixes, a minor increment for compatible features
-and a major increment for intentionally incompatible CLI, configuration or
-JSON changes. Document migrations here before release. Terminal layout and
+Before 1.0, use a patch increment for fixes and compatible features, and
+a minor increment for intentionally incompatible CLI, configuration or
+JSON changes. From 1.0 onward, use a patch increment for fixes, a minor
+increment for compatible features and a major increment for breaking
+changes. Document migrations here before release. Terminal layout and
 Rust library internals are not stable automation interfaces.
 
-## 3.0.0 — 2026-12-19
+## 0.1.0 — 2026-12-19
 
-### Migration from 2.x
+First public source-only release.
+
+### Differences from earlier private builds
 
 - **Breaking:** `--yes` refuses to grab from incomplete results by default.
   Handle exit 1 without assuming a request was sent. After upgrading the

@@ -14,15 +14,15 @@ fixtures, not an authority on ranking or terminal design.
 
 ## Unattended grabs
 
-Starting with 3.0, `--grab SPEC --yes` and `--grab-top --yes` refuse
-incomplete results by default (exit 1, no submission). This covers failed
-indexers, invalid rows skipped in discovery or search, and failures of a
-requested schedule check. A disabled lookup or a valid no-match response
-is not a failure. Listings still use the available data with warnings on
-stderr. For a deliberate best-effort selection use `--allow-incomplete`
-with the explicit unattended action. It does not relax normal eligibility
-checks or retry uncertain submissions. Check Prowlarr before retrying a
-failed batch: exit 1 alone does **not** prove nothing was submitted.
+`--grab SPEC --yes` and `--grab-top --yes` refuse incomplete results by
+default (exit 1, no submission). This covers failed indexers, invalid
+rows skipped in discovery or search, and failures of a requested schedule
+check. A disabled lookup or a valid no-match response is not a failure.
+Listings still use the available data with warnings on stderr. For a
+deliberate best-effort selection use `--allow-incomplete` with the
+explicit unattended action. It does not relax normal eligibility checks
+or retry uncertain submissions. Check Prowlarr before retrying a failed
+batch: exit 1 alone does **not** prove nothing was submitted.
 
 ## JSON output
 
