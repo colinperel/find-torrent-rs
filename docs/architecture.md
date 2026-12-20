@@ -57,6 +57,36 @@ same Prowlarr client and domain rules.
    reviews a fixed selection, not whatever later occupies those positions.
    A request with an unknown outcome isn't retried automatically.
 
+## Fullscreen state and redraws
+
+The [results view](../src/tui/app/results.rs) owns the displayed rows, picks,
+fold choices, cursor and scroll position. The search controller can be ahead
+of that view while streamed replies wait for the next draw. A replacement
+saves the view once, keyed to the completed search generation. Cancelling
+or dismissing a failure reapplies its choices to the restored response,
+including any late schedule, then locates the cursor by identity. Finishing
+a grab clears its picks from both the current and saved views.
+
+A filter or result change produces groups and counts in one pass. A width
+change refits the table and surrounding text; a height change only needs
+the viewport measured again. Neither resize reranks listings. The screen
+derives warnings and draft prompts from the displayed response and controls,
+separately from action feedback and expiring notices.
+
+Up Next separates [schedule checks](../src/library/up_next/schedules.rs)
+from the [ready-show search queue](../src/tui/up_next/queue.rs). Opening
+the dialog can load cached schedules but does not start network checks.
+Explicit checks reuse a dedicated TVmaze connection pool without Prowlarr
+credentials. Cancellation interrupts a request or retry delay and still
+allows completed lookups to be saved. The queue resolves each target at
+launch and rechecks the active target after a grab.
+
+A [grab batch](../src/tui/grabbing.rs) tracks each confirmed target from
+queued to sending to success or failure. Unclaimed rows finish as not sent;
+a worker interrupted while sending leaves an unknown outcome. On exit the
+terminal is restored before waiting for confirmed work and printing its
+report.
+
 ## Resource limits
 
 Each JSON response is limited to 8 MiB both on the wire and after

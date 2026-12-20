@@ -24,6 +24,10 @@ Rust library internals are not stable automation interfaces.
   warning. Commands that can prompt for or submit a grab still stop.
 - Fullscreen search warnings stay with the displayed results, including
   after cancelling or dismissing a failed replacement search.
+- Resizing fullscreen results no longer reranks listings or switches
+  between mirrors of the same release.
+- If a fullscreen grab worker stops mid-request, the report now marks
+  that outcome as unknown, not unsent. Check Prowlarr history before retrying.
 - Search each enabled indexer ID once. Conflicting names or enabled states
   exclude that ID and make the search incomplete.
 

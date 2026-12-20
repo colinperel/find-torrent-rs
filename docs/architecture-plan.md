@@ -75,17 +75,17 @@ and tests through both frontends. Keep domain code independent of terminals.
 
 ## 3. Simplify fullscreen state and redraws
 
-- [ ] Give displayed results, selection, expansion and restoration one owner.
+- [x] Give displayed results, selection, expansion and restoration one owner.
   Return derived rows and counts together. Keep notifications separate from
   persistent conditions. Test restoration and selection across reordered replies.
-- [ ] Separate result changes, width changes and viewport changes. A height-only
+- [x] Separate result changes, width changes and viewport changes. A height-only
   resize should not rerun filtering or sorting. Verify with a focused test and
   compare repeated `just bench` runs on the same machine. The benchmark measures
   CPU work, not terminal paint or interactive latency.
-- [ ] Move Up Next scheduling, retries, queueing and persistence out of the
+- [x] Move Up Next scheduling, retries, queueing and persistence out of the
   dialog. Reuse a dedicated TVmaze client. Exercise cancellation, rate limits
   and cache behavior with loopback fixtures.
-- [ ] Make per-row grab states explicit. Preserve the confirmed target snapshot,
+- [x] Make per-row grab states explicit. Preserve the confirmed target snapshot,
   at-most-once submission per target, uncertain outcomes and terminal teardown.
 
 **Exit:** restoration, resize, cancellation and confirmed-grab tests pass without
