@@ -199,6 +199,138 @@ pub fn pack_seasons(title: &str) -> Option<(Vec<String>, BTreeSet<u32>)> {
     (!marked.is_empty()).then(|| (title_tokens(&name), marked))
 }
 
+/// Immutable browsing evidence only. Not a manifest, identity or ownership claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComparablePack {
+    pub name: String,
+    pub year: Option<u16>,
+    pub season: u32,
+    pub extras: bool,
+}
+
+pattern!(EXTRAS: regex = r"(?i)\s+\+\s+extras\s*\z");
+pattern!(PACK_MARKER: regex = r"(?i)\A(?:season[ ._-]*|s)([0-9]{1,2})\b");
+pattern!(RELEASE_GROUP: regex = r"\A-[A-Z][A-Z0-9]{0,19}\z");
+
+pub(crate) fn comparable_pack(raw: &str, tokens: &[super::QualityToken]) -> Option<ComparablePack> {
+    if parsed_title(raw).len() != raw.len() {
+        return None;
+    }
+    let extras = EXTRAS.find(raw);
+    let title = &raw[..extras.map_or(raw.len(), |m| m.start())];
+    let (_, seasons) = pack_seasons(title)?;
+    let season = query_season(title)?;
+    if season == 0 || seasons.len() != 1 {
+        return None;
+    }
+    let probe = title.replace('_', " ");
+    let start = SEASON_CHAIN.find(&probe).ok()??.start();
+    let prefix = probe[..start].trim_matches([' ', '.', '-']);
+    let (name, year) = match super::TitleYear::split(prefix) {
+        Some((super::TitleYear(name, year), "")) if prefix.ends_with([')', ']']) => {
+            (name, Some(year))
+        }
+        _ => (super::tokens::media_name(prefix), None),
+    };
+    if !WORD_TOKEN.is_match(&name) || COMPLETE_SERIES.is_match(prefix).ok()? {
+        return None;
+    }
+
+    // Accept an adjacent restatement (Season 3 S03), not a list, range,
+    // free-text subtitle or another title. Only consume known metadata.
+    let mut tail = &probe[start..];
+    for _ in 0..2 {
+        let Some(marker) = PACK_MARKER.captures(tail) else {
+            break;
+        };
+        if decimal(&marker[1])? != season {
+            return None;
+        }
+        tail = tail[marker[0].len()..].trim_start_matches([' ', '.']);
+    }
+    let mut quality = false;
+    while !tail.is_empty() {
+        if quality && RELEASE_GROUP.is_match(tail) {
+            break;
+        }
+        let offset = probe.len() - tail.len();
+        if let Some(end) = tokens
+            .iter()
+            .filter(|t| t.start == offset)
+            .map(|t| t.end)
+            .max()
+        {
+            quality = true;
+            tail = probe.get(end..)?;
+        } else {
+            let word = tail.split([' ', '.', '-']).next()?;
+            if !matches!(
+                word.to_ascii_lowercase().as_str(),
+                "complete" | "eng" | "english" | "dual" | "multi"
+            ) {
+                return None;
+            }
+            tail = &tail[word.len()..];
+        }
+        tail = tail.trim_start_matches([' ', '.']);
+    }
+    Some(ComparablePack {
+        name,
+        year,
+        season,
+        extras: extras.is_some(),
+    })
+}
+
+/// A presentation key, resolved against all comparable packs before filtering.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SeasonKey {
+    pub name: String,
+    pub year: Option<u16>,
+    pub season: u32,
+}
+
+/// Missing map entries mean undated; None means multiple explicit years.
+#[derive(Default)]
+pub struct SeriesYears(std::collections::HashMap<String, Option<u16>>);
+
+impl SeriesYears {
+    pub fn collect<'a>(packs: impl Iterator<Item = &'a ComparablePack>) -> Self {
+        let mut years = Self::default();
+        for pack in packs {
+            if let Some(year) = pack.year {
+                years
+                    .0
+                    .entry(pack.name.clone())
+                    .and_modify(|prior| {
+                        if *prior != Some(year) {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(Some(year));
+            }
+        }
+        years
+    }
+
+    pub fn ambiguous(&self, name: &str) -> bool {
+        self.0.get(name) == Some(&None)
+    }
+
+    pub fn resolve(&self, pack: &ComparablePack) -> Option<SeasonKey> {
+        let year = match (pack.year, self.0.get(&pack.name)) {
+            (None, Some(None)) => return None,
+            (None, Some(year)) => *year,
+            (year, _) => year,
+        };
+        Some(SeasonKey {
+            name: pack.name.clone(),
+            year,
+            season: pack.season,
+        })
+    }
+}
+
 /// Returns a display marker, or an empty string if none can be read. With
 /// `full`, the final endpoint repeats its prefix (`S01–S03`, `S01E01–E03`);
 /// otherwise that prefix is omitted. Disjoint season lists use `+`.

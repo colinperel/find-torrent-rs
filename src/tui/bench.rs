@@ -18,6 +18,13 @@ use std::time::Instant;
 ///
 /// The only entry point for the `measure_rows` example; not a stable API.
 pub fn measure_rows() {
+    for packs in [false, true] {
+        measure_fixture(packs);
+    }
+}
+
+fn measure_fixture(packs: bool) {
+    println!("packs={packs}");
     let mut rows = RowModel::new(500, false);
     let mut filters = TuiFilters::new(ProtocolFilter::Torrent, SortOrder::Quality, 5.into(), None);
     let indexers: Vec<_> = (1..=4u64)
@@ -44,7 +51,13 @@ pub fn measure_rows() {
         let mut releases = Vec::new();
         for i in 0..400 {
             let quality = ["2160p BluRay HEVC", "1080p WEB-DL x264", "720p HDTV"][i % 3];
-            let title = if i % 2 == 0 {
+            let title = if packs {
+                format!(
+                    "Example Harbor {} S{:02} {quality} ENG-GRP{indexer}",
+                    i / 20,
+                    i % 20 + 1
+                )
+            } else if i % 2 == 0 {
                 format!("Example Film {i} (2024) {quality} ENG-GRP{indexer}")
             } else {
                 format!("Example Show {i} S02E03 {quality} DUAL-GRP{indexer}")
@@ -96,7 +109,7 @@ pub fn measure_rows() {
             );
         };
         measure("derive", &filters);
-        filters.effective.title_contains = "film".into();
+        filters.effective.title_contains = if packs { "harbor 1" } else { "film" }.into();
         measure("refine", &filters);
         filters.effective.title_contains.clear();
         filters.set_sort(Some(SortOrder::Seeders), snapshot.request.browse);
@@ -127,7 +140,7 @@ pub fn measure_rows() {
             skeleton: false,
             sort_order: filters.effective.sort_order,
         };
-        for width in [80, 100, 160] {
+        for width in [80, 100, 120, 160] {
             let start = Instant::now();
             let _prepared = std::hint::black_box(table.prepare(width));
             println!(

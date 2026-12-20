@@ -17,9 +17,10 @@ pub use episodes::{
     EPISODE_PATTERN, EPISODE_TRAILING_AMBIGUITY, EpisodeTarget, ReleaseEpisodes, episode_span,
     has_episode_marker, indexed_episodes, release_episodes,
 };
+pub(crate) use kind::comparable_pack;
 pub use kind::{
-    Kind, KindFilter, keeps_kind, kind_marker, leading_kind_token, pack_seasons, query_kind,
-    release_kind,
+    ComparablePack, Kind, KindFilter, SeasonKey, SeriesYears, keeps_kind, kind_marker,
+    leading_kind_token, pack_seasons, query_kind, release_kind,
 };
 pub use languages::{LanguageEvidence, language_evidence, release_languages};
 pub use quality::{

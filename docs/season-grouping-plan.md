@@ -89,7 +89,7 @@ live service or previous conversation is required.
 
 ### 1. Identify comparable packs
 
-- [ ] In [titles](../src/titles/kind.rs), derive optional season evidence
+- [x] In [titles](../src/titles/kind.rs), derive optional season evidence
   from the **raw**, bounded title. Require an untruncated parse, a nonempty
   series name and one positive season. Start from `pack_seasons` and
   [season markers](../src/titles/seasons.rs); `Kind::Pack` alone is
@@ -97,7 +97,7 @@ live service or previous conversation is required.
   [media_name](../src/titles/tokens.rs) on the series prefix, not just
   alphanumeric tokens: case and separators may vary, but keep meaningful
   punctuation (`C++` is not `C`), numbers and qualifiers like `US`.
-- [ ] Resolve a trailing parenthesized or bracketed series year before
+- [x] Resolve a trailing parenthesized or bracketed series year before
   the season marker separately from the name. For each name, count
   distinct explicit years across eligible packs in the whole current
   search snapshot, before local filters and the cap. With zero years,
@@ -105,17 +105,17 @@ live service or previous conversation is required.
   With multiple years, separate the dated series and leave undated rows
   loose. Never strip an ambiguous number from a title. A late second
   year must split the group even if that release is locally hidden.
-- [ ] Exclude season zero, ranges, multiple seasons, episodes, partial
+- [x] Exclude season zero, ranges, multiple seasons, episodes, partial
   packs, bundles, specials, conflicting markers and uncertain parses.
   For additive extras, allow only a clearly delimited terminal
   `+ Extras` on an otherwise eligible pack. Strip that suffix for this
   comparison only, preserve it visibly on the listing, and flag a folded
   group containing extras. `+ Movie`, `+ Extras + Movie` and arbitrary
   bonus material stay loose. No claim that a season is complete.
-- [ ] Cache only immutable evidence in [ListingFacts](../src/results.rs).
+- [x] Cache only immutable evidence in [ListingFacts](../src/results.rs).
   Don't parse during paint, use the query as proof, add terminal dependencies
   to domain code or make CLI searches pay for a new grouping pass.
-- [ ] Extend [title tests](../tests/domain_titles_test.rs) with the examples
+- [x] Extend [title tests](../tests/domain_titles_test.rs) with the examples
   above and near misses. Assert both positive **and** negative pairs.
   Existing pack coverage, library checks and exact encode tests must still
   pass without changing their meaning. Before UI work, report the
@@ -123,6 +123,12 @@ live service or previous conversation is required.
   pair, a remake, `S03 [S03 Three]`, `S03E01-E06`, `S03 Disc 1`,
   `S03 + Extras`, a bare `Complete Series` and an overlong title.
   Leave unsupported suffixes loose rather than guessing.
+
+Evidence: `comparable_packs_are_not_content_evidence` started with missing
+facts and resolver (E0609/E0433). A/C/G resolve to harbor lights, 1997, 3;
+B/F to harbor lights, 1997, 7. D/E/H are intentionally excluded. No
+reference misses. Unsupported free-text tails stay loose. The benchmark
+adds 400 series-season keys across four synthetic indexers.
 
 ### 2. Order and fold the surviving rows
 

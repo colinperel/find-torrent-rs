@@ -2,6 +2,68 @@
 use std::collections::BTreeSet;
 use trova::titles::*;
 
+#[test]
+fn comparable_packs_are_not_content_evidence() {
+    let key = |title: &str| trova::results::ListingFacts::analyze(title).pack;
+    let dated = key("Harbor Lights [1997] S03 2160p WEB-DL-A").unwrap();
+    assert_eq!(
+        dated,
+        key("Harbor.Lights.(1997).Season.3.S03.1080p.BluRay-C").unwrap()
+    );
+    assert_eq!(
+        (&*dated.name, dated.year, dated.season),
+        ("harbor lights", Some(1997), 3)
+    );
+    for (tail, season) in [
+        ("S03 2160p WEB-DL-A", 3),
+        ("S07 2160p WEB-DL-B", 7),
+        ("S07 1080p BluRay-F", 7),
+        ("S03 720p WEB-DL-G", 3),
+    ] {
+        let pack = key(&format!("Harbor Lights {tail}")).unwrap();
+        assert_eq!(
+            (&*pack.name, pack.year, pack.season),
+            ("harbor lights", None, season)
+        );
+    }
+    let remake = key("Harbor Lights (2024) S03").unwrap();
+    let loose = key("Harbor Lights S03").unwrap();
+    let years = SeriesYears::collect([&dated, &dated].into_iter());
+    assert_eq!(years.resolve(&dated), years.resolve(&loose));
+    let years = SeriesYears::collect([&dated, &remake, &loose].into_iter());
+    assert_ne!(years.resolve(&dated), years.resolve(&remake));
+    assert!(years.resolve(&loose).is_none());
+    for other in ["C", "C++ US", "C++ 1997", "C++ 2"] {
+        assert_ne!(key("C++ S03"), key(&format!("{other} S03")));
+    }
+    assert_eq!(key("C++ S03").unwrap().name, "c++");
+    assert!(key("Show S03 + Extras").unwrap().extras);
+    assert!(pack_seasons("Show S03 + Extras").is_none());
+    assert!(encode_identity("Show S03").is_none());
+    for tail in [
+        "S00",
+        "S01-S03",
+        "S03-S03",
+        "S03 S04",
+        "S03 [S03 Three]",
+        "S03E01-E06",
+        "S03 Disc 1",
+        "S03 Part 1",
+        "S03 + Movie",
+        "S03 + Extras + Movie",
+        "S03 Specials",
+        "S03 1080p Unknown",
+        "S03+Extras",
+        "Complete Series",
+        "S03 Complete Series",
+        "S03 & S03",
+    ] {
+        assert_eq!(key(&format!("Show {tail}")), None, "{tail}");
+    }
+    assert!(key("S03").is_none());
+    assert!(key(&format!("Show S03 {}", " ".repeat(TITLE_PARSE_CHARS))).is_none());
+}
+
 type LanguageCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], bool, bool);
 type SeasonCase<'a> = (&'a str, &'a [u32], &'a [(u32, u32)]);
 

@@ -45,6 +45,7 @@ pub struct ListingFacts {
     seasons: titles::SeasonEvidence,
     pub identity: Option<titles::EncodeIdentity>,
     pub kind: titles::Kind,
+    pub pack: Option<titles::ComparablePack>,
 }
 
 impl ListingFacts {
@@ -55,13 +56,17 @@ impl ListingFacts {
     }
 
     pub(crate) fn from_tokens(title: &str, tokens: &[titles::QualityToken]) -> Self {
+        let kind = titles::release_kind(title);
         Self {
             quality: QualityFacts::parse(title),
+            pack: (kind == titles::Kind::Pack)
+                .then(|| titles::comparable_pack(title, tokens))
+                .flatten(),
             title_year: titles::TitleYear::release(title),
             foreign: titles::language_evidence(title).foreign_audio(),
             seasons: titles::SeasonEvidence::parse(title),
             identity: titles::encode_from_tokens(title, tokens),
-            kind: titles::release_kind(title),
+            kind,
         }
     }
 
