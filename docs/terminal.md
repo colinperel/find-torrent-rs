@@ -1,5 +1,79 @@
 # Terminal behavior
 
+## Fullscreen controls
+
+```sh
+trova --tui                              # open splash & query prompt
+trova --tui "Big Buck Bunny"             # search immediately
+trova --tui --browse -c movies           # browse a named category
+```
+
+**Reading the results.** Press `/` for a new indexer search or `Ctrl+F` to
+narrow the current results by title without another request. The filter line
+pairs shortcuts with the values in effect. A count like `f +2` means two values
+didn't fit; press `f` to open the panel. Exclusions are listed largest first.
+“253 of 589 shown” with 44 folded and 292 excluded means 297 releases made it
+into the table. A badge like `▸7` counts all seven versions, including the one
+shown. Press `z` to compare them or `Enter` to read a full release name.
+
+**Title and year.** Indexers can return loose matches. For a search like
+`From (2022)`, automatic quality sorting in the TUI favors releases starting
+with the same title and year. Put the year in parentheses or square brackets;
+plain numbers can be part of a title. This applies within each audio preference
+tier. Other matches remain eligible. A missing year or a leading release group
+can prevent a match. To use quality alone, choose it explicitly. Browse, exact
+Up Next episode searches and CLI ranking (including `--grab-top`) are
+unchanged.
+
+**Up Next.** Requires both a configured TV library (`[library].tv_dir` or
+`TROVA_TV_DIR`) and `airdates = true`. Unchecked shows have their own
+section. Open Other to see checked shows that are caught up, have ended or need
+attention. Use `Space` on either heading to expand or collapse it. A READY row
+shows the next episodes and any older gaps; `i` shows the dates.
+
+### Quick keys
+
+- **Search & browse:** `/` focus query, `b` browse by category, `↓` pick
+  category or indexer in the filter panel, `Ctrl+R` query history, `Ctrl+N` Up
+  Next (requires TV library and `airdates = true`; `r` checks remaining shows,
+  `Shift+R` refreshes all), `r` retry or repeat request.
+- **Filter & sort:** `Ctrl+F` filter titles, `f` toggle filter panel (`SEARCH`
+  re-runs on `Enter`; `REFINE` updates live; `Space` toggles checkboxes), `p`
+  protocol, `s` sort, `l` hide/show owned releases, `L` rescan libraries, `x`
+  hide/show suspect releases, `e` English-only, `t` all seasons / query season,
+  `m` kind (all / packs / episodes), `v` resolution, `0` reset.
+- **Pick & grab:** `j`/`k` navigate, `z` expand/collapse versions, `Enter`
+  release details, `c` copy link, `o` open page (SSH: copy), `Space` pick,
+  `a`/`A` pick all / clear picks, `d` review picks (or the cursor row if
+  nothing is picked), `y` confirm, `n` cancel, `D` grab log, `?` help, `q`
+  quit.
+
+The startup screen focuses the query. Type to search, or press `Ctrl+G` then
+`b` to browse. `Ctrl+G` or `Esc` backs out one level: it closes a dialog,
+leaves a field, or cancels a search. On Unix the interface requests explicit
+Esc reporting (kitty keyboard flag 1) without sending a capability query, and
+pops that flag before handing the terminal back. On a legacy terminal, a bare
+Esc remains pending because the next byte may complete an Alt chord or begin a
+paste marker; use `Ctrl+G` for an immediate Back on either kind of terminal.
+`Ctrl+C` and `Ctrl+Q` request quit; `Ctrl+Z` is not a fullscreen key binding.
+When a search lands or fails, or the startup check fails, a field your last key
+or paste left you in keeps focus so typing stays text; otherwise focus moves to
+the results.
+
+Cancelling a replacement search or dismissing its error restores your previous
+picks, expanded groups, cursor, table position and open details. Picks made
+only in the cancelled search are discarded. If a filter hides a pick, change
+the filter or clear picks with `A` before grabbing.
+
+![Review of the picked release with Cancel selected](images/review.png)
+
+**Review before sending.** Press `d` and wait for the question and choices.
+Only then does lowercase `y` or Enter on the confirm button submit. Cancel is
+the default. Typing `dy` together before the screen updates doesn't submit. The
+review flags successful or uncertain submissions from this session, including
+mirrors identified by the same content hash. It still allows an intentional
+repeat. Check Prowlarr history first if delivery was uncertain.
+
 ## Over SSH
 
 Allocate a terminal, for example `ssh -t my-server trova --tui`.
@@ -31,10 +105,10 @@ its release while that row is visible. When the row leaves the viewport,
 the cursor moves to the nearest visible row and the details follow it.
 Scrolling doesn't pick a release. PageUp and PageDown scroll the view a page
 and then move the cursor as far, so the cursor keeps its place on
-screen; a half page only brings the cursor into view. Rows rebuilt by a
-new sort, filter, size, or cleared picks start again from the top and
-show the cursor; a pick repainted in place keeps the view, unless the
-table shrinks under it. A left press on the table focuses it, keeping any query or filter
+screen; a half page only brings the cursor into view. A new sort, filter,
+resize or clearing picks resets the view to the top and reveals the cursor.
+Resizing doesn't rerank releases. A pick repainted in place keeps the view
+unless the table shrinks under it. A left press on the table focuses it, keeping any query or filter
 draft, and the release on a row moves the cursor there, or opens or
 closes the details on the cursor's row, as Enter does. The header and
 the padding are no row's. With a dropdown open, the wheel over the uncovered table scrolls it and

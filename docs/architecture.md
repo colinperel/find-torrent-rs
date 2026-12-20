@@ -5,6 +5,32 @@ adapter; [cli](../src/cli) parses the request, resolves settings and
 dispatches the command. The command-line and fullscreen paths share the
 same Prowlarr client and domain rules.
 
+## Contributor map
+
+Start with the behavior you want to change. Exercise the smallest relevant
+test first, then run the [repository checks](../CONTRIBUTING.md#local-checks).
+
+| Change | Start here | Verify here |
+| --- | --- | --- |
+| Flags, precedence, exit status | [arguments](../src/cli/args.rs), [command](../src/cli/run.rs), [settings](../src/config.rs) | [parser](../tests/cli_args.rs), [configuration](../tests/config_test.rs), [executable](../tests/cli_entrypoint_test.rs) |
+| Provider data, request order, cancellation | [payload](../src/client/payload.rs), [search](../src/search.rs), [client](../src/client.rs) | [loopback HTTP](../tests/client_test.rs), [streamed views](../tests/tui_e2e) |
+| Filters, ranking, duplicates | [rules](../src/results.rs), [identity](../src/models/identity.rs), [table rows](../src/tui/rows.rs) | [domain](../tests/domain_test.rs), [ranking](../tests/domain/ranking.rs), [exact picks](../tests/tui_e2e/identity.rs) |
+| JSON or grab selection | [projection](../src/json_listing.rs), [batch plan](../src/models/grab_plan.rs) | [JSON fixtures](../tests/cli_json), [release CLI](../tests/cli_blackbox.sh), [fullscreen grabs](../tests/tui_e2e/grabs.rs) |
+| Local library or schedules | [library](../src/library.rs), [TVmaze](../src/airdates.rs), [Up Next](../src/library/up_next.rs) | [synthetic libraries](../tests/domain_library_test.rs), [airdates](../tests/airdates_test.rs), [retry and cache](../src/library/up_next/schedules/tests.rs) |
+| Terminal output, editing, teardown | [terminal](../src/terminal.rs), [prompt child](../crates/readline-ffi), [fullscreen](../src/tui/fullscreen.rs) | [layouts](../tests/terminal_test.rs), [prompt PTY](../tests/terminal_prompt_test.rs), [fullscreen PTY](../tests/tui_pty_test.rs) |
+
+The Rust crate is not a stable SDK. Keep domain rules usable without
+`terminal`; don't export controllers just to inspect them in tests.
+Fullscreen [unit tests](../src/tui/tests.rs) exercise the internal types
+directly. The [integration harness](../tests/tui_harness) drives `App`
+through `Launch` and `LinkSession`. The row example calls one hidden
+[benchmark entry point](../src/tui/bench.rs) instead of importing the row,
+search and table models.
+
+Hosts can supply `trova::config::HostDefaults` to `load_settings` for a
+Prowlarr XML file and a media root containing `Movies` and `TV Shows`.
+For automation, use the [CLI and JSON contracts](compatibility.md).
+
 ## From query to results
 
 1. [config](../src/config.rs) resolves defaults, TOML, XML credentials
@@ -56,6 +82,38 @@ same Prowlarr client and domain rules.
    documented fields, not the grab target. Fullscreen confirmation
    reviews a fixed selection, not whatever later occupies those positions.
    A request with an unknown outcome isn't retried automatically.
+
+## Which release is this?
+
+Suppose a torrent titled `Example.S01E02` comes from indexer 7 with GUID
+`a` and a single valid info hash H. H and J below stand for **different**
+valid hashes. These are three separate questions:
+
+- **Did I pick this listing?** The fullscreen [listing key](../src/tui/state.rs)
+  includes protocol, indexer ID, GUID, exact title and content key. A new
+  seeder count or row number doesn't change it. A mirror moving into row 1
+  does not inherit the original pick.
+- **Is it the same content?** Indexer 9, GUID `b`, can advertise H in a
+  magnet instead. Equivalent hex and base32 hashes normalize to the same
+  [content key](../src/models/identity.rs). These are mirrors, not the
+  same listing or submission target. If valid hashes disagree, don't choose
+  one: fall back to protocol, target, title and the set of claims. The same
+  fallback applies without a hash, with an empty set.
+- **Would the same request be sent?** A second listing at indexer 7, GUID
+  `a`, claiming J instead of H has different content and a different listing
+  key but the **same grab target** `(7, a)`. If both are confirmed in a batch,
+  [planning](../src/models/grab_plan.rs) sends the first once and records the
+  other as shared. Reversing pick order changes which one represents it.
+  Without both ID and GUID a row can't be picked or sent. A unique torrent
+  hash can still identify its content; without one there's no fallback key.
+
+Arrival order must not change the merged order for a fixed discovery
+sequence. That's different from reordering indexers or picks: provider
+order can break ties, and pick order is deliberate. A folded group of
+encodes is a display choice, not another way to establish identity.
+The [merge tests](../src/search.rs) permute incoming answers, while the
+[identity tests](../tests/domain/identity.rs) vary hash spellings, conflicting
+claims, missing targets and the order of confirmed picks.
 
 ## Fullscreen state and redraws
 
@@ -115,11 +173,45 @@ giving the library a dependency on a line editor at runtime.
 
 `cargo check --locked --no-default-features --lib` checks the library
 without building the binding, CLI parser, Ratatui or fullscreen drivers.
-The optional `terminal` feature enables the adapters without the native
+Adding `--features terminal` enables the adapters without the native
 line editor. Neither configuration builds a standalone executable.
 The supported executable includes both interfaces and requires GNU
 Readline even when started with `--tui`. See [terminal behavior](terminal.md)
 for the job-control and paste contracts.
+
+### Why keep GNU Readline?
+
+The cost is a separate development package on Linux or Homebrew keg on
+macOS, a compatible shared library at runtime **even for list-only use**,
+and one short-lived child per interactive CLI prompt. The [build script](../crates/readline-ffi/build.rs)
+checks headers; the child checks the loaded implementation. Moving a
+binary alone may leave the dynamic loader without the right library.
+Distribution also needs [corresponding source](release-readiness.md).
+Library consumers can disable default features to avoid the native build.
+To check the boundary, point `TROVA_READLINE_PREFIX` at an empty temporary
+directory. Both library checks above (including `--features terminal`)
+should still build, while `cargo check --locked --bin trova` must report the
+missing header. Unset the override before installing. Check the resulting
+binary with `otool -L` on macOS or `ldd` on Linux.
+
+- macOS libedit would save a package there, but its compatibility interface
+  lacks the GNU-specific hooks and version checks used for paste handling
+  and redraw. It isn't a drop-in link change.
+- A Rust editor such as rustyline could remove the system Readline install,
+  but would need an adapter for edit cancellation, queued bytes, job
+  control and restoration. The fullscreen signal queries would still need
+  an implementation. A plain line read also loses editing and can't safely
+  treat pasted newlines as confirmation.
+- Bundling GNU Readline shifts installation to the build and distribution
+  pipeline; it doesn't eliminate native code or update and license obligations.
+
+Keep the isolated binding. No alternative has demonstrated equivalent
+behavior here. Before switching, run the prompt and fullscreen PTY suites
+on Linux and macOS plus the release CLI checks: a bracketed paste must
+not submit, an interrupt or cancellation must not become consent, and stops,
+disconnects and child failure must restore the terminal without handing a
+partial paste to the shell. See the [binding design](../crates/readline-ffi/README.md)
+for the exact signal and paste protocol.
 
 ## Local state
 

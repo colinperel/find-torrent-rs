@@ -1,21 +1,57 @@
 # Compatibility
 
+## Supported interface
+
 The supported automation interface is the Rust CLI. Preserve argument
 and configuration precedence, JSON fields and exit codes across compatible
 releases. Use `--json` rather than parsing colored listings or TUI output.
 Positions refer to one ranked result set, not to stable releases. Keep
 stderr separate from stdout: partial indexer failures can produce warnings
-alongside usable JSON. See the [CLI reference](../README.md#cli) and
-[configuration](configuration.md) for details.
+alongside usable JSON. Run `trova --help` for switches. The wording and
+layout of help and diagnostics are not machine-readable formats.
 
 The Rust library is an implementation interface, not a versioned SDK.
 The historical Python client is an optional comparison tool for selected
 fixtures, not an authority on ranking or terminal design.
 
+### CLI and configuration
+
+On a terminal, a plain search offers a selection prompt; press Enter to leave
+without grabbing. Without a terminal it only lists. Unattended grabs require
+both an explicit selection (`--grab` or `--grab-top`) and `--yes`. The row
+limit (`--show`) applies after filters and mirror selection; `--limit` instead
+sets the number requested from each indexer. Warnings go to stderr, including
+with `--json`. [JSON output](#json-output) includes
+suspect rows with a reason even when the human listing hides them. For example,
+disk images such as `.iso` are flagged as archives; use `--include-suspect` to
+inspect them in a human listing.
+
+Explicit flags override the corresponding TOML defaults. Preserve
+[credential precedence and endpoint consent](configuration.md#connect),
+strict key and type checks, and [opt-in privacy defaults](configuration.md#library-and-privacy).
+An invalid explicit source must not fall back to a different credential.
+The standalone command doesn't infer a media directory or XML path.
+
 Discovery keeps one copy of identical indexer records in first-seen order.
 If valid records for an ID disagree on the name or enabled state, all rows
 for that ID count as invalid, even with `--indexer`. The ID is never searched.
-Other usable IDs can still return incomplete results.
+Other usable IDs can still return incomplete results. Each search discards
+rows naming another indexer ID. A row without an ID can be listed but
+cannot be grabbed.
+
+### CLI exit codes
+
+- `0` — successful listing or all requested grabs succeeded (a closed listing
+  pipe also exits `0`)
+- `1` — no results, operational error, cancelled grab, or failed/incomplete
+  batch
+- `2` — invalid arguments or configuration error
+- `130` — interrupted (`Ctrl+C`)
+- `141` — broken output pipe during a requested grab
+
+Losing stderr while reporting an optional warning must not suppress a
+working listing. A broken pipe during a requested grab is **not** evidence
+of successful delivery. For fullscreen signals see [job control](terminal.md#job-control-and-interrupts).
 
 ## Unattended grabs
 
@@ -72,7 +108,51 @@ replies, ranking, and even the inclusion of suspect rows can differ.
 | `languages` | Array of language names inferred from title metadata, possibly empty. |
 | `kind` | `pack`, `episode` or null for uncertain classification. |
 
+## Maintenance decisions
+
+A Python match by itself doesn't define a contract. The optional
+[`just parity` comparison](../CONTRIBUTING.md#local-checks) checks selected
+requests, JSON bytes and grab decisions, not every CLI invocation, XML file
+or terminal. Keep existing accepted inputs until a proposed change has a
+before/after fixture. Document any intentional break in the changelog.
+
+- **Argument parsing.** Keep the [clap adapter](../src/cli/args.rs).
+  Plain clap parsing would change which dash-prefixed words are data
+  (e.g. `-2.Film.2026`) and when help bypasses an earlier error.
+  The exact argparse action order is historical, but changing a query,
+  consuming a selector or loading settings on help is observable.
+  Check bundled flags, `--`, negative values and conflicts in
+  [parser tests](../tests/cli_args.rs) and [real invocations](../tests/cli_entrypoint_test.rs).
+- **Numbers.** Don't replace exact counts with machine integers or size
+  arithmetic with floats. IDs above 128 bits must survive a POST, and
+  `3.0000000000000000001B` rounds up to four bytes, not three. Python's
+  decimal precision, digit limits and unusual integer spellings are
+  inherited conventions, not reasons to accept floats as IDs. Compare
+  [domain boundaries](../tests/domain_test.rs), [radix defaults](../tests/config_test.rs)
+  and [unattended grabs](../tests/cli_entrypoint_test.rs) before changing them.
+- **XML.** Keep the [namespace-aware parser](../src/config/credentials.rs)
+  (pinned pure-Rust Expat). Searching for a tag or returning at the first
+  key could select a namespaced lookalike or accept a malformed suffix.
+  A UTF-8-only reader would reject supported UTF-16 and legacy declarations.
+  Preserve validation of the entire document and rejection of external
+  identifiers and internal subsets before processing them. The first
+  unnamespaced `ApiKey` descendant, text up to a child element, bare
+  `DOCTYPE` acceptance and version `1.` followed by digits are covered by
+  [configuration fixtures](../tests/config_test.rs), not a promise to emulate
+  every Python XML codec.
+- **Rendering.** Exact Rich spacing and table versions are reference
+  behavior, not a scraping API. Don't substitute byte or character counts
+  for cell widths: a truncated wide title can hide the distinction between
+  two picks. Compare [plain and styled layouts](../tests/terminal_test.rs),
+  [Unicode versions](../tests/unicode_version_test.rs), narrow screens and
+  no-color output. Retain real pipe and PTY checks for control-character
+  sanitization, readable confirmations, cancellation and restoration.
+
 ## Differences from the Python version
+
+These notes explain current behavior, not additional promises of Python
+parity. Where they overlap the supported interface above, the Rust CLI
+contract takes precedence.
 
 Rust rejects results that name an indexer outside the requested IDs.
 Python accepts them. This prevents a restricted search from submitting a
@@ -91,6 +171,8 @@ fullscreen interface, an unhandled SIGINT terminates the process by
 signal rather than printing Python's `Aborted.` message; the shell
 reports status 130 in either case.
 
+### Numeric conventions
+
 Counts, categories, request limits, sizes and Prowlarr IDs use exact
 nonnegative integers. Decimal integer options and incoming JSON integer tokens
 follow CPython's default 4300-digit limit; `PYTHONINTMAXSTRDIGITS` is not read.
@@ -103,6 +185,8 @@ its listing or confirmation would need that approximation. It also stops if
 its displayed seeder floor (from a radix TOML integer) exceeds the decimal
 digit limit. Integer entries in a TOML category list must fit that limit when
 converted to decimal, as in Python.
+
+### Terminal conventions
 
 Fullscreen shortcuts match the decoded key and its modifiers. A decoded
 uppercase `Y`, or a `y` that still carries Shift, does not confirm a grab.

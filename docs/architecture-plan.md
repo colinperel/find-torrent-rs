@@ -1,7 +1,9 @@
 # trova architecture and release plan
 
-**Start here:** reproduce the closed-stderr JSON failure on `trova` and land
-its regression test with the fix. No architectural change is needed first.
+For the current design and test locations, see the
+[contributor map](architecture.md#contributor-map). For the boundary between
+supported automation and historical behavior, see
+[compatibility](compatibility.md#maintenance-decisions).
 
 The review covered `92ad39b` (0.1.0). The project was renamed to `trova` in
 `28095b3` (0.2.0). The observations below are from the reviewed revision;
@@ -93,17 +95,21 @@ changing selection semantics or weakening bounded, generation-aware search.
 
 ## 4. Reduce maintenance costs selectively
 
-- [ ] Separate documented CLI, configuration and JSON contracts from historical
+- [x] Separate documented CLI, configuration and JSON contracts from historical
   Python quirks. Evaluate parser, numeric, XML and rendering simplifications
   individually; require compatibility evidence before removing behavior.
-- [ ] Evaluate the installation cost of GNU Readline against alternatives.
+- [x] Evaluate the installation cost of GNU Readline against alternatives.
   Keep the isolated FFI boundary unless a replacement passes paste, signal,
   cancellation and terminal-restoration tests.
-- [ ] Narrow public Rust internals used only by tests and benchmarks. Move
+- [x] Narrow public Rust internals used only by tests and benchmarks. Move
   overlapping assertions to Rust where practical; retain executable, pipe and
   PTY coverage. Add order-independence and identity invariants.
-- [ ] Keep the README focused on first use. Add a contributor map and examples
+- [x] Keep the README focused on first use. Add a contributor map and examples
   of listing, content and grab-target identity to [architecture](architecture.md).
+
+See the [Readline decision](architecture.md#why-keep-gnu-readline),
+[identity examples](architecture.md#which-release-is-this) and
+[local test guide](../CONTRIBUTING.md#local-checks).
 
 ## Verification
 
