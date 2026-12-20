@@ -3,8 +3,11 @@
 //! and Ratatui's TestBackend.
 mod actions;
 mod jobs;
+mod results;
 mod screen;
 mod scroll;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use super::{
@@ -13,7 +16,7 @@ use super::{
     grabbing::grab_report_lines,
     history::{HistoryWriter, QueryHistory},
     links::LinkSession,
-    rows::{CursorAnchor, RowModel, ViewState, keep_top},
+    rows::RowModel,
     search::{
         SEARCH_DRAW_INTERVAL, SearchController, SearchMessage, SearchUpdate, paint_now, spawn_on,
     },
@@ -68,9 +71,6 @@ fn mailbox<M: Send + 'static>(
 enum StatusKind {
     Message,
     GrabResult,
-    BrowseCue,
-    BrowsePrompt,
-    NumericError,
 }
 struct Status {
     line: Line<'static>,
@@ -84,17 +84,6 @@ struct Notice {
 }
 const SPIN: Duration = Duration::from_millis(100);
 
-/// How the applied results looked when a replacement search started, put
-/// back if cancelling or dismissing its failure reverts to them.
-struct SavedView {
-    /// The applied results' search.
-    generation: u64,
-    rows: ViewState,
-    cursor: Option<CursorAnchor>,
-    scroll: scroll::RowScroll,
-    details: bool,
-}
-
 pub struct App {
     settings: Settings,
     client: ProwlarrClient,
@@ -102,7 +91,7 @@ pub struct App {
     post_background: Arc<dyn Fn(Update) + Send + Sync>,
     mailbox: mpsc::UnboundedReceiver<Message>,
     session: SearchController,
-    rows: RowModel,
+    results: results::Results,
     filters: ModeFilters,
     controls: Controls,
     workflows: Workflows,
@@ -112,10 +101,6 @@ pub struct App {
     links: LinkSession,
     area: Rect,
     no_color: bool,
-    details: bool,
-    cursor: usize,
-    scroll: scroll::RowScroll,
-    saved_view: Option<SavedView>,
     /// A left press on the results table awaits its release.
     pressed: bool,
     /// The results table (header and right padding included), the open
@@ -130,7 +115,6 @@ pub struct App {
     next_derive: Option<Instant>,
     chrome_dirty: bool,
     chrome: Option<view::Chrome>,
-    table: Option<super::table_view::PreparedTable>,
     exiting: bool,
 }
 
@@ -191,7 +175,7 @@ impl App {
             post_background: mailbox(&tx, Message::Background),
             mailbox: mailbox_rx,
             session,
-            rows,
+            results: results::Results::new(rows),
             filters,
             controls,
             workflows,
@@ -201,10 +185,6 @@ impl App {
             history_warned: false,
             area: Rect::default(),
             no_color: launch.no_color,
-            details: false,
-            cursor: 0,
-            scroll: scroll::RowScroll::default(),
-            saved_view: None,
             pressed: false,
             results_area: Rect::default(),
             dropdown_area: Rect::default(),
@@ -216,7 +196,6 @@ impl App {
             next_derive: None,
             chrome_dirty: true,
             chrome: None,
-            table: None,
             exiting: false,
         };
         // Read optional local state before the fullscreen owner takes the terminal.
@@ -284,32 +263,9 @@ impl App {
         });
         self.controls.reset_status_scroll();
     }
-    fn clear_status(&mut self, kind: StatusKind) {
-        if self.status.as_ref().is_some_and(|s| s.kind == kind) {
-            self.status = None;
-        }
-    }
     fn start(&mut self, request: SearchRequest) {
-        // A retry or another replacement keeps the view saved for the
-        // results it would still revert to.
-        match self.session.state() {
-            SessionState::Loaded(loaded) => {
-                self.saved_view = Some(SavedView {
-                    generation: loaded.generation,
-                    rows: self.rows.view_state(),
-                    cursor: self.rows.anchor(self.cursor),
-                    scroll: self.scroll.clone(),
-                    details: self.details,
-                });
-            }
-            SessionState::Idle(_) => self.saved_view = None,
-            _ => {}
-        }
+        self.results.begin(self.session.state());
         self.next_derive = None;
-        self.details = false;
-        self.cursor = 0;
-        self.scroll.reset();
-        self.rows.reset_view();
         self.controls.enter_request(&request, &mut self.filters);
         if !request.browse && !request.query.is_empty() {
             self.remember(&request.query);
@@ -321,11 +277,6 @@ impl App {
     fn restored(&mut self) {
         self.next_derive = None;
         self.controls.reset_status_scroll();
-        // Partial rows' picks and toggles go with the reverted search.
-        let saved = self.saved_view.take().filter(|saved| {
-            matches!(self.session.state(),
-                SessionState::Loaded(loaded) if loaded.generation == saved.generation)
-        });
         if matches!(self.session.state(), SessionState::Loaded(_)) {
             self.controls.sync_request(
                 self.session.request(),
@@ -341,66 +292,14 @@ impl App {
             self.status = None;
         }
         self.sync_spinner();
-        let Some(saved) = saved else {
-            self.rows.reset_view();
-            self.derive(false);
-            return;
-        };
-        self.rows.restore_view(saved.rows);
-        self.derive(false);
-        self.cursor = self.rows.anchor_index(saved.cursor.as_ref());
-        self.details = saved.details;
+        self.chrome_dirty = true;
+        self.results.restore(&self.session, self.filters.live());
         self.controls.reset_details_scroll();
-        self.scroll = saved.scroll;
     }
     fn derive(&mut self, follow_top: bool) {
         self.chrome_dirty = true;
-        let anchor = self.rows.anchor(self.cursor);
-        let anchor = if follow_top {
-            keep_top(anchor, self.cursor)
-        } else {
-            anchor
-        };
-        self.rows
-            .derive(self.session.outcome(), self.filters.live());
-        self.cursor = self.rows.anchor_index(anchor.as_ref());
-        self.table = None;
-        self.scroll.reset();
-        self.sync_browse_cue();
-    }
-    /// Move the cursor to `row`; its row shows at the next frame.
-    fn set_cursor(&mut self, row: usize) {
-        if self.cursor != row {
-            self.cursor = row;
-            self.controls.reset_details_scroll();
-            self.scroll.follow();
-        }
-    }
-    fn sync_browse_cue(&mut self) {
-        if !self.session.request().browse
-            || !matches!(self.session.state(), SessionState::Loaded(_))
-        {
-            return;
-        }
-        if self
-            .status
-            .as_ref()
-            .is_some_and(|s| s.kind != StatusKind::BrowseCue)
-        {
-            return;
-        }
-        let count = self.rows.in_library_count();
-        if count > 0 && !self.filters.live().hide_in_library {
-            self.set_status(
-                Line::styled(
-                    format!("{count} owned — l hides them"),
-                    super::presentation::WARNING,
-                ),
-                StatusKind::BrowseCue,
-            );
-        } else {
-            self.clear_status(StatusKind::BrowseCue);
-        }
+        self.results
+            .refresh(&self.session, self.filters.live(), follow_top);
     }
     fn reset_spinner(&mut self) {
         self.frame = 0;
@@ -444,7 +343,7 @@ impl App {
                 if self
                     .session
                     .searching()
-                    .is_some_and(|s| paint_now(s, self.rows.outcome()))
+                    .is_some_and(|s| paint_now(s, self.results.rows.outcome()))
                 {
                     self.next_derive = None;
                     self.derive(true);
@@ -466,14 +365,13 @@ impl App {
                 }
                 let landed = matches!(self.session.state(), SessionState::Loaded(_));
                 if landed {
-                    self.saved_view = None;
                     if self.jobs.indexers.is_none() {
                         self.probe();
                     }
                     self.controls.reset_status_scroll();
                 }
                 self.derive(landed);
-                self.controls.land(!self.rows.is_empty());
+                self.controls.land(!self.results.rows.is_empty());
             }
             SearchUpdate::AirdatesLanded => {
                 self.next_derive = None;
@@ -501,18 +399,12 @@ impl App {
             Message::Background(Update::Scan(generation, library, warnings)) => {
                 match self.jobs.finish_scan(generation) {
                     ScanOutcome::Deferred => return false,
-                    ScanOutcome::Apply => {
-                        self.rows.library = Some(library);
-                        self.rows.library_warnings = warnings;
-                        self.derive(self.session.searching().is_some());
-                    }
-                    ScanOutcome::ApplyWithError(error) => {
-                        self.rows.library = Some(library);
-                        self.rows.library_warnings = warnings;
-                        self.notify(error, true, 5);
-                        self.derive(self.session.searching().is_some());
-                    }
+                    ScanOutcome::Apply => {}
+                    ScanOutcome::ApplyWithError(error) => self.notify(error, true, 5),
                 }
+                self.results.rows.library = Some(library);
+                self.results.rows.library_warnings = warnings;
+                self.derive(self.session.searching().is_some());
             }
             Message::Background(Update::Probe(generation, result))
                 if generation == self.jobs.probe_generation =>
@@ -567,7 +459,7 @@ impl App {
                     seconds,
                 } => self.notify(message, warning, seconds),
                 Effect::GrabStarted => self.sync_spinner(),
-                Effect::GrabProgressed => self.table = None,
+                Effect::GrabProgressed => self.results.table = None,
                 Effect::GrabFinished(batch) => {
                     let coverages: Vec<_> = batch
                         .rows()
@@ -579,18 +471,12 @@ impl App {
                     if !coverages.is_empty() {
                         self.workflows.mark_up_next_grabbed(&coverages);
                     }
-                    let had_marks = self.rows.has_marks();
-                    let picks = batch.picks();
-                    self.rows.finish_picks(&picks);
-                    if let Some(saved) = &mut self.saved_view {
-                        saved.rows.finish_picks(&picks);
-                    }
-                    self.table = None;
+                    let cleared = self.results.finish_picks(&batch.picks());
                     self.set_status(
                         super::grabbing::grab_result_line(&batch),
                         StatusKind::GrabResult,
                     );
-                    if had_marks && !self.rows.has_marks() {
+                    if cleared {
                         self.notify("picks cleared", false, 2);
                     }
                     self.sync_spinner();
@@ -598,13 +484,9 @@ impl App {
                 Effect::Exit => self.exiting = true,
                 Effect::RunHistoryQuery(query) => self.submit_history(query),
                 Effect::OpenEpisodeResults(outcome) => {
-                    self.details = false;
-                    self.rows.reset_view();
-                    self.cursor = 0;
-                    self.scroll.reset();
                     self.session.show_cached(*outcome);
                     self.restored();
-                    self.controls.focus_results(!self.rows.is_empty());
+                    self.controls.focus_results(!self.results.rows.is_empty());
                 }
             }
         }

@@ -114,6 +114,26 @@ async fn progressive_picks_post_the_exact_listing_for_each_hash_relationship() {
                 driver.press(Esc);
                 assert!(row(&driver.paint(), &picked).contains('▪'));
             }
+            if relationship == "missing" && first == 2 {
+                // The marked row moved when indexer 1 inserted a peer ahead
+                // of it. A partial replacement has the same listings but
+                // different picks, which must not leak back on cancellation.
+                let blocked = Gate::new();
+                fake.lock()
+                    .indexer_gates
+                    .insert("2".into(), blocked.clone());
+                submit(&mut driver, "replacement");
+                visible(&mut driver, "1/2 indexers answered").await;
+                driver.press_char(' ');
+                assert!(row(&driver.paint(), "Peer 1").contains('▪'));
+                driver.press(Esc);
+                let restored = driver.paint();
+                assert!(query(&restored).contains("movie"));
+                assert!(row(&restored, &picked).contains('▪'));
+                assert!(!row(&restored, "Peer 1").contains('▪'));
+                assert_eq!(driver.cell(0, y).bg, ratatui::style::Color::DarkGray);
+                blocked.release();
+            }
             // Even with the cursor on an unpicked peer, d acts on the pick.
             driver.type_text("gd");
         }
@@ -135,7 +155,11 @@ async fn progressive_picks_post_the_exact_listing_for_each_hash_relationship() {
         assert_eq!(fake.posts(), [post(first, guids[first as usize - 1])]);
         assert!(row(&driver.paint(), &picked).contains('✓'));
         if relationship == "same" {
+            // Refitting text cannot change the displayed representative.
+            // A new filter pass, now without the pick preference, can.
             driver.resize(160, 40);
+            assert!(row(&driver.paint(), &picked).contains('✓'));
+            driver.type_text("ee");
             assert!(row(&driver.paint(), "Film 2").contains('✓'));
             driver.type_text("Gd");
             let repeat = driver.paint();

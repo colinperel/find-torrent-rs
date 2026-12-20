@@ -39,7 +39,7 @@ fn back_chord_as_esc(event: Event) -> Event {
 
 impl App {
     pub(super) fn link_availability(&self) -> (bool, bool) {
-        self.rows.row(self.cursor).map_or((false, false), |r| {
+        self.results.current().map_or((false, false), |r| {
             (
                 copy_link(&r.release, &self.settings.api_key).is_some(),
                 info_link(&r.release, &self.settings.api_key).is_some(),
@@ -51,15 +51,15 @@ impl App {
         request: &'a SearchRequest,
         (can_copy, can_open): (bool, bool),
     ) -> Context<'a> {
-        let row = self.rows.row(self.cursor);
+        let row = self.results.current();
         Context {
             request,
-            real_rows: !self.rows.is_empty(),
-            releases: self.rows.outcome().is_some_and(|o| !o.is_empty()),
-            packs_and_episodes: self.rows.has_packs_and_episodes,
-            foreign_rows: self.rows.foreign_total > 0,
-            suspect_rows: self.rows.suspect_total > 0,
-            details_open: self.details && row.is_some(),
+            real_rows: !self.results.rows.is_empty(),
+            releases: self.results.rows.outcome().is_some_and(|o| !o.is_empty()),
+            packs_and_episodes: self.results.rows.has_packs_and_episodes,
+            foreign_rows: self.results.rows.foreign_total > 0,
+            suspect_rows: self.results.rows.suspect_total > 0,
+            details_open: self.results.details && row.is_some(),
             can_copy,
             can_open,
             remote_session: self.links.ssh,
@@ -148,27 +148,24 @@ impl App {
         let action = self
             .controls
             .dispatch(event, &ctx, &mut self.filters, &mut self.history);
-        if self.controls.browse_draft() != browse {
-            if self.controls.browse_draft() {
-                self.set_status(controls::BROWSE_PROMPT, StatusKind::BrowsePrompt);
-            } else {
-                self.clear_status(StatusKind::BrowsePrompt);
-            }
+        let opened_browse = !browse && self.controls.browse_draft();
+        let error_changed = self.controls.numeric_error() != old_error.as_deref();
+        if self.controls.browse_draft() != browse || error_changed {
+            self.controls.reset_status_scroll();
         }
-        let new_error = self.controls.numeric_error();
-        if new_error != old_error.as_deref() {
-            if let Some(reason) = new_error {
-                self.set_status(
-                    Line::from(terminal_text(reason)).fg(Color::Yellow),
-                    StatusKind::NumericError,
-                );
-            } else {
-                self.clear_status(StatusKind::NumericError);
-            }
+        // A new prompt or draft error supersedes prior validation. Merely
+        // closing a draft must not dismiss a rejected submission.
+        if (opened_browse || (error_changed && self.controls.numeric_error().is_some()))
+            && self
+                .status
+                .as_ref()
+                .is_some_and(|s| s.kind == StatusKind::Message)
+        {
+            self.status = None;
         }
         if matches!(action, Action::CopyLink | Action::OpenInfo) {
             let page = matches!(action, Action::OpenInfo);
-            if let Some(row) = self.rows.row(self.cursor)
+            if let Some(row) = self.results.current()
                 && let Some(notice) = dispatch(
                     self.links,
                     page,
@@ -224,15 +221,15 @@ impl App {
                 // Body rows start below the header.
                 let index = usize::from(at.y.saturating_sub(area.y))
                     .checked_sub(1)
-                    .map(|row| self.scroll.top() + row)
-                    .filter(|&index| cells && index < self.rows.len());
+                    .map(|row| self.results.top() + row)
+                    .filter(|&index| cells && index < self.results.rows.len());
                 if let Some(index) = index {
                     self.chrome_dirty = true;
-                    self.action(if index == self.cursor {
+                    self.action(if index == self.results.cursor {
                         Action::ToggleDetails
                     } else {
                         Action::MoveCursor(CursorMove::Relative(
-                            index as isize - self.cursor as isize,
+                            index as isize - self.results.cursor as isize,
                         ))
                     })?;
                 }
@@ -250,9 +247,8 @@ impl App {
                 };
                 // An outstanding press no longer identifies the same row.
                 self.pressed = false;
-                let cursor = self.scroll.wheel(rows, self.rows.len(), self.cursor);
-                if cursor != self.cursor {
-                    self.set_cursor(cursor);
+                if self.results.wheel(rows) {
+                    self.controls.reset_details_scroll();
                     self.chrome_dirty = true;
                 }
             }
@@ -262,9 +258,13 @@ impl App {
     }
 
     pub(super) fn resize(&mut self, area: Rect) {
+        // Width changes invalidate fitted text. The viewport (including
+        // height-only resizes) is measured and settled on every draw.
         if self.area != area {
+            let width_changed = self.area.width != area.width;
+            self.chrome_dirty |= width_changed;
+            self.results.resize(width_changed);
             self.area = area;
-            self.derive(self.session.searching().is_some());
         }
     }
     fn action(&mut self, action: Action) -> io::Result<()> {
@@ -331,66 +331,32 @@ impl App {
                 self.restored();
             }
             Action::MoveCursor(m) => {
-                let last = self.rows.len().saturating_sub(1);
-                let target = match m {
-                    CursorMove::First => 0,
-                    CursorMove::Last => last,
-                    CursorMove::Relative(n) | CursorMove::HalfPage(n) | CursorMove::Page(n) => {
-                        self.cursor.saturating_add_signed(n).min(last)
-                    }
-                };
-                match m {
-                    CursorMove::HalfPage(_) => self.scroll.show(self.cursor),
-                    CursorMove::Page(n) => self.scroll.scroll(n, self.rows.len(), self.cursor),
-                    _ => {}
-                }
-                self.set_cursor(target);
-            }
-            Action::ToggleGroup => {
-                let anchor = self.rows.anchor(self.cursor);
-                if self.rows.toggle_group(self.cursor) {
-                    self.cursor = self.rows.anchor_index(anchor.as_ref());
-                    self.table = None;
-                    self.scroll.reset();
-                    self.sync_browse_cue();
+                if self.results.move_cursor(m) {
+                    self.controls.reset_details_scroll();
                 }
             }
+            Action::ToggleGroup => self.results.toggle_group(),
             Action::TogglePick => {
-                if let Some(row) = self.rows.row(self.cursor) {
-                    if !row.release.can_grab() {
-                        self.not_grabbable(row.position);
-                    } else {
-                        self.rows.set_selected(self.cursor, !row.selected);
-                        // The row is repainted in place. A step down first
-                        // shows the row the cursor leaves, as a half page
-                        // does; on the last row nothing scrolls.
-                        let next = (self.cursor + 1).min(self.rows.len().saturating_sub(1));
-                        if next != self.cursor {
-                            self.scroll.show(self.cursor);
-                            self.set_cursor(next);
-                        }
-                        self.table = None;
-                        self.controls.reset_details_scroll();
-                    }
+                if let Some(position) = self.results.toggle_pick() {
+                    self.not_grabbable(position);
+                } else {
+                    self.controls.reset_details_scroll();
                 }
             }
             Action::SelectAll => {
-                let skipped = self.rows.select_all();
-                self.table = None;
+                let skipped = self.results.select_all();
                 if skipped != 0 {
                     self.notify(format!("{skipped} not grabbable skipped"), true, 4);
                 }
             }
             Action::ClearPicks => {
-                self.rows.clear_marks();
-                self.table = None;
-                self.scroll.reset();
+                self.results.clear_picks();
                 self.notify("picks cleared", false, 2);
             }
             Action::BumpShow(delta) => {
-                if let Some(ceiling) = self.rows.bump_show(delta) {
+                if let Some(ceiling) = self.results.rows.bump_show(delta) {
                     self.derive(false);
-                    let shown = self.rows.len();
+                    let shown = self.results.rows.len();
                     self.notify(
                         format!(
                             "showing {shown} row{} (+/- adjusts, up to {ceiling})",
@@ -407,7 +373,7 @@ impl App {
                 self.effects(e);
             }
             Action::ToggleDetails => {
-                self.details = !self.details;
+                self.results.details = !self.results.details;
                 self.controls.reset_details_scroll();
             }
             Action::RescanLibrary => {
@@ -428,9 +394,9 @@ impl App {
             }
             Action::UpNext => {
                 let e = self.workflows.open_up_next(
-                    self.rows.library.as_ref(),
+                    self.results.rows.library.as_ref(),
                     self.jobs.rescanning,
-                    self.rows.clock_today(),
+                    self.results.rows.clock_today(),
                     self.session.request().indexer.as_deref(),
                 );
                 self.effects(e);
@@ -454,9 +420,9 @@ impl App {
             self.workflows.show_progress();
             return;
         }
-        let mut picks = self.rows.picked();
+        let mut picks = self.results.rows.picked();
         if picks.is_empty() {
-            if self.rows.has_marks() {
+            if self.results.rows.has_marks() {
                 self.notify(
                     "picked listings unavailable — change filters or press A to clear picks",
                     true,
@@ -464,7 +430,7 @@ impl App {
                 );
                 return;
             }
-            let Some(row) = self.rows.row(self.cursor) else {
+            let Some(row) = self.results.current() else {
                 return;
             };
             if !row.release.can_grab() {
@@ -475,7 +441,7 @@ impl App {
         }
         let snapshot: Vec<_> = picks.into_iter().cloned().collect();
         self.workflows
-            .confirm_grab(&snapshot, &|r| self.rows.library_match(r));
+            .confirm_grab(&snapshot, &|r| self.results.rows.library_match(r));
     }
     pub(super) fn submit_history(&mut self, query: String) {
         match self

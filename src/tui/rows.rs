@@ -100,6 +100,22 @@ impl MatchCache {
     }
 }
 
+/// One filter/rank pass. Keep the groups and their accounting together,
+/// including the empty projection used between searches.
+#[derive(Default)]
+struct DerivedRows {
+    groups: Vec<Vec<ResultRow>>,
+    prepared: Option<PreparedCounts>,
+    has_packs_and_episodes: bool,
+    hidden: std::collections::BTreeMap<ExclusionReason, usize>,
+    hidden_reasons: Vec<String>,
+    library_hidden_title: Option<String>,
+    suspect_total: usize,
+    foreign_total: usize,
+    kept_count: usize,
+    unhidden: usize,
+}
+
 pub struct RowModel {
     pub library: Option<Arc<LibraryScan>>,
     pub library_warnings: Vec<String>,
@@ -126,11 +142,8 @@ pub struct RowModel {
     kept_count: usize,
     /// Kept rows with the library hide undone, capped like the rows.
     unhidden: usize,
-    /// Marks survive hiding: rows are rebuilt from these listings.
-    selected_keys: HashSet<ListingKey>,
-    /// Explicit per-group expand/collapse toggles overriding the automatic
-    /// dominant-group expansion rule.
-    group_overrides: HashMap<EncodeIdentity, bool>,
+    /// Picks and explicit fold choices survive local filtering.
+    view: ViewState,
     /// Every derived row, by encode group; the head first.
     groups: Vec<Vec<ResultRow>>,
     /// `(group, member)` of each row on screen, in table order.
@@ -163,8 +176,7 @@ impl RowModel {
             prepared: None,
             kept_count: 0,
             unhidden: 0,
-            selected_keys: HashSet::new(),
-            group_overrides: HashMap::new(),
+            view: ViewState::default(),
             groups: Vec::new(),
             visible: Vec::new(),
             clock: Box::new(local_today),
@@ -316,26 +328,39 @@ impl RowModel {
             *self.matches.get_mut() = None;
         }
         self.outcome = outcome;
-        self.hidden_reasons.clear();
-        self.suspect_total = 0;
-        self.suspect_hidden = 0;
-        self.foreign_total = 0;
-        self.foreign_hidden = 0;
-        self.library_hidden = 0;
-        self.library_hidden_title = None;
-        self.kind_hidden = 0;
-        self.resolution_hidden = 0;
-        self.season_hidden = 0;
-        self.kept_count = 0;
         self.today = (self.clock)();
-        self.has_packs_and_episodes = false;
-        let Some(outcome) = self.outcome.clone() else {
-            self.prepared = None;
-            self.groups.clear();
-            self.visible.clear();
-            self.unhidden = 0;
-            return;
-        };
+        if let Some(outcome) = &self.outcome
+            && !self.show_manual
+        {
+            self.show_limit = SHOW_CEILING.min(outcome.len());
+        }
+        let rows = self
+            .outcome
+            .as_ref()
+            .map(|outcome| self.derive_rows(outcome, filters))
+            .unwrap_or_default();
+        // Keep the existing public counters, all from this same pass.
+        use ExclusionReason as Reason;
+        let count = |reason| rows.hidden.get(&reason).copied().unwrap_or(0);
+        self.suspect_hidden = count(Reason::Suspect);
+        self.foreign_hidden = count(Reason::English);
+        self.season_hidden = count(Reason::Season);
+        self.kind_hidden = count(Reason::Kind);
+        self.resolution_hidden = count(Reason::Resolution);
+        self.library_hidden = count(Reason::Library);
+        self.suspect_total = rows.suspect_total;
+        self.foreign_total = rows.foreign_total;
+        self.kept_count = rows.kept_count;
+        self.unhidden = rows.unhidden;
+        self.hidden_reasons = rows.hidden_reasons;
+        self.library_hidden_title = rows.library_hidden_title;
+        self.has_packs_and_episodes = rows.has_packs_and_episodes;
+        self.prepared = rows.prepared;
+        self.groups = rows.groups;
+        self.project_rows();
+    }
+
+    fn derive_rows(&self, outcome: &SearchOutcome, filters: &TuiFilters) -> DerivedRows {
         let (mut packs, mut episodes) = (false, false);
         for listing in outcome.listings() {
             match listing.analysis.facts.kind {
@@ -344,12 +369,8 @@ impl RowModel {
                 _ => {}
             }
             if packs && episodes {
-                self.has_packs_and_episodes = true;
                 break;
             }
-        }
-        if !self.show_manual {
-            self.show_limit = SHOW_CEILING.min(outcome.len());
         }
         let listings: Vec<&Listing> = outcome.listings().collect();
         let releases: Vec<&Release> = listings.iter().map(|l| &*l.release).collect();
@@ -368,7 +389,7 @@ impl RowModel {
                 Overlays {
                     suspect: Some(&suspect),
                     in_library: hide.then_some(&in_library as &dyn Fn(&Release) -> bool),
-                    prefer_listing: (!self.selected_keys.is_empty())
+                    prefer_listing: (!self.view.selected_keys.is_empty())
                         .then_some(&marked as &dyn Fn(&Release) -> bool),
                 },
                 Some(&facts),
@@ -376,15 +397,7 @@ impl RowModel {
             )
         };
         use ExclusionReason as Reason;
-        self.suspect_total = filtered.suspect_total;
-        self.suspect_hidden = filtered.count(Reason::Suspect);
-        self.foreign_total = filtered.foreign_total;
-        self.foreign_hidden = filtered.count(Reason::English);
-        self.season_hidden = filtered.count(Reason::Season);
-        self.kind_hidden = filtered.count(Reason::Kind);
-        self.resolution_hidden = filtered.count(Reason::Resolution);
-        self.library_hidden = filtered.count(Reason::Library);
-        self.kept_count = filtered.kept.len();
+        let mut library_hidden_title = None;
         if !filtered.library_hidden_rows.is_empty() {
             let mut label_counts: HashMap<String, usize> = HashMap::new();
             let mut first_order: Vec<String> = Vec::new();
@@ -400,9 +413,9 @@ impl RowModel {
             if let Some(top) = first_order
                 .into_iter()
                 .max_by_key(|label| label_counts[label])
-                .filter(|label| label_counts[label] * 2 > self.library_hidden)
+                .filter(|label| label_counts[label] * 2 > filtered.count(Reason::Library))
             {
-                self.library_hidden_title = Some(top);
+                library_hidden_title = Some(top);
             }
         }
         let kind_label = if filters.effective.kind == KindFilter::Packs {
@@ -410,7 +423,11 @@ impl RowModel {
         } else {
             "pack"
         };
-        let suffix = if self.kind_hidden != 1 { "s" } else { "" };
+        let suffix = if filtered.count(Reason::Kind) != 1 {
+            "s"
+        } else {
+            ""
+        };
         let label = |reason: Reason, count: usize| match reason {
             Reason::Protocol => format!("non-{}", filters.effective.protocol_filter.as_str()),
             Reason::Seeders => {
@@ -468,12 +485,11 @@ impl RowModel {
             reasons.push((over, "over row cap (+)".into()));
         }
         reasons.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
-        self.hidden_reasons = reasons
+        let hidden_reasons = reasons
             .into_iter()
             .map(|(count, reason)| format!("{} {reason}", grouped(count)))
             .collect();
-        self.unhidden = filtered.unhidden.len().min(show);
-        self.groups = groups
+        let groups: Vec<Vec<ResultRow>> = groups
             .iter()
             .take(show)
             .map(|(key, members)| {
@@ -496,13 +512,24 @@ impl RowModel {
                     .collect()
             })
             .collect();
-        self.project_rows();
-        self.prepared = Some(PreparedCounts {
-            displayed: self.groups.iter().map(Vec::len).sum(),
+        let prepared = Some(PreparedCounts {
+            displayed: groups.iter().map(Vec::len).sum(),
             received_count: releases.len() + outcome.other_episodes,
             filtered_count: filtered.filtered_count,
             deduplicated_count: filtered.deduplicated_count,
         });
+        DerivedRows {
+            groups,
+            prepared,
+            has_packs_and_episodes: packs && episodes,
+            hidden: filtered.hidden,
+            hidden_reasons,
+            library_hidden_title,
+            suspect_total: filtered.suspect_total,
+            foreign_total: filtered.foreign_total,
+            kept_count: filtered.kept.len(),
+            unhidden: filtered.unhidden.len().min(show),
+        }
     }
 
     fn project_rows(&mut self) {
@@ -516,7 +543,8 @@ impl RowModel {
                 continue;
             };
             head.expanded = head.group.as_ref().is_some_and(|key| {
-                self.group_overrides
+                self.view
+                    .group_overrides
                     .get(key)
                     .copied()
                     .unwrap_or(default_expanded)
@@ -549,7 +577,7 @@ impl RowModel {
         else {
             return false;
         };
-        self.group_overrides.insert(key, !expanded);
+        self.view.group_overrides.insert(key, !expanded);
         self.project_rows();
         true
     }
@@ -564,7 +592,11 @@ impl RowModel {
         {
             return found.expanded;
         }
-        self.group_overrides.get(group).copied().unwrap_or(false)
+        self.view
+            .group_overrides
+            .get(group)
+            .copied()
+            .unwrap_or(false)
     }
 
     // ── picks ────────────────────────────────────────────────────────
@@ -582,12 +614,12 @@ impl RowModel {
 
     /// Whether any listing is marked, shown or not.
     pub fn has_marks(&self) -> bool {
-        !self.selected_keys.is_empty()
+        !self.view.selected_keys.is_empty()
     }
 
     fn is_marked(&self, release: &Release) -> bool {
-        !self.selected_keys.is_empty()
-            && listing_key(release).is_some_and(|key| self.selected_keys.contains(&key))
+        !self.view.selected_keys.is_empty()
+            && listing_key(release).is_some_and(|key| self.view.selected_keys.contains(&key))
     }
 
     /// Mark or unmark the row on screen at `index`. False (and unchanged)
@@ -602,9 +634,9 @@ impl RowModel {
         };
         row.selected = selected;
         if selected {
-            self.selected_keys.insert(key);
+            self.view.selected_keys.insert(key);
         } else {
-            self.selected_keys.remove(&key);
+            self.view.selected_keys.remove(&key);
         }
         true
     }
@@ -632,7 +664,7 @@ impl RowModel {
             .filter_map(ResultRow::listing_key)
             .collect();
         for key in &keys {
-            self.selected_keys.remove(key);
+            self.view.selected_keys.remove(key);
         }
         let mut refresh = Vec::new();
         for (g, group) in self.groups.iter_mut().enumerate() {
@@ -663,26 +695,27 @@ impl RowModel {
     /// A new search: picks and expansion belonged to the old results.
     pub fn reset_view(&mut self) {
         self.clear_marks();
-        self.group_overrides.clear();
+        self.view.group_overrides.clear();
     }
 
     /// The picks and group toggles of the rows on screen, to put back if a
     /// replacement search reverts to them.
     pub fn view_state(&self) -> ViewState {
-        ViewState {
-            selected_keys: self.selected_keys.clone(),
-            group_overrides: self.group_overrides.clone(),
-        }
+        self.view.clone()
+    }
+
+    /// Hand the current choices to a replacement's rollback point.
+    pub(super) fn take_view(&mut self) -> ViewState {
+        std::mem::take(&mut self.view)
     }
 
     /// Replace picks and group toggles with `view`'s; the caller re-derives.
     pub fn restore_view(&mut self, view: ViewState) {
-        self.selected_keys = view.selected_keys;
-        self.group_overrides = view.group_overrides;
+        self.view = view;
     }
 
     pub fn clear_marks(&mut self) {
-        self.selected_keys.clear();
+        self.view.selected_keys.clear();
         for row in self.groups.iter_mut().flatten() {
             row.selected = false;
             row.folded_picks = 0;
@@ -764,6 +797,7 @@ impl RowModel {
 }
 
 /// Picks and group toggles saved by [`RowModel::view_state`].
+#[derive(Clone, Default)]
 pub struct ViewState {
     selected_keys: HashSet<ListingKey>,
     group_overrides: HashMap<EncodeIdentity, bool>,

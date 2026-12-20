@@ -26,6 +26,7 @@ pub(super) struct Chrome {
     pane: Vec<Line<'static>>,
     details: Vec<Line<'static>>,
     summary: Line<'static>,
+    feedback: Option<Line<'static>>,
     chips: Line<'static>,
     heading: Option<String>,
     up_next_ready: Option<usize>,
@@ -65,7 +66,7 @@ impl App {
         self.width() >= TuiWidth::COMFORTABLE
     }
     pub(super) fn table_visible(&self) -> bool {
-        self.session.searching().is_some() || !self.rows.is_empty()
+        self.session.searching().is_some() || !self.results.rows.is_empty()
     }
     fn chips(&self) -> Line<'static> {
         if self.session.on_splash() {
@@ -85,22 +86,27 @@ impl App {
                 super::super::presentation::ERROR,
             );
         }
-        if let Some(s) = self.session.searching().filter(|_| self.rows.is_empty()) {
+        if let Some(s) = self
+            .session
+            .searching()
+            .filter(|_| self.results.rows.is_empty())
+        {
             return lines::waiting_summary(s, self.comfortable());
         }
-        let Some(p) = self.rows.prepared() else {
+        let Some(p) = self.results.rows.prepared() else {
             return Line::default();
         };
         lines::summary_line(
             self.width(),
             lines::Summary {
-                visible: self.rows.len(),
+                visible: self.results.rows.len(),
                 received: p.received_count,
-                folded: self.rows.folded_count(),
-                in_library: self.rows.in_library_count(),
-                suspects: self.rows.suspect_shown_count(),
-                reasons: &self.rows.hidden_reasons,
+                folded: self.results.rows.folded_count(),
+                in_library: self.results.rows.in_library_count(),
+                suspects: self.results.rows.suspect_shown_count(),
+                reasons: &self.results.rows.hidden_reasons,
                 airdates_failed: self
+                    .results
                     .rows
                     .outcome()
                     .is_some_and(|o| o.status.schedule.failure().is_some()),
@@ -108,11 +114,11 @@ impl App {
         )
     }
     fn picks(&self) -> Picks {
-        let picks = self.rows.picked();
+        let picks = self.results.rows.picked();
         let releases: Vec<_> = picks.iter().map(|r| r.release.as_ref()).collect();
         let flagged = releases
             .iter()
-            .filter(|r| self.rows.library_match(r).is_some())
+            .filter(|r| self.results.rows.library_match(r).is_some())
             .count();
         let outside_batch = if let Some(batch) = self
             .workflows
@@ -135,7 +141,9 @@ impl App {
         Picks {
             count: picks.len(),
             review: match picks.len() {
-                0 if !self.comfortable() && (self.details || self.controls.filter_bar_open()) => {
+                0 if !self.comfortable()
+                    && (self.results.details || self.controls.filter_bar_open()) =>
+                {
                     "review".into()
                 }
                 0 => "review row".into(),
@@ -144,6 +152,7 @@ impl App {
                 n => format!("review {n} picks"),
             },
             can_select_all: self
+                .results
                 .rows
                 .rows()
                 .any(|r| !r.selected && r.release.can_grab()),
@@ -151,23 +160,56 @@ impl App {
             outside_batch,
         }
     }
-    fn bottom(&self, picks: &Picks) -> Bottom {
+    /// Persistent conditions come from the controls and the displayed
+    /// outcome. A toast or the last action's reply cannot clear them.
+    fn feedback(&self, picks: &Picks) -> Option<Line<'static>> {
+        // A rejected submission explains what to fix in the active draft.
+        if let Some(status) = &self.status
+            && status.kind == StatusKind::Message
+        {
+            return Some(status.line.clone());
+        }
+        if let Some(reason) = self.controls.numeric_error() {
+            return Some(Line::styled(
+                crate::formatting::terminal_text(reason),
+                Color::Yellow,
+            ));
+        }
+        if self.controls.browse_draft() {
+            return Some(Line::from(super::super::controls::BROWSE_PROMPT));
+        }
+        if let Some(status) = &self.status {
+            return Some(status.line.clone());
+        }
+        if picks.count == 0
+            && self.session.request().browse
+            && matches!(self.session.state(), SessionState::Loaded(_))
+            && !self.filters.live().hide_in_library
+        {
+            let count = self.results.rows.in_library_count();
+            if count > 0 {
+                return Some(Line::styled(
+                    format!("{count} owned — l hides them"),
+                    WARNING,
+                ));
+            }
+        }
+        None
+    }
+    fn bottom(&self, chrome: &Chrome) -> Bottom {
+        let picks = &chrome.picks;
         let search = self.session.searching();
         let running = self.workflows.grabs().running();
-        let warning = self.rows.outcome().and_then(lines::search_warnings);
-        let news = running
-            || search.is_some()
-            || self.status.as_ref().is_some_and(|s| {
-                s.line.width() > 0 && (picks.count == 0 || s.kind != StatusKind::BrowseCue)
-            });
+        let warning = self.results.rows.outcome().and_then(lines::search_warnings);
+        let news = running || search.is_some() || chrome.feedback.is_some();
         let mut selection = Line::default();
         let mut status = Line::default();
         let library = if self.session.on_splash() {
             None
         } else {
             lines::library_status(
-                self.rows.library.as_deref(),
-                &self.rows.library_warnings,
+                self.results.rows.library.as_deref(),
+                &self.results.rows.library_warnings,
                 self.jobs.rescanning,
                 self.settings.media_dir.as_deref(),
                 self.comfortable(),
@@ -176,7 +218,7 @@ impl App {
         let separate = !news
             && warning.is_none()
             && !self.jobs.rescanning
-            && self.rows.library_warnings.is_empty()
+            && self.results.rows.library_warnings.is_empty()
             && picks.count > 0;
         if separate {
             selection = picks.line.clone();
@@ -207,10 +249,8 @@ impl App {
             {
                 status.push_span(format!(" · {BACK_KEYS} cancels"));
             }
-        } else if news {
-            if let Some(s) = &self.status {
-                status = s.line.clone();
-            }
+        } else if let Some(line) = &chrome.feedback {
+            status = line.clone();
             if picks.count > 0 {
                 append(&mut status, lines::picks_suffix(picks.count, false));
             }
@@ -237,7 +277,7 @@ impl App {
         let tall = lines::status_is_tall(
             &status,
             self.width(),
-            !running && search.is_some() && self.rows.library.is_none(),
+            !running && search.is_some() && self.results.rows.library.is_none(),
         );
         let status = if status.width() == 0 {
             vec![]
@@ -251,10 +291,11 @@ impl App {
         }
     }
     fn prepare_table(&mut self) {
-        if !self.table_visible() || self.table.is_some() {
+        if !self.table_visible() || self.results.table.is_some() {
             return;
         }
         let rows: Vec<_> = self
+            .results
             .rows
             .rows()
             .map(|row| TableRow {
@@ -267,7 +308,7 @@ impl App {
                     .content_key()
                     .is_some_and(|k| self.workflows.grabs().grabbed_keys().contains(&k)),
                 suspect: row.suspect.is_some(),
-                in_library: self.rows.library_match(&row.release).is_some(),
+                in_library: self.results.rows.library_match(&row.release).is_some(),
                 group: GroupBadge::from(row),
             })
             .collect();
@@ -276,18 +317,19 @@ impl App {
             rows: &rows,
             now: UtcDateTime::now(),
             show_protocol: self.filters.live().effective.protocol_filter == ProtocolFilter::Any,
-            show_library: self.rows.library.is_none() || self.rows.library_check_active(),
-            library_pending: self.rows.library.is_none(),
+            show_library: self.results.rows.library.is_none()
+                || self.results.rows.library_check_active(),
+            library_pending: self.results.rows.library.is_none(),
             settled: s.is_none(),
             skeleton: s.is_some_and(|s| s.phase == SearchPhase::Searching),
             sort_order: self.filters.live().effective.sort_order,
         };
-        self.table = Some(t.prepare(self.width()));
+        self.results.table = Some(t.prepare(self.width()));
     }
     /// Up Next is set up with TVmaze on and a TV library, and opens once
     /// that library is scanned and has series folders.
     pub(super) fn up_next_cue(&self) -> lines::UpNextCue {
-        let library = self.rows.library.as_ref();
+        let library = self.results.rows.library.as_ref();
         let episodes = library.and_then(|l| l.episodes());
         if self.settings.tvmaze_url.is_none() {
             lines::UpNextCue::Off("TVmaze is disabled")
@@ -312,7 +354,7 @@ impl App {
                 focus: self.controls.focus(),
                 probe_error: self.jobs.probe_error.as_deref(),
                 indexer_count: self.jobs.indexers,
-                library: self.rows.library.as_deref(),
+                library: self.results.rows.library.as_deref(),
                 up_next: self.up_next_cue(),
                 // A dialog over the splash (the filtered history picker
                 // above all) must not show unrelated queries behind it.
@@ -324,8 +366,8 @@ impl App {
                 width,
             }),
             SessionState::Failed(f) => lines::error_text(&f.error, f.previous.is_some()),
-            SessionState::Loaded(_) if self.rows.is_empty() => {
-                lines::zero_results_text(req, &self.rows, f)
+            SessionState::Loaded(_) if self.results.rows.is_empty() => {
+                lines::zero_results_text(req, &self.results.rows, f)
             }
             _ => vec![],
         };
@@ -340,13 +382,13 @@ impl App {
             })
             .collect();
         let details = self
-            .rows
-            .row(self.cursor)
-            .filter(|_| self.details)
+            .results
+            .current()
+            .filter(|_| self.results.details)
             .map(|r| {
                 lines::details_text(
                     &r.release,
-                    self.rows.library_match(&r.release).as_deref(),
+                    self.results.rows.library_match(&r.release).as_deref(),
                     r.suspect.as_ref(),
                     self.width(),
                     UtcDateTime::now(),
@@ -355,32 +397,38 @@ impl App {
             .unwrap_or_default();
 
         let (copy, open) = self.link_availability();
-        let show_status = if self.rows.library_hidden_dominant()
+        let show_status = if self.results.rows.library_hidden_dominant()
             && !self.session.on_splash()
             && self.session.failed().is_none()
         {
-            let hidden = self.rows.library_hidden;
+            let hidden = self.results.rows.library_hidden;
             let overhead = lines::owned_show_banner_overhead(hidden);
             let status_room = width.saturating_sub(overhead);
             if status_room >= 8
-                && let Some(status) = self.rows.show_status(status_room)
+                && let Some(status) = self.results.rows.show_status(status_room)
             {
                 lines::owned_show_banner(width, &status, hidden)
             } else {
-                lines::owned_banner(width, self.rows.library_hidden_title.as_deref(), hidden)
+                lines::owned_banner(
+                    width,
+                    self.results.rows.library_hidden_title.as_deref(),
+                    hidden,
+                )
             }
         } else {
-            self.rows
+            self.results
+                .rows
                 .show_status(width)
                 .map_or_else(Line::default, |status| Line::raw(status.to_string()))
         };
         let up_next_ready = self.workflows.up_next_ready_count(
-            self.rows.library.as_ref(),
-            self.rows.clock_today(),
+            self.results.rows.library.as_ref(),
+            self.results.rows.clock_today(),
             self.session.request().indexer.as_deref(),
         );
         let heading = (!self.session.on_splash())
             .then(|| lines::results_heading(req, self.session.matched_indexers(), self.width()));
+        let picks = self.picks();
         Chrome {
             pane,
             details,
@@ -389,10 +437,11 @@ impl App {
             chips: self.chips(),
             show_status,
             summary: self.summary(),
-            picks: self.picks(),
+            feedback: self.feedback(&picks),
+            picks,
             group_label: self
-                .rows
-                .row(self.cursor)
+                .results
+                .current()
                 .filter(|r| self.comfortable() && r.group.is_some())
                 .map(|r| {
                     let verb = if r.expanded { "collapse" } else { "expand" };
@@ -414,7 +463,7 @@ impl App {
         let mut hints: Vec<Hint<'a>> = self.controls.hints(&cx, &self.filters);
         // These keys still dispatch to explain unavailable actions. Advertise
         // only what the current session, picks and cursor can actually do.
-        let row = self.rows.row(self.cursor);
+        let row = self.results.current();
         let pickable = row.is_some_and(|r| r.release.can_grab());
         hints.retain_mut(|hint| match hint.action {
             HintAction::History | HintAction::OpenHistorySearch => {
@@ -426,7 +475,7 @@ impl App {
                 }
                 pickable
             }
-            HintAction::ClearSelection => self.rows.has_marks(),
+            HintAction::ClearSelection => self.results.rows.has_marks(),
             HintAction::SelectAll => chrome.picks.can_select_all,
             // In compact grouped results the query row already advertises /.
             HintAction::FocusQuery
@@ -446,7 +495,9 @@ impl App {
                 if !cx.grab_running {
                     hint.label = &chrome.picks.review;
                 }
-                cx.grab_running || chrome.picks.count > 0 || (pickable && !self.rows.has_marks())
+                cx.grab_running
+                    || chrome.picks.count > 0
+                    || (pickable && !self.results.rows.has_marks())
             }
             _ => true,
         });
@@ -460,11 +511,11 @@ impl App {
         use_view: impl FnOnce(&View<'_>) -> R,
     ) -> R {
         let req = self.session.request();
-        let body = match self.table.as_ref().filter(|_| self.table_visible()) {
+        let body = match self.results.table.as_ref().filter(|_| self.table_visible()) {
             Some(table) => Body::Table {
                 table,
-                cursor: (!self.rows.is_empty()).then_some(self.cursor),
-                offset: self.scroll.top(),
+                cursor: (!self.results.rows.is_empty()).then_some(self.results.cursor),
+                offset: self.results.top(),
             },
             None => Body::Pane(&chrome.pane),
         };
@@ -522,15 +573,13 @@ impl App {
             }
         };
         self.chrome_dirty = false;
-        let bottom = self.bottom(&chrome.picks);
+        let bottom = self.bottom(&chrome);
         // The header occupies one row regardless of its text. Fit the range
         // only after measuring and settling this frame's actual body.
         let plan = self.with_view(&chrome, &bottom, Line::default(), |v| {
             v.measure(frame.area())
         });
-        let visible = self
-            .scroll
-            .frame(plan.table_body_rows, self.rows.len(), self.cursor);
+        let visible = self.results.frame(plan.table_body_rows);
         // Short terminals can lose the entire chip line. Keep the active
         // order visible even if its column (e.g. Quality) is also hidden.
         let compact_heading = chrome
@@ -549,9 +598,9 @@ impl App {
             compact_heading.as_deref().or(chrome.heading.as_deref()),
             self.jobs.probe_error.as_deref(),
             self.jobs.indexers,
-            self.rows.library.as_deref(),
+            self.results.rows.library.as_deref(),
             self.jobs.rescanning,
-            lines::row_position(self.cursor, self.rows.len(), visible),
+            lines::row_position(self.results.cursor, self.results.rows.len(), visible),
             chrome.up_next_ready,
         );
         self.controls.update_viewport(Viewport {
