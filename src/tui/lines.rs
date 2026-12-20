@@ -854,23 +854,23 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
 
 pub(super) fn splash_logo(width: usize, spare_rows: usize) -> Vec<Line<'static>> {
     const TAGLINE: &str = "search prowlarr · pick releases · hand them back";
-    const MIDDLE: &str = "        ██           ";
-    const COMPACT: &str = "█▀ ▀█▀ ▀█  ";
+    const MIDDLE: &str = "    ██      ████████     ";
+    const COMPACT: &str = "▀█▀ █▀█  ";
     let accent = |text: &'static str| Span::styled(text, ACCENT);
     let name = Span::styled(APP_NAME, BOLD);
     if spare_rows >= 6 && width >= cell_len(MIDDLE) + cell_len(TAGLINE) {
         vec![
-            Line::from(accent("████          ████")),
-            Line::from(vec![accent("██    ██████    ██   "), name]),
+            Line::from(accent("██████████  ████████")),
+            Line::from(vec![accent("    ██      ██      ██   "), name]),
             Line::from(vec![accent(MIDDLE), Span::styled(TAGLINE, MUTED)]),
-            Line::from(accent("██      ██      ██")),
-            Line::from(accent("████          ████")),
+            Line::from(accent("    ██      ██    ██")),
+            Line::from(accent("    ██      ██      ██")),
             Line::default(),
         ]
     } else if spare_rows >= 3 && width >= cell_len(COMPACT) + APP_NAME.len() {
         vec![
             Line::from(vec![accent(COMPACT), name]),
-            Line::from(accent("█▄  █  ▄█")),
+            Line::from(accent(" █  █▀▄")),
             Line::default(),
         ]
     } else {

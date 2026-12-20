@@ -229,14 +229,14 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     .unwrap();
     assert!(row(term.backend().buffer(), 1).contains("/  Search indexers — Enter runs it"));
     let splash = term.backend().buffer();
-    assert_eq!(row(splash, 3).trim(), "████          ████");
-    assert_eq!(row(splash, 4).trim(), "██    ██████    ██   trova");
+    assert_eq!(row(splash, 3).trim_end(), " ██████████  ████████");
+    assert_eq!(row(splash, 4).trim_end(), "     ██      ██      ██   trova");
     assert_eq!(
-        row(splash, 5).trim(),
-        "██           search prowlarr · pick releases · hand them back"
+        row(splash, 5).trim_end(),
+        "     ██      ████████     search prowlarr · pick releases · hand them back"
     );
-    assert_eq!(row(splash, 6).trim(), "██      ██      ██");
-    assert_eq!(row(splash, 7).trim(), "████          ████");
+    assert_eq!(row(splash, 6).trim_end(), "     ██      ██    ██");
+    assert_eq!(row(splash, 7).trim_end(), "     ██      ██      ██");
     assert_eq!(
         row(splash, 9).trim(),
         "✓ prowlarr ok · 2 indexers · library scanning…"

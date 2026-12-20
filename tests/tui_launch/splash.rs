@@ -248,10 +248,11 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
             assert_eq!(painted.contains("? help"), failed, "{case}");
             assert!(painted.contains("Up Next off"), "{case}");
             if height >= 24 {
-                assert!(painted.contains("████          ████"), "{case}");
+                assert!(painted.contains("██████████  ████████"), "{case}");
                 assert!(painted.contains("hand them back"), "{case}");
             } else if height == 16 {
-                assert!(painted.contains("█▀ ▀█▀ ▀█"), "{case}");
+                assert!(painted.contains("▀█▀ █▀█"), "{case}");
+                assert!(painted.contains(" █  █▀▄"), "{case}");
                 assert!(painted.contains("alpha"), "{case}");
             } else {
                 assert!(!painted.contains('█'), "{case}");
