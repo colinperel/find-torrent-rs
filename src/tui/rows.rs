@@ -241,7 +241,7 @@ impl RowModel {
 
     // ── suspects ─────────────────────────────────────────────────────
 
-    /// Why `release` looks fake, against this outcome's TVmaze answer.
+    /// Visible rows flagged as suspect.
     pub fn suspect_shown_count(&self) -> usize {
         self.rows().filter(|row| row.suspect.is_some()).count()
     }
@@ -676,8 +676,6 @@ impl RowModel {
         self.view.group_overrides.clear();
     }
 
-    /// The picks and group toggles of the rows on screen, to put back if a
-    /// replacement search reverts to them.
     /// Hand the current choices to a replacement's rollback point.
     pub(super) fn take_view(&mut self) -> ViewState {
         std::mem::take(&mut self.view)
