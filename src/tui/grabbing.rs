@@ -253,8 +253,13 @@ impl GrabBatch {
     }
 
     /// Record the answer for the claimed row `index`. Only a `Sending` row
-    /// takes an outcome, once; `false` when the outcome was ignored.
-    pub fn complete(&self, index: usize, outcome: Result<(), GrabError>) -> bool {
+    /// takes an outcome, once; any other answer is ignored.
+    pub fn complete(&self, index: usize, outcome: Result<(), GrabError>) {
+        self.try_complete(index, outcome);
+    }
+
+    /// [`Self::complete`], reporting whether the outcome was recorded.
+    fn try_complete(&self, index: usize, outcome: Result<(), GrabError>) -> bool {
         let mut state = self.lock();
         match state.rows.get_mut(index) {
             Some(row @ RowGrab::Sending) => {
@@ -760,7 +765,7 @@ async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPo
         let release = &batch.rows[index].release;
         match client.grab(release).await {
             Ok(()) => {
-                if batch.complete(index, Ok(()))
+                if batch.try_complete(index, Ok(()))
                     && let Some(key) = release.content_key()
                 {
                     post(GrabMsg::RowGrabbed(batch.clone(), key));

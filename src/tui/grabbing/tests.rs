@@ -141,7 +141,7 @@ fn row_states_only_move_forward_and_each_row_is_claimed_once() {
     let unknown = grab_error(GrabOutcome::Unknown, "no answer");
     assert_eq!(batch.states(), [Queued, Queued, Queued]);
     assert!(
-        !batch.complete(0, Ok(())),
+        !batch.try_complete(0, Ok(())),
         "an unclaimed row takes no outcome"
     );
     assert!(batch.claim(0));
@@ -149,14 +149,16 @@ fn row_states_only_move_forward_and_each_row_is_claimed_once() {
     assert!(!batch.claim(0), "a row is claimed once");
     assert!(!batch.claim(1), "one request in flight at a time");
     assert!(!batch.claim(3), "no such row");
-    assert!(batch.complete(0, Ok(())));
+    assert!(batch.try_complete(0, Ok(())));
     assert!(
-        !batch.complete(0, Err(grab_error(GrabOutcome::Rejected, "late"))),
+        !batch.try_complete(0, Err(grab_error(GrabOutcome::Rejected, "late"))),
         "an outcome is never overwritten"
     );
+    batch.complete(0, Err(grab_error(GrabOutcome::Rejected, "late")));
+    assert_eq!(batch.states()[0], Grabbed, "nor through the public method");
     assert!(!batch.claim(0), "a grabbed row is never resent");
     assert!(batch.claim(1));
-    assert!(batch.complete(1, Err(unknown.clone())));
+    assert!(batch.try_complete(1, Err(unknown.clone())));
     assert!(!batch.claim(1), "an unknown outcome is never replayed");
     assert_eq!(batch.states(), [Grabbed, Failed(unknown.clone()), Queued]);
     batch.finish();
@@ -165,7 +167,8 @@ fn row_states_only_move_forward_and_each_row_is_claimed_once() {
     batch.finish();
     assert_eq!(batch.states(), ended, "finishing twice changes nothing");
     assert!(!batch.claim(2), "nothing is claimed after the batch ends");
-    assert!(!batch.complete(2, Ok(())));
+    assert!(!batch.try_complete(2, Ok(())));
+    batch.complete(2, Ok(()));
     let snap = batch.snapshot();
     assert_eq!(snap.states, ended);
     assert_eq!(snap.outcomes, [Some(Ok(())), Some(Err(unknown)), None]);
