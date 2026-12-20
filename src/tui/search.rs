@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use crate::airdates::{ShowSchedule, fetch_optional_schedule, lookup_show};
+use crate::airdates::{AirdatesError, ShowSchedule, fetch_optional_schedule, lookup_show};
 use crate::client::{self, IndexerAnswer, ProwlarrClient};
 use crate::models::{IndexerRef, Magnitude, ParsedRows, invalid_rows_note};
-use crate::search::SearchSession;
+use crate::search::{ScheduleStatus, SearchSession};
 use crate::tui::state::{
     AnalyzedAnswer, Failed, Idle, Loaded, SearchOutcome, SearchPhase, SearchRequest, Searching,
     SessionState,
@@ -55,8 +55,7 @@ pub enum SearchMessage {
     },
     AirdatesLanded {
         generation: u64,
-        schedule: Option<ShowSchedule>,
-        failed: bool,
+        result: Result<Option<ShowSchedule>, AirdatesError>,
     },
     /// A worker of `generation` panicked; `handle` resumes the panic on the
     /// UI thread unless that search was cancelled, replaced or shut down.
@@ -93,12 +92,10 @@ impl fmt::Debug for SearchMessage {
                 .debug_struct("LookupFailed")
                 .field("generation", generation)
                 .finish_non_exhaustive(),
-            Self::AirdatesLanded {
-                generation, failed, ..
-            } => f
+            Self::AirdatesLanded { generation, result } => f
                 .debug_struct("AirdatesLanded")
                 .field("generation", generation)
-                .field("failed", failed)
+                .field("failed", &result.is_err())
                 .finish_non_exhaustive(),
             Self::WorkerPanicked { generation, .. } => f
                 .debug_struct("WorkerPanicked")
@@ -157,8 +154,6 @@ pub struct SearchController {
     cancelled: CancellationToken,
     /// Aborts every worker, TVmaze included, when the session ends.
     shutdown: CancellationToken,
-    /// The newest search whose TVmaze lookup has started: one per search.
-    airdates_generation: u64,
     /// Running TVmaze lookups, stopped once their generation can no longer
     /// take the answer.
     airdates: Vec<(u64, CancellationToken)>,
@@ -198,7 +193,6 @@ impl SearchController {
             generation: 0,
             cancelled: CancellationToken::new(),
             shutdown: CancellationToken::new(),
-            airdates_generation: 0,
             airdates: Vec::new(),
             clock: Box::new(Instant::now),
             state: SessionState::Idle(Idle { request: initial }),
@@ -282,9 +276,7 @@ impl SearchController {
             previous,
             merged: None,
             matched_indexers: None,
-            schedule: None,
-            airdates_failed: false,
-            skipped_indexers: 0,
+            schedule: ScheduleStatus::NotRequested,
             other_episodes: 0,
         }));
         self.launch(
@@ -299,10 +291,10 @@ impl SearchController {
                 self.analysis.clone(),
             ),
         );
-        if self.wants_airdates(generation)
+        if self.airdates_url.is_some()
             && let Some(show) = lookup_show(&request.query, &[])
         {
-            self.start_airdates(show, generation);
+            self.start_airdates(show);
         }
         match &self.state {
             SessionState::Searching(searching) => searching,
@@ -310,18 +302,19 @@ impl SearchController {
         }
     }
 
-    /// Whether this search may still look its show up on TVmaze beside the
-    /// search: at most once, as soon as the query names the show or a
-    /// release shows a bare query is a series ([`lookup_show`]).
-    fn wants_airdates(&self, generation: u64) -> bool {
-        self.airdates_url.is_some() && self.airdates_generation != generation
-    }
-
-    fn start_airdates(&mut self, show: String, generation: u64) {
-        let Some(url) = self.airdates_url.clone() else {
+    /// The query and several replies can name the same show. Claim the
+    /// lookup before launching it, even if it will fail or find no match.
+    fn start_airdates(&mut self, show: String) {
+        let (Some(url), SessionState::Searching(searching)) = (&self.airdates_url, &mut self.state)
+        else {
             return;
         };
-        self.airdates_generation = generation;
+        if !matches!(searching.schedule, ScheduleStatus::NotRequested) {
+            return;
+        }
+        searching.schedule = ScheduleStatus::Pending;
+        let generation = searching.generation;
+        let url = url.clone();
         let stop = self.shutdown.child_token();
         self.airdates.push((generation, stop.clone()));
         let post = self.post.clone();
@@ -332,15 +325,7 @@ impl SearchController {
                 () = stop.cancelled() => return,
                 result = lookup => result,
             };
-            let (schedule, failed) = match result {
-                Ok(schedule) => (schedule, false),
-                Err(_) => (None, true),
-            };
-            post(SearchMessage::AirdatesLanded {
-                generation,
-                schedule,
-                failed,
-            });
+            post(SearchMessage::AirdatesLanded { generation, result });
         });
     }
 
@@ -489,11 +474,9 @@ impl SearchController {
                 let finished = self.current(generation)?.clone();
                 Some(self.fail(finished, message))
             }
-            SearchMessage::AirdatesLanded {
-                generation,
-                schedule,
-                failed,
-            } => self.airdates_landed(generation, schedule, failed),
+            SearchMessage::AirdatesLanded { generation, result } => {
+                self.airdates_landed(generation, result.into())
+            }
             SearchMessage::WorkerPanicked { generation, panic } => {
                 if self.is_live(generation) {
                     std::panic::resume_unwind(panic);
@@ -509,10 +492,8 @@ impl SearchController {
         searching.other_episodes += answer.other_episodes;
         let show = answer.show.take();
         merged.add(answer);
-        if let Some(show) = show
-            && self.wants_airdates(generation)
-        {
-            self.start_airdates(show, generation);
+        if let Some(show) = show {
+            self.start_airdates(show);
         }
         Some(SearchUpdate::Progressed)
     }
@@ -522,9 +503,9 @@ impl SearchController {
         let merged = searching.merged.as_ref()?;
         if let Some(error) = merged.all_failed() {
             let mut message = error.to_string();
-            if searching.skipped_indexers > 0 {
+            if merged.issues.skipped_indexers > 0 {
                 message += "; ";
-                message += &invalid_rows_note("indexer", searching.skipped_indexers);
+                message += &invalid_rows_note("indexer", merged.issues.skipped_indexers);
             }
             let finished = searching.clone();
             return Some(self.fail(finished, message));
@@ -533,8 +514,8 @@ impl SearchController {
         let outcome = finished.outcome().unwrap_or_else(|| {
             let mut outcome = SearchOutcome::new(finished.request.clone(), Vec::new(), None);
             outcome.matched_indexers = finished.matched_indexers.clone();
-            outcome.schedule = finished.schedule.clone();
-            outcome.airdates_failed = finished.airdates_failed;
+            outcome.status.schedule = finished.schedule.clone();
+            outcome.status.indexers = merged.issues.clone();
             outcome
         });
         self.transition(SessionState::Loaded(Loaded {
@@ -558,8 +539,7 @@ impl SearchController {
     fn airdates_landed(
         &mut self,
         generation: u64,
-        schedule: Option<ShowSchedule>,
-        failed: bool,
+        schedule: ScheduleStatus,
     ) -> Option<SearchUpdate> {
         if self.is_shut_down() {
             return None;
@@ -567,11 +547,10 @@ impl SearchController {
         match &mut self.state {
             SessionState::Searching(state) if state.generation == generation => {
                 state.schedule = schedule;
-                state.airdates_failed = failed;
                 Some(SearchUpdate::AirdatesLanded)
             }
             SessionState::Loaded(state) if state.generation == generation => {
-                state.outcome = state.outcome.with_schedule(schedule, failed);
+                state.outcome.status.schedule = schedule;
                 Some(SearchUpdate::AirdatesLanded)
             }
             SessionState::Searching(Searching {
@@ -583,7 +562,7 @@ impl SearchController {
                 ..
             }) if previous.generation == generation => {
                 // Only the saved response changed, not the displayed rows.
-                previous.outcome = previous.outcome.with_schedule(schedule, failed);
+                previous.outcome.status.schedule = schedule;
                 None
             }
             _ => None,
@@ -912,9 +891,12 @@ mod tests {
         assert!(!paint_now(&searching, shown.as_ref()));
         let partial = controller.outcome().unwrap_or_else(|| unreachable!());
         assert_eq!(titles(&partial), ["A1", "A2", "C1"]);
-        assert_eq!(partial.issues.failures.len(), 1);
+        assert_eq!(partial.status.indexers.failures.len(), 1);
         assert_eq!(
-            (partial.target_count, partial.issues.skipped_indexers),
+            (
+                partial.target_count,
+                partial.status.indexers.skipped_indexers
+            ),
             (3, 1)
         );
 
@@ -965,8 +947,7 @@ mod tests {
             },
             SearchMessage::AirdatesLanded {
                 generation: pending,
-                schedule: Some(schedule()),
-                failed: false,
+                result: Ok(Some(schedule())),
             },
             SearchMessage::WorkerPanicked {
                 generation: pending,
@@ -976,7 +957,40 @@ mod tests {
             assert!(controller.handle(message).is_none());
         }
         let searching = controller.searching().unwrap_or_else(|| unreachable!());
-        assert!(searching.schedule.is_none());
+        assert!(searching.schedule.available().is_none());
+    }
+
+    #[test]
+    fn a_settled_lookup_is_not_restarted_by_later_episode_evidence() {
+        for result in [Ok(None), Err(AirdatesError::RateLimited)] {
+            let mut controller = offline(true);
+            let generation = controller
+                .start(SearchRequest::new("Fixture Show", false, None, None))
+                .generation;
+            controller.handle(targets_for(generation, &[1, 2], 0));
+            controller.handle(answered_message(
+                generation,
+                answer(1, &["Fixture.Show.S01E01"]),
+            ));
+            let pending = controller.outcome().unwrap();
+            assert!(matches!(pending.status.schedule, ScheduleStatus::Pending));
+
+            let expected_error = result.clone().err();
+            controller.handle(SearchMessage::AirdatesLanded { generation, result });
+            controller.handle(answered_message(
+                generation,
+                answer(2, &["Fixture.Show.S01E02"]),
+            ));
+            controller.handle(SearchMessage::Completed { generation });
+            let landed = controller.outcome().unwrap();
+            assert_eq!(landed.len(), 2);
+            assert_eq!(controller.airdates.len(), 1);
+            assert_eq!(landed.status.schedule.failure(), expected_error.as_ref());
+            assert_eq!(landed.status.incomplete(), expected_error.is_some());
+            if expected_error.is_none() {
+                assert!(matches!(landed.status.schedule, ScheduleStatus::NoMatch));
+            }
+        }
     }
 
     #[test]
@@ -1001,8 +1015,7 @@ mod tests {
             }
             let late = SearchMessage::AirdatesLanded {
                 generation: first,
-                schedule: Some(schedule()),
-                failed: false,
+                result: Ok(Some(schedule())),
             };
             // The saved response changed; the screen did not.
             assert!(controller.handle(late).is_none());
@@ -1016,7 +1029,7 @@ mod tests {
             };
             let restored = restored.unwrap_or_else(|| unreachable!());
             assert_eq!(restored.request.query, "Fixture Show S01E01");
-            assert!(restored.schedule.is_some());
+            assert!(restored.schedule().is_some());
         }
 
         // A replaced search's late answer never reaches the new results.
@@ -1027,12 +1040,14 @@ mod tests {
         land(&mut controller, "movie", "Movie.2024");
         let late = SearchMessage::AirdatesLanded {
             generation: first,
-            schedule: Some(schedule()),
-            failed: true,
+            result: Err(AirdatesError::RateLimited),
         };
         assert!(controller.handle(late).is_none());
         let outcome = controller.outcome().unwrap_or_else(|| unreachable!());
-        assert!(outcome.schedule.is_none() && !outcome.airdates_failed);
+        assert!(matches!(
+            outcome.status.schedule,
+            ScheduleStatus::NotRequested
+        ));
 
         // Its own search, running or landed, re-flags rows in place.
         let generation = controller
@@ -1040,8 +1055,7 @@ mod tests {
             .generation;
         let landed = SearchMessage::AirdatesLanded {
             generation,
-            schedule: None,
-            failed: true,
+            result: Err(AirdatesError::RateLimited),
         };
         assert!(matches!(
             controller.handle(landed),
@@ -1050,14 +1064,13 @@ mod tests {
         let generation = land(&mut controller, "landed", "Landed.2024");
         let landed = SearchMessage::AirdatesLanded {
             generation,
-            schedule: Some(schedule()),
-            failed: false,
+            result: Ok(Some(schedule())),
         };
         assert!(matches!(
             controller.handle(landed),
             Some(SearchUpdate::AirdatesLanded)
         ));
-        assert!(controller.outcome().is_some_and(|o| o.schedule.is_some()));
+        assert!(controller.outcome().is_some_and(|o| o.schedule().is_some()));
     }
 
     #[test]
@@ -1130,9 +1143,10 @@ mod tests {
         assert_eq!(outcome.other_episodes, 3);
 
         // Up Next hands over its cached result without a request.
-        let cached = outcome.with_schedule(Some(schedule()), false);
+        let mut cached = outcome;
+        cached.status.schedule = ScheduleStatus::Available(schedule());
         let loaded = controller.show_cached(cached);
-        assert!(loaded.generation > generation && loaded.outcome.schedule.is_some());
+        assert!(loaded.generation > generation && loaded.outcome.schedule().is_some());
     }
 
     fn panics(controller: &mut SearchController, generation: u64) -> bool {
@@ -1220,14 +1234,13 @@ mod tests {
         // A late A answer is ignored; B's own still re-flags its rows.
         let late = |generation| SearchMessage::AirdatesLanded {
             generation,
-            schedule: Some(schedule()),
-            failed: false,
+            result: Ok(Some(schedule())),
         };
         assert!(controller.handle(late(a)).is_none());
-        assert!(controller.outcome().is_some_and(|o| o.schedule.is_none()));
+        assert!(controller.outcome().is_some_and(|o| o.schedule().is_none()));
         let landed = controller.handle(late(b));
         assert!(matches!(landed, Some(SearchUpdate::AirdatesLanded)));
-        assert!(controller.outcome().is_some_and(|o| o.schedule.is_some()));
+        assert!(controller.outcome().is_some_and(|o| o.schedule().is_some()));
     }
 
     #[test]
@@ -1493,6 +1506,7 @@ mod tests {
             titles(&landed),
             ["Fixture.Show.S01E02.From1", "Fixture.Show.S01E02.From2"]
         );
+        assert!(matches!(landed.status.schedule, ScheduleStatus::Pending));
         let _ = fake.tvmaze_gate.send(true);
         let (name, update) = live.step().await;
         assert!(name.starts_with("AirdatesLanded"), "{name}");
@@ -1500,7 +1514,7 @@ mod tests {
         assert!(matches!(update, Some(SearchUpdate::AirdatesLanded)));
         let flagged = live.controller.outcome().unwrap_or_else(|| unreachable!());
         assert_eq!(
-            flagged.schedule.as_ref().map(ShowSchedule::name),
+            flagged.schedule().map(ShowSchedule::name),
             Some("Fixture Show")
         );
         live.join_workers().await;
@@ -1666,8 +1680,12 @@ mod tests {
                 live.controller.handle(message);
             }
             assert_eq!(fake.tvmaze_calls.load(Ordering::SeqCst), 1, "{transition}");
-            let schedule = live.controller.outcome().and_then(|o| o.schedule);
-            assert!(schedule.is_none(), "{transition}");
+            assert!(
+                live.controller
+                    .outcome()
+                    .is_none_or(|o| o.schedule().is_none()),
+                "{transition}"
+            );
         }
     }
 

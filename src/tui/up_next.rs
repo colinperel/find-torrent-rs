@@ -39,6 +39,7 @@ use crate::library::up_next::{
 };
 use crate::library::{LibraryScan, ReleaseCoverage, Series, UpNextSearchPlan};
 use crate::models::{Magnitude, category_ids};
+use crate::search::ScheduleStatus;
 use crate::titles::EpisodeTarget;
 use crate::tui::dialogs::chrome::{
     Scroll, Sheet, SheetSpec, centered, default_width, draw_lines, frame_box, percent, wrap_content,
@@ -1339,17 +1340,20 @@ impl UpNext {
                 );
                 let mut auto_open = None;
                 let mut empty_query = None;
-                if let Some(outcome) = self.search.outcome() {
-                    let outcome = outcome
-                        .with_schedule(row.show.schedule().cloned(), outcome.airdates_failed);
+                if let Some(mut outcome) = self.search.outcome() {
+                    if let Some(schedule) = row.show.schedule() {
+                        outcome.status.schedule = ScheduleStatus::Available(schedule.clone());
+                    }
                     row.note = if is_season {
                         format!("{summary} · {} listings (season)", outcome.len())
                     } else {
                         format!("{summary} · {} exact listings", outcome.len())
                     };
-                    if !outcome.issues.failures.is_empty() {
-                        row.note +=
-                            &format!(" · {} indexer(s) failed", outcome.issues.failures.len());
+                    if !outcome.status.indexers.failures.is_empty() {
+                        row.note += &format!(
+                            " · {} indexer(s) failed",
+                            outcome.status.indexers.failures.len()
+                        );
                     }
                     if single_search && outcome.is_empty() {
                         empty_query = Some(outcome.request.query.clone());

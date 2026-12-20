@@ -517,7 +517,7 @@ pub fn search_progress(
 }
 
 pub fn search_warnings(outcome: &SearchOutcome) -> Option<Line<'static>> {
-    let issues = &outcome.issues;
+    let issues = &outcome.status.indexers;
     if !issues.incomplete() {
         return None;
     }
@@ -889,7 +889,7 @@ pub fn zero_results_text(
     let needle = filters.title_contains.trim();
     let reason = if let Some((prepared, outcome)) = model.prepared().zip(model.outcome()) {
         if prepared.received_count == 0 {
-            let failed = outcome.issues.failures.len();
+            let failed = outcome.status.indexers.failures.len();
             let ok = outcome.target_count.saturating_sub(failed);
             let mut scope = format!("{ok} indexer{} answered", if ok == 1 { "" } else { "s" });
             if failed > 0 {

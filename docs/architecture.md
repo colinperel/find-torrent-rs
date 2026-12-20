@@ -23,6 +23,11 @@ same Prowlarr client and domain rules.
    collector or TUI worker can receive them out of order. The merge places
    each batch in target order, not completion order. A failed indexer is
    not the same as a successful empty answer.
+   Both interfaces use `SearchStatus` for failed indexers, skipped rows and
+   the optional schedule. A disabled check or a lookup with no match isn't
+   a failure. The CLI waits for requested checks before unattended selection;
+   fullscreen rows can appear while a schedule is pending. A late answer
+   updates only the matching search or its restorable snapshot.
 3. [titles](../src/titles) interprets release names. The fullscreen
    [search worker](../src/tui/search.rs) prepares immutable evidence one
    answer at a time. Two CPU slots are shared across searches. Cancellation

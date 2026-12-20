@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::airdates::{ShowSchedule, lookup_show};
-use crate::client::{AllFailed, IndexerAnswer, IndexerFailure, MergedSearch};
+use crate::client::{AllFailed, IndexerAnswer, MergedSearch};
 use crate::formatting::{ellipsize, terminal_text};
 use crate::models::{
     ContentKey, IndexerRef, InvalidToken, Magnitude, ParsedRows, ProtocolFilter, Release,
@@ -16,7 +16,7 @@ use crate::models::{
 };
 use crate::python::python_strip;
 use crate::results::{LaunchFilters, Suspicion, effective_sort};
-use crate::search::SearchIssues;
+use crate::search::{ScheduleStatus, SearchIssues, SearchStatus};
 use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, TitleYear, query_kind};
 use crate::tui::presentation::AnalyzedTitle;
 
@@ -375,11 +375,7 @@ pub struct SearchOutcome {
     /// The non-empty replies, in target order.
     batches: Arc<[Batch]>,
     pub matched_indexers: Option<Arc<[IndexerRef]>>,
-    pub(crate) issues: SearchIssues,
-    /// The TVmaze answer for this search's show: `None` until it lands, when
-    /// no show matched, or when the query names none.
-    pub schedule: Option<ShowSchedule>,
-    pub airdates_failed: bool,
+    pub status: SearchStatus,
     pub target_count: usize,
     pub other_episodes: usize,
 }
@@ -400,20 +396,14 @@ impl SearchOutcome {
             request,
             batches,
             matched_indexers: matched_indexers.map(Arc::from),
-            issues: SearchIssues::default(),
-            schedule: None,
-            airdates_failed: false,
+            status: SearchStatus::default(),
             target_count: 0,
             other_episodes: 0,
         }
     }
 
-    pub fn with_schedule(&self, schedule: Option<ShowSchedule>, failed: bool) -> Self {
-        Self {
-            schedule,
-            airdates_failed: failed,
-            ..self.clone()
-        }
+    pub fn schedule(&self) -> Option<&ShowSchedule> {
+        self.status.schedule.available()
     }
 
     /// Every listing, in target order.
@@ -448,9 +438,9 @@ impl fmt::Debug for SearchOutcome {
         f.debug_struct("SearchOutcome")
             .field("request", &self.request)
             .field("releases", &self.len())
-            .field("failures", &self.issues.failures.len())
-            .field("schedule", &self.schedule.as_ref().map(ShowSchedule::name))
-            .field("airdates_failed", &self.airdates_failed)
+            .field("failures", &self.status.indexers.failures.len())
+            .field("schedule", &self.schedule().map(ShowSchedule::name))
+            .field("airdates_failed", &self.status.schedule.failure().is_some())
             .finish_non_exhaustive()
     }
 }
@@ -467,7 +457,7 @@ pub struct StreamedSearch {
     /// Whether each of `merged.answers` carried listings.
     listed: Vec<bool>,
     batches: Arc<[Batch]>,
-    failures: Arc<[IndexerFailure]>,
+    pub(super) issues: SearchIssues,
 }
 
 impl StreamedSearch {
@@ -476,7 +466,7 @@ impl StreamedSearch {
             merged: MergedSearch::new(indexers),
             listed: Vec::new(),
             batches: Arc::from([]),
-            failures: Arc::from([]),
+            issues: SearchIssues::default(),
         }
     }
 
@@ -497,14 +487,6 @@ impl StreamedSearch {
         &self.batches
     }
 
-    pub fn failures(&self) -> &Arc<[IndexerFailure]> {
-        &self.failures
-    }
-
-    pub fn skipped_releases(&self) -> usize {
-        self.merged.skipped_releases()
-    }
-
     /// The search's error, only when every indexer failed.
     pub fn all_failed(&self) -> Option<AllFailed> {
         self.merged.all_failed()
@@ -512,11 +494,11 @@ impl StreamedSearch {
 
     /// Insert `answer` at its target-order position.
     pub fn add(&mut self, answer: AnalyzedAnswer) {
-        let failed = answer.metadata.error.is_some();
+        let changes_issues = answer.metadata.error.is_some() || answer.metadata.skipped != 0;
         let at = self.merged.add(answer.metadata);
         self.listed.insert(at, !answer.batch.is_empty());
-        if failed {
-            self.failures = self.merged.failures().collect();
+        if changes_issues {
+            self.issues = SearchIssues::from_answers(&self.merged, self.issues.skipped_indexers);
         }
         if answer.batch.is_empty() {
             return;
@@ -573,9 +555,7 @@ pub struct Searching {
     pub previous: Option<Loaded>,
     pub merged: Option<StreamedSearch>,
     pub matched_indexers: Option<Arc<[IndexerRef]>>,
-    pub schedule: Option<ShowSchedule>,
-    pub airdates_failed: bool,
-    pub skipped_indexers: usize,
+    pub schedule: ScheduleStatus,
     pub other_episodes: usize,
 }
 
@@ -596,15 +576,12 @@ impl Searching {
             request: self.request.clone(),
             batches: merged.batches.clone(),
             matched_indexers: self.matched_indexers.clone(),
-            issues: SearchIssues {
-                failures: merged.failures.clone(),
-                skipped_indexers: self.skipped_indexers,
-                skipped_releases: merged.skipped_releases(),
+            status: SearchStatus {
+                indexers: merged.issues.clone(),
+                schedule: self.schedule.clone(),
             },
             target_count: merged.indexers().len(),
             other_episodes: self.other_episodes,
-            schedule: self.schedule.clone(),
-            airdates_failed: self.airdates_failed,
         })
     }
 
@@ -616,8 +593,9 @@ impl Searching {
         if self.request.indexer.is_some() {
             self.matched_indexers = Some(targets.rows.as_slice().into());
         }
-        self.skipped_indexers = targets.skipped;
-        self.merged = Some(StreamedSearch::new(targets.rows));
+        let mut merged = StreamedSearch::new(targets.rows);
+        merged.issues.skipped_indexers = targets.skipped;
+        self.merged = Some(merged);
     }
 }
 
@@ -906,8 +884,12 @@ mod tests {
         assert!(last.id == d[0].id && Arc::ptr_eq(&last.release, &d[0].release));
         assert!(snapshot.same_listings(&outcome(&merged)));
         assert_eq!(merged.answered(), 4);
-        assert_eq!(merged.skipped_releases(), 4);
-        assert_eq!(merged.failures().len(), 1);
+        assert_eq!(merged.issues.skipped_releases, 4);
+        assert_eq!(merged.issues.failures.len(), 1);
+        assert_eq!(
+            merged.issues.failures[0].error.kind,
+            crate::client::ProviderFailure::InvalidData
+        );
         assert!(merged.all_failed().is_none());
     }
 

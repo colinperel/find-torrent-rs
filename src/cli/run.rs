@@ -3,9 +3,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::airdates::{
-    AirdatesError, ShowSchedule, fetch_optional_schedule, local_today, lookup_show,
-};
+use crate::airdates::{fetch_optional_schedule, local_today};
 use crate::client::{ProviderFailure, ProwlarrClient, SearchRequest, TargetError};
 use crate::config::{HostDefaults, default_config_path, init_config_file, load_settings};
 use crate::formatting::{
@@ -14,7 +12,7 @@ use crate::formatting::{
 use crate::library::{LibraryScan, scan_libraries};
 use crate::models::{GrabPlan, GrabSummary, Release, Settings, invalid_rows_note, plan_grabs};
 use crate::results::{LaunchFilters, Overlays, filter_results, suspicion};
-use crate::search::{CollectedSearch, SearchSession};
+use crate::search::{CollectedSearch, SearchSession, search_with_enrichment};
 use crate::terminal::{
     Activity, ConfirmationAction, DisplayRow, Listing, TerminalUi, displayed_seed_floor,
 };
@@ -356,47 +354,18 @@ async fn search(
         .spin(activity(), session.collect())
         .await
         .map_err(|error| Failure::Operational(error.to_string()))?;
-    for failure in found.issues.failures.iter() {
+    for failure in found.status.indexers.failures.iter() {
         warn(&format!(
             "indexer {} failed: {}",
             terminal_text(&failure.indexer.name),
             failure.error
         ))?;
     }
-    let skipped = found.issues.skipped_releases;
+    let skipped = found.status.indexers.skipped_releases;
     if skipped != 0 {
         warn(&invalid_rows_note("release", skipped))?;
     }
     Ok(found)
-}
-
-type ScheduleResult = std::result::Result<Option<ShowSchedule>, AirdatesError>;
-
-/// Run release search alongside an optional early TVmaze lookup, dropping any
-/// pending enrichment immediately if the search fails.
-async fn search_with_enrichment<T, F>(
-    early: Option<&str>,
-    search: impl Future<Output = Result<T>>,
-    fetch: Option<impl FnOnce(String) -> F>,
-    late_show: impl FnOnce(&T) -> Option<String>,
-) -> Result<(T, ScheduleResult)>
-where
-    F: Future<Output = ScheduleResult>,
-{
-    let Some(fetch) = fetch else {
-        return Ok((search.await?, Ok(None)));
-    };
-    if let Some(name) = early {
-        // A failed lookup is not a search failure: keep the rows for review.
-        return tokio::try_join!(search, async { Ok(fetch(name.to_owned()).await) });
-    }
-    let found = search.await?;
-    // Only an exact episode-title match can turn a bare query into a TVmaze lookup.
-    let schedule = match late_show(&found) {
-        Some(name) => fetch(name).await,
-        None => Ok(None),
-    };
-    Ok((found, schedule))
 }
 
 const LIBRARY_SCAN_BUDGET: Duration = Duration::from_secs(5);
@@ -434,7 +403,6 @@ async fn run(
     let prowlarr =
         ProwlarrClient::new(&settings.base_url, &settings.api_key).map_err(Failure::Usage)?;
     let roots = settings.library_roots();
-    let early = lookup_show(&args.query, &[]);
     let fetch = settings.tvmaze_url.as_ref().map(|url| {
         move |name: String| async move { fetch_optional_schedule(url.as_str(), &name).await }
     });
@@ -446,30 +414,25 @@ async fn run(
         if listing_only { Ok(()) } else { result }
     };
     let searching = search_with_enrichment(
-        early.as_deref(),
+        &args.query,
         search(args, launch, &prowlarr, ui, warn),
         fetch,
-        |found| lookup_show(&args.query, &found.releases),
     );
-    let ((found, schedule), library) = with_library(
+    let (found, library) = with_library(
         move || scan_libraries(&roots),
         LIBRARY_SCAN_BUDGET,
         searching,
         warn,
     )
     .await?;
-    let incomplete = found.issues.incomplete() || schedule.is_err();
-    let schedule = match schedule {
-        Ok(schedule) => schedule,
-        Err(error) => {
-            warn(&format!(
-                "TVmaze air-date check skipped: {error}; unaired episodes may be listed"
-            ))?;
-            None
-        }
-    };
+    if let Some(error) = found.status.schedule.failure() {
+        warn(&format!(
+            "TVmaze air-date check skipped: {error}; unaired episodes may be listed"
+        ))?;
+    }
+    let schedule = found.status.schedule.available();
     let today = local_today();
-    let flags = |r: &Release| suspicion(r, schedule.as_ref(), today);
+    let flags = |r: &Release| suspicion(r, schedule, today);
     let mut filters = launch.filters.clone();
     // JSON reveals suspect rows regardless of the human view setting.
     if args.json_output {
@@ -494,7 +457,7 @@ async fn run(
             let release = &found.releases[i];
             DisplayRow {
                 release,
-                library_match: library.match_title(&release.title, schedule.as_ref(), Some(today)),
+                library_match: library.match_title(&release.title, schedule, Some(today)),
                 suspect: prepared.flags[i].as_ref(),
             }
         })
@@ -533,9 +496,7 @@ async fn run(
         library: &library,
         rows: &rows,
     })?;
-    if let Some(status) =
-        crate::formatting::show_status(&library, schedule.as_ref(), today, ui.width())
-    {
+    if let Some(status) = crate::formatting::show_status(&library, schedule, today, ui.width()) {
         ui.show_status(&status)?;
     }
     if rows.is_empty() {
@@ -544,7 +505,7 @@ async fn run(
     if listing_only {
         return Ok(0);
     }
-    if args.assume_yes && incomplete && !args.allow_incomplete {
+    if args.assume_yes && found.status.incomplete() && !args.allow_incomplete {
         return Err(Failure::Operational(
             "grab not sent: incomplete search; review the results or pass --allow-incomplete"
                 .into(),
@@ -843,22 +804,6 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("timed out"));
         release.send(()).unwrap();
-    }
-
-    #[tokio::test]
-    async fn search_failure_does_not_wait_for_optional_enrichment() {
-        let result = tokio::time::timeout(
-            Duration::from_millis(200),
-            search_with_enrichment(
-                Some("Severance"),
-                async { Err::<(), _>(Failure::Operational("prowlarr down".into())) },
-                Some(|_| std::future::pending::<ScheduleResult>()),
-                |_| None,
-            ),
-        )
-        .await
-        .expect("search failure waited on optional TVmaze enrichment");
-        assert!(matches!(result, Err(Failure::Operational(msg)) if msg == "prowlarr down"));
     }
 
     #[test]

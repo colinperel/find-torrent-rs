@@ -100,7 +100,10 @@ impl App {
                 in_library: self.rows.in_library_count(),
                 suspects: self.rows.suspect_shown_count(),
                 reasons: &self.rows.hidden_reasons,
-                airdates_failed: self.rows.outcome().is_some_and(|o| o.airdates_failed),
+                airdates_failed: self
+                    .rows
+                    .outcome()
+                    .is_some_and(|o| o.status.schedule.failure().is_some()),
             },
         )
     }

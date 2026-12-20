@@ -298,7 +298,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     };
     let titles: Vec<_> = outcome.releases().map(|r| r.title.clone()).collect();
     assert_eq!(titles, ["Alpha S01E04 1080p ENG"], "only the exact episode");
-    assert_eq!(outcome.issues.failures.len(), 1);
+    assert_eq!(outcome.status.indexers.failures.len(), 1);
     assert!(!h.workflows.is_open());
 
     // Marking Alpha grabbed shows `✓` and reduces the header ready count from 2 to 1.

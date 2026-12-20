@@ -56,7 +56,7 @@ changes in the [changelog](../CHANGELOG.md) before release.
 
 ## 2. Share application rules between CLI and TUI
 
-- [ ] Move search orchestration out of the terminal feature. Keep typed provider
+- [x] Move search orchestration out of the terminal feature. Keep typed provider
   errors through aggregation. Model schedule status and incomplete results once;
   frontends choose how to display them. Verify equivalent CLI and TUI searches
   agree on the results and reasons for incompleteness.

@@ -33,9 +33,7 @@ fn main() {
         previous: None,
         merged: Some(StreamedSearch::new(indexers.clone())),
         matched_indexers: None,
-        schedule: None,
-        airdates_failed: false,
-        skipped_indexers: 0,
+        schedule: Default::default(),
         other_episodes: 0,
     };
     for (indexer, target) in (1u64..).zip(indexers) {

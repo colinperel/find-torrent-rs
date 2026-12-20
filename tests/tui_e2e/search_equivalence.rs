@@ -64,7 +64,11 @@ async fn partial_answers_keep_target_order_and_identify_each_missing_source() {
             ]),
         );
     }
-    let (listing, warnings, screen) = listings(&fake, "Film", "2 of 2").await;
+    let (listing, warnings, screen) = listings(&fake, "Film", "2 of 2 shown").await;
+    assert!(
+        listing.lines().any(|line| line.starts_with("2 shown ·")),
+        "{listing}"
+    );
     for rows in [&listing, &screen] {
         assert!(
             rows.split_once("First.Film")
@@ -92,6 +96,17 @@ async fn schedule_evidence_hides_unaired_episodes_but_failure_only_warns() {
         fake.lock().tvmaze_status = status;
         let (listing, warnings, screen) = listings(&fake, "VisionQuest", settled).await;
         let failed = status == 500;
+        let visible = if failed { 3 } else { 2 };
+        assert!(
+            listing
+                .lines()
+                .any(|line| line.starts_with(&format!("{visible} shown ·"))),
+            "{listing}"
+        );
+        assert!(
+            screen.contains(&format!("{visible} of 5 shown")),
+            "{screen}"
+        );
         for rows in [&listing, &screen] {
             assert!(rows.contains("S01E04") && rows.contains("S01E06"), "{rows}");
             assert_eq!(rows.contains("CAKES"), failed, "{rows}");

@@ -1342,11 +1342,11 @@ async fn collected_search_preserves_discovery_and_per_indexer_evidence() {
     );
     assert_eq!(found.releases.len(), 1);
     assert_eq!(found.releases[0].title, "One");
-    assert!(found.issues.incomplete());
-    assert_eq!(found.issues.skipped_indexers, 1);
-    assert_eq!(found.issues.skipped_releases, 1);
-    assert_eq!(found.issues.failures.len(), 1);
-    let failure = &found.issues.failures[0];
+    assert!(found.status.incomplete());
+    assert_eq!(found.status.indexers.skipped_indexers, 1);
+    assert_eq!(found.status.indexers.skipped_releases, 1);
+    assert_eq!(found.status.indexers.failures.len(), 1);
+    let failure = &found.status.indexers.failures[0];
     assert_eq!(failure.indexer.name, "Test B");
     assert_eq!(failure.error.kind, ProviderFailure::Authentication);
     assert_scrubbed(&failure.error.to_string());

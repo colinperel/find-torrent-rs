@@ -232,7 +232,7 @@ impl RowModel {
 
     /// Why `release` looks fake, against this outcome's TVmaze answer.
     pub fn suspect(&self, release: &Release) -> Option<Suspicion> {
-        let schedule = self.outcome.as_ref().and_then(|o| o.schedule.as_ref());
+        let schedule = self.outcome.as_ref().and_then(SearchOutcome::schedule);
         suspicion(release, schedule, self.today)
     }
 
@@ -248,7 +248,7 @@ impl RowModel {
         let outcome = self.outcome.as_ref()?;
         self.status
             .borrow_mut()
-            .render(library, outcome.schedule.as_ref(), self.today, width)
+            .render(library, outcome.schedule(), self.today, width)
     }
 
     /// True once a scan has run and at least one root was readable.
@@ -263,7 +263,7 @@ impl RowModel {
             return None;
         }
         let library = self.library.as_ref()?;
-        let schedule = self.outcome.as_ref().and_then(|o| o.schedule.as_ref());
+        let schedule = self.outcome.as_ref().and_then(SearchOutcome::schedule);
         let mut cache = self.matches.borrow_mut();
         if !cache
             .as_ref()
@@ -364,7 +364,7 @@ impl RowModel {
         let releases = &releases[..];
         let hide = filters.hide_in_library && self.library_check_active();
         let filtered = {
-            let schedule = outcome.schedule.as_ref();
+            let schedule = outcome.schedule();
             let today = self.today;
             let suspect = move |release: &Release| suspicion(release, schedule, today);
             let in_library = |release: &Release| self.library_match(release).is_some();
@@ -904,9 +904,7 @@ mod tests {
             previous: None,
             merged: Some(StreamedSearch::new(indexers.clone())),
             matched_indexers: None,
-            schedule: None,
-            airdates_failed: false,
-            skipped_indexers: 0,
+            schedule: Default::default(),
             other_episodes: 0,
         };
         // Later replies insert before earlier listings in target order.
