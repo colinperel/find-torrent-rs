@@ -10,7 +10,7 @@ and a major increment for intentionally incompatible CLI, configuration or
 JSON changes. Document migrations here before release. Terminal layout and
 Rust library internals are not stable automation interfaces.
 
-## Unreleased — 3.0.0
+## 3.0.0 — 2026-12-19
 
 ### Migration from 2.x
 
