@@ -82,16 +82,18 @@ signal alone. A browser launcher starts with the signal mask that
 
 ## Paste and disconnects
 
-In interactive CLI prompts on terminals with escape support, GNU Readline
-brackets pastes so pasted newlines do not submit a prompt without an
-explicit Enter typed afterward. On a terminal without escapes (`TERM=dumb`
-or `TTY_COMPATIBLE=0`), a paste is indistinguishable from typing: pasted
-lines with a newline answer the prompt and can confirm a grab.
+In interactive CLI prompts on escape-capable terminals, GNU Readline
+requests bracketed paste; when the terminal honors bracketed paste and wraps
+the paste in start/end markers, pasted newlines do not submit a prompt
+without an explicit Enter typed afterward. On a terminal without escapes
+(`TERM=dumb` or `TTY_COMPATIBLE=0`), or on an escape-capable terminal that
+does not honor bracketed paste, unmarked pasted lines are indistinguishable
+from typing and can answer prompts or confirm a grab.
 
 In the fullscreen interface, pastes belong to the interface. When the
 interface quits, stops, or is interrupted, it first reads any paste in
-progress through its end, so no pasted text reaches the shell. Once a stop or interrupt is pending, the
-first paste end read is where the interface's input ends: the bytes
+progress through its end, so no pasted text reaches the shell. Once a stop
+or interrupt is pending, the first paste end read is where the interface's input ends: the bytes
 after it, even when they arrive together with the end, stay queued for
 the shell (or, after a stop, for whatever reads the terminal next). A
 stop withdrawn by SIGCONT before it is taken leaves those bytes to the

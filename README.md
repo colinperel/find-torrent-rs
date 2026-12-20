@@ -25,9 +25,9 @@ cursor to row 3; pressing `d` opens a review dialog before anything is sent.*
   HDR, codec, audio, language, and season/episode from release titles,
   evaluates release size locally, and folds alternate encodes of the same
   release behind expandable badges (`▸7`).
-- **Configurable ranking and filters:** Customize protocol, seeder floor, max
-  size, resolution, audio language, and `[ranking]` preferences in TOML or per
-  command.
+- **Configurable ranking and filters:** Configure `[ranking]` preferences in
+  TOML, and customize protocol, seeder floor, max size, resolution, audio
+  language, and sort order in TOML or per command.
 - **Optional library and Up Next awareness:** Optionally scan local `Movies`
   and `TV Shows` directories to hide owned releases and check running shows for
   missing aired episodes via TVmaze.
@@ -114,10 +114,11 @@ Readline; setting `default-features = false` also avoids building
   retried automatically; check Prowlarr history before retrying. Result
   positions apply only to the current run.
 - **Terminal caveats:** Fullscreen and interactive prompts require a real
-  terminal. On terminals without escape support (`TERM=dumb` or
-  `TTY_COMPATIBLE=0`), multiline pastes are indistinguishable from typing at
-  CLI prompts and can confirm a grab. See
-  [terminal behavior](docs/terminal.md).
+  terminal. Interactive CLI prompts request bracketed paste on escape-capable
+  terminals, but on terminals without escape support (`TERM=dumb` or
+  `TTY_COMPATIBLE=0`) — or any terminal that does not honor bracketed paste —
+  unmarked multiline pastes are indistinguishable from typing and can confirm
+  a grab. See [terminal behavior](docs/terminal.md).
 
 ## CLI
 
