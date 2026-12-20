@@ -12,6 +12,11 @@ The Rust library is an implementation interface, not a versioned SDK.
 The historical Python client is an optional comparison tool for selected
 fixtures, not an authority on ranking or terminal design.
 
+Discovery keeps one copy of identical indexer records in first-seen order.
+If valid records for an ID disagree on the name or enabled state, all rows
+for that ID count as invalid, even with `--indexer`. The ID is never searched.
+Other usable IDs can still return incomplete results.
+
 ## Unattended grabs
 
 `--grab SPEC --yes` and `--grab-top --yes` refuse incomplete results by

@@ -1,6 +1,7 @@
 //! Map Prowlarr's wire fields into releases and indexer references.
 
 use serde_json::Value;
+use std::collections::HashMap;
 use time::UtcDateTime;
 
 use crate::models::{
@@ -124,11 +125,39 @@ pub(super) fn parse_search_for_indexers(
 /// Validate a parsed indexer payload. Decode untrusted bytes with
 /// [`crate::decode_provider_json`] before calling this function.
 pub fn parse_indexer_payload(v: &Value) -> Result<ParsedRows<IndexerRef>, String> {
-    parse_rows(v, "indexer", "indexer", |v| {
+    let ParsedRows { rows, mut skipped } = parse_rows(v, "indexer", "indexer", |v| {
         Some(IndexerRef {
             indexer_id: Magnitude::from_json(&v["id"]).filter(|n| !n.is_zero())?,
             name: visible(&v["name"])?,
             enabled: v["enable"].as_bool()?,
         })
+    })?;
+
+    // Resolve IDs before name or enable filtering. None invalidates the
+    // entire group, including earlier copies and any later repeats.
+    let mut first = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let slot = first.entry(row.indexer_id.clone()).or_insert(Some(i));
+        if slot.is_some_and(|j| rows[j] != *row) {
+            *slot = None;
+        }
+    }
+    let mut unique = Vec::with_capacity(first.len());
+    for (i, row) in rows.into_iter().enumerate() {
+        match first[&row.indexer_id] {
+            Some(j) if i == j => unique.push(row),
+            Some(_) => {}
+            None => skipped += 1,
+        }
+    }
+    if unique.is_empty() && skipped > 0 {
+        return Err(format!(
+            "unexpected indexer response: conflicting IDs; {}",
+            invalid_rows_note("indexer", skipped)
+        ));
+    }
+    Ok(ParsedRows {
+        rows: unique,
+        skipped,
     })
 }

@@ -33,7 +33,7 @@ Use loopback services, synthetic data and temporary configuration and state.
   displayed outcome in `src/tui/app.rs` and `src/tui/lines.rs`. Test cancellation
   and dismissal of a failed replacement. A successful complete replacement
   must clear the old warning.
-- [ ] **1C. Search each enabled indexer ID at most once.** Two identical records
+- [x] **1C. Search each enabled indexer ID at most once.** Two identical records
   triggered two requests and, for a release without a hash or GUID, two rows.
   Normalize discovery before fanout in `src/client/payload.rs` and `src/client.rs`.
   Specify how conflicting records are rejected or reported as incomplete.

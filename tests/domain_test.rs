@@ -205,6 +205,16 @@ fn payload_distinguishes_empty_malformed_and_partial_rows() {
 }
 
 #[test]
+fn only_conflicting_indexers_are_not_an_empty_success() {
+    let err = parse_indexer_payload(&json!([
+        {"id": 1, "name": "Alpha", "enable": true},
+        {"id": 1, "name": "Beta", "enable": true}
+    ]))
+    .unwrap_err();
+    assert!(err.contains("skipped 2 invalid indexer rows"), "{err}");
+}
+
+#[test]
 fn first_named_category_and_utc_boundaries() {
     for (categories, name) in [
         (

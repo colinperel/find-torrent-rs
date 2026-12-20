@@ -466,7 +466,8 @@ fn skipped_note(skipped: usize) -> String {
     }
 }
 
-/// Discover enabled indexers, then apply `--indexer` locally.
+/// Discover unique indexers, then apply `--indexer` and enabled status locally.
+/// Both filtered and unfiltered searches retain first-discovery order.
 pub async fn search_targets(
     client: &ProwlarrClient,
     needle: Option<&str>,

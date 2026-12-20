@@ -17,6 +17,8 @@ Rust library internals are not stable automation interfaces.
 - `--json` still writes the listing when stderr cannot receive a warning.
 - Fullscreen search warnings stay with the displayed results, including
   after cancelling or dismissing a failed replacement search.
+- Search each enabled indexer ID once. Conflicting names or enabled states
+  exclude that ID and make the search incomplete.
 
 ## 0.2.0 — 2026-12-20
 

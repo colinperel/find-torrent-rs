@@ -147,6 +147,7 @@ enum SearchFault {
     None,
     IndexerFailure,
     InvalidIndexer,
+    ConflictingIndexer,
     InvalidRelease,
     AirDates,
 }
@@ -168,6 +169,10 @@ async fn grab_server(fault: SearchFault) -> (server::Server, Arc<Mutex<Vec<Strin
                             rows.push(json!({"id": 2, "name": "broken", "enable": true}))
                         }
                         SearchFault::InvalidIndexer => rows.push(Value::Null),
+                        SearchFault::ConflictingIndexer => {
+                            rows.push(json!({"id": 2, "name": "other", "enable": true}));
+                            rows.push(json!({"id": 2, "name": "other", "enable": false}));
+                        }
                         _ => {}
                     }
                 }
@@ -224,6 +229,56 @@ async fn invalid_grabs_do_not_contact_either_service() {
 }
 
 #[tokio::test]
+async fn duplicate_indexers_are_searched_once_in_discovery_order() {
+    let root = TempDir::new().unwrap();
+    let searches = Arc::new(Mutex::new(Vec::new()));
+    let recorded = searches.clone();
+    let indexers = get(|| async {
+        Json(json!([
+            {"id": 2, "name": "Beta", "enable": true},
+            {"id": 1, "name": "Alpha", "enable": true},
+            {"id": 2, "name": "Beta", "enable": true}
+        ]))
+    });
+    let search = get(move |RawQuery(query): RawQuery| async move {
+        let id = url::form_urlencoded::parse(query.unwrap().as_bytes())
+            .find(|(key, _)| key == "indexerIds")
+            .unwrap()
+            .1
+            .parse::<u64>()
+            .unwrap();
+        recorded.lock().unwrap().push(id);
+        // No hash or GUID: content folding cannot hide duplicate requests.
+        Json(json!([{"title": format!("Film {id}"), "indexerId": id,
+                     "protocol": "torrent", "seeders": 10}]))
+    });
+    let fake = server::Server::start(
+        Router::new()
+            .route("/api/v1/indexer", indexers)
+            .route("/api/v1/search", search),
+    )
+    .await;
+    for (filter, ids, expected) in [
+        (&[][..], vec![1, 2], vec!["Film 2", "Film 1"]),
+        (&["--indexer", "bET"], vec![2], vec!["Film 2"]),
+    ] {
+        let mut cmd = search_command(&root, &fake);
+        cmd.args(["film", "--json", "--sort", "prowlarr"]);
+        let output = execute(cmd, filter).await;
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        let titles: Vec<_> = rows.iter().map(|r| r["title"].as_str().unwrap()).collect();
+        let mut calls = std::mem::take(&mut *searches.lock().unwrap());
+        calls.sort_unstable();
+        assert_eq!(calls, ids, "{titles:?}");
+        assert_eq!(titles, expected);
+    }
+}
+
+#[tokio::test]
 async fn incomplete_searches_require_explicit_consent_before_any_post() {
     let root = TempDir::new().unwrap();
     for (query, fault, warning) in [
@@ -232,6 +287,11 @@ async fn incomplete_searches_require_explicit_consent_before_any_post() {
             "film",
             SearchFault::InvalidIndexer,
             "skipped 1 invalid indexer row",
+        ),
+        (
+            "film",
+            SearchFault::ConflictingIndexer,
+            "skipped 2 invalid indexer rows",
         ),
         (
             "film",
@@ -264,6 +324,12 @@ async fn incomplete_searches_require_explicit_consent_before_any_post() {
                 assert_eq!(rows[0]["title"], "Example.S01E01");
             }
             let paths = requests.lock().unwrap();
+            if matches!(fault, SearchFault::ConflictingIndexer) {
+                assert_eq!(
+                    paths.iter().filter(|p| *p == "GET /api/v1/search").count(),
+                    1
+                );
+            }
             assert_eq!(
                 paths.iter().filter(|p| p.starts_with("POST ")).count(),
                 posts,

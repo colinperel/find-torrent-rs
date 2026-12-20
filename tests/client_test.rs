@@ -1052,6 +1052,14 @@ async fn targets_resolve_enabled_indexers_by_folded_substring() {
         "/{set}/api/v1/indexer",
         get(|Path(set): Path<String>| async move {
             axum::Json(match set.as_str() {
+                "conflicts" => json!([
+                    {"id": 3, "name": "Alias", "enable": true},
+                    {"id": 1, "name": "Valid", "enable": true},
+                    {"id": 3, "name": "Other", "enable": true},
+                    {"id": 3, "name": "Alias", "enable": true},
+                    {"id": 4, "name": "Off", "enable": false},
+                    {"id": 4, "name": "Off", "enable": true},
+                ]),
                 "mixed" => json!([
                     {"id": 1, "name": "The Pirate Bay", "enable": true},
                     {"id": 2, "name": "YTS", "enable": true},
@@ -1063,6 +1071,18 @@ async fn targets_resolve_enabled_indexers_by_folded_substring() {
         }),
     ))
     .await;
+    let conflicts = client(&url.join("conflicts/").unwrap());
+    for filter in [None, Some("valid")] {
+        let targets = search_targets(&conflicts, filter, None).await.unwrap();
+        assert_eq!(targets.rows, [indexer(1, "Valid")]);
+        assert_eq!(targets.skipped, 5);
+    }
+    for needle in ["alias", "other", "off"] {
+        assert!(matches!(
+            search_targets(&conflicts, Some(needle), None).await,
+            Err(TargetError::NoMatch { skipped: 5, .. })
+        ));
+    }
     let mixed = client(&url.join("mixed/").unwrap());
     let all = search_targets(&mixed, None, None).await.unwrap();
     assert_eq!(all.rows, [indexer(1, "The Pirate Bay"), indexer(2, "YTS")]);
