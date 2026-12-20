@@ -14,6 +14,10 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-20
+
+Source-only release. [Build and install from source](README.md#install-from-source).
+
 - Fullscreen: cycle `s` to Season for numeric season ordering and `z` to
   compare packs. Counts include the shown release; Space picks just that
   listing. Default sorting, CLI output and grab targets are unchanged.
