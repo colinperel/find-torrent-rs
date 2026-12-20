@@ -1761,7 +1761,6 @@ assert "a bare invocation is still a usage error, not an unbounded browse" \
   bash -c "[[ ${rc} -eq 2 ]] && ! grep -q '^GET	' '${REQLOG}'"
 stop_fake
 
-# These probes run the shipped orchestration from this same Cargo package.
 # Workspace tests exercise scan overlap, warning order, fan-out and cancellation.
 # Don't rerun individual libtest filters from the release CLI suite.
 summary 281
