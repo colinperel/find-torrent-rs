@@ -22,8 +22,9 @@ cursor to row 3; pressing `d` opens a review dialog before anything is sent.*
 - **CLI and fullscreen TUI:** Scriptable plain-text or `--json` listings,
   interactive prompts, and a keyboard-driven fullscreen table (`--tui`).
 - **Local quality ranking and version folding:** Parses resolution, source,
-  HDR, codec, audio, language, season/episode, and release size locally; folds
-  alternate encodes of the same release behind expandable badges (`▸7`).
+  HDR, codec, audio, language, and season/episode from release titles,
+  evaluates release size locally, and folds alternate encodes of the same
+  release behind expandable badges (`▸7`).
 - **Configurable ranking and filters:** Customize protocol, seeder floor, max
   size, resolution, audio language, and `[ranking]` preferences in TOML or per
   command.

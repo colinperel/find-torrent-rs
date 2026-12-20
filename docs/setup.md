@@ -16,9 +16,10 @@ Before your first search, note two defaults that can be turned off in
   episode checks and Up Next.
 
 Set either to `false` in `config.toml` to opt out, even if you supply your
-Prowlarr API key via an environment variable or `config.xml`. Disabling air
-dates also disables unaired-episode checks and Up Next. See
-[configuration and privacy](configuration.md) for full details.
+Prowlarr API key via an environment variable or `config.xml` (create
+`config.toml` with `find-torrent --init-config` or by hand if it does not
+exist yet). Disabling air dates also disables unaired-episode checks and Up
+Next. See [configuration and privacy](configuration.md) for full details.
 
 ## 2. Connect to Prowlarr
 
