@@ -12,8 +12,7 @@ mod magnitude;
 pub mod models;
 mod python;
 pub mod results;
-#[cfg(feature = "terminal")]
-mod search;
+pub mod search;
 mod state_file;
 #[cfg(feature = "terminal")]
 pub mod terminal;

@@ -355,14 +355,13 @@ async fn search(
     let found = ui
         .spin(activity(), session.collect())
         .await
-        .map_err(Failure::Operational)?;
-    for answer in found.issues.failures.iter() {
-        if let Some(cause) = &answer.error {
-            warn(&format!(
-                "indexer {} failed: {cause}",
-                terminal_text(&answer.indexer.name)
-            ))?;
-        }
+        .map_err(|error| Failure::Operational(error.to_string()))?;
+    for failure in found.issues.failures.iter() {
+        warn(&format!(
+            "indexer {} failed: {}",
+            terminal_text(&failure.indexer.name),
+            failure.error
+        ))?;
     }
     let skipped = found.issues.skipped_releases;
     if skipped != 0 {

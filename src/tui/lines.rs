@@ -524,12 +524,7 @@ pub fn search_warnings(outcome: &SearchOutcome) -> Option<Line<'static>> {
     let mut notes: Vec<_> = issues
         .failures
         .iter()
-        .filter_map(|answer| {
-            answer
-                .error
-                .as_ref()
-                .map(|err| format!("indexer {} failed: {err}", answer.indexer.name))
-        })
+        .map(|failure| format!("indexer {} failed: {}", failure.indexer.name, failure.error))
         .collect();
     if issues.skipped_indexers > 0 {
         notes.push(invalid_rows_note("indexer", issues.skipped_indexers));

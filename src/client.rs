@@ -123,7 +123,7 @@ pub enum ProviderFailure {
 
 /// A classified failure. Display text may include the configured origin,
 /// never the base path, credentials or an upstream response body.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderError {
     pub kind: ProviderFailure,
     message: String,
@@ -138,7 +138,7 @@ impl fmt::Display for ProviderError {
 impl std::error::Error for ProviderError {}
 
 impl ProviderError {
-    fn invalid_data(message: String) -> Self {
+    pub(crate) fn invalid_data(message: String) -> Self {
         Self {
             kind: ProviderFailure::InvalidData,
             message,
@@ -198,7 +198,7 @@ impl ProwlarrClient {
         indexer_ids: &[Magnitude],
         categories: &[Magnitude],
         timeout: Option<Duration>,
-    ) -> Result<ParsedRows<Release>, String> {
+    ) -> Result<ParsedRows<Release>, ProviderError> {
         let mut url = self.endpoint(SEARCH_PATH);
         {
             let mut pairs = url.query_pairs_mut();
@@ -213,11 +213,8 @@ impl ProwlarrClient {
                 pairs.append_pair("categories", &category.to_string());
             }
         }
-        let payload = self
-            .get_json(url, "searching", timeout)
-            .await
-            .map_err(|e| e.message)?;
-        parse_search_for_indexers(&payload, indexer_ids)
+        let payload = self.get_json(url, "searching", timeout).await?;
+        parse_search_for_indexers(&payload, indexer_ids).map_err(ProviderError::invalid_data)
     }
 
     /// Every indexer Prowlarr knows, enabled or not.
@@ -537,9 +534,46 @@ pub struct SearchRequest {
 pub struct IndexerAnswer {
     pub indexer: IndexerRef,
     pub releases: Vec<Release>,
-    pub error: Option<String>,
+    pub error: Option<ProviderError>,
     pub skipped: usize,
 }
+
+/// A failed indexer, without a batch of releases.
+#[derive(Debug, Clone)]
+pub struct IndexerFailure {
+    pub indexer: IndexerRef,
+    pub error: ProviderError,
+}
+
+/// Every target failed. Keep individual causes even if the diagnostic
+/// collapses a shared failure (such as a rejected API key).
+#[derive(Debug)]
+pub struct AllFailed(Vec<IndexerFailure>);
+
+impl AllFailed {
+    pub fn failures(&self) -> &[IndexerFailure] {
+        &self.0
+    }
+}
+
+impl fmt::Display for AllFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let first = &self.0[0].error;
+        if self.0.iter().all(|failure| failure.error == *first) {
+            return first.fmt(f);
+        }
+        f.write_str("every indexer search failed: ")?;
+        for (i, failure) in self.0.iter().enumerate() {
+            if i != 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{}: {}", failure.indexer.name, failure.error)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for AllFailed {}
 
 /// The answers so far, merged in target order.
 ///
@@ -582,8 +616,13 @@ impl MergedSearch {
         self.answers.iter().flat_map(|answer| &answer.releases)
     }
 
-    pub fn failures(&self) -> impl Iterator<Item = &IndexerAnswer> {
-        self.answers.iter().filter(|answer| answer.error.is_some())
+    pub fn failures(&self) -> impl Iterator<Item = IndexerFailure> {
+        self.answers.iter().filter_map(|answer| {
+            Some(IndexerFailure {
+                error: answer.error.clone()?,
+                indexer: answer.indexer.clone(),
+            })
+        })
     }
 
     pub fn skipped_releases(&self) -> usize {
@@ -594,30 +633,15 @@ impl MergedSearch {
         self.answers.len() == self.indexers.len()
     }
 
-    /// The search's error, only when every indexer failed.
-    ///
-    /// One shared cause (Prowlarr down, a bad key) keeps its own message;
-    /// distinct causes are listed per indexer.
-    pub fn all_failed(&self) -> Option<String> {
-        let failures: Vec<_> = self.failures().collect();
-        if failures.is_empty() || failures.len() < self.indexers.len() {
+    /// A successful empty answer still counts as a success.
+    pub fn all_failed(&self) -> Option<AllFailed> {
+        if self.indexers.is_empty()
+            || !self.complete()
+            || self.answers.iter().any(|a| a.error.is_none())
+        {
             return None;
         }
-        let first = failures[0].error.clone().unwrap_or_default();
-        if failures
-            .iter()
-            .all(|f| f.error.as_deref() == Some(first.as_str()))
-        {
-            return Some(first);
-        }
-        let causes: Vec<String> = failures
-            .iter()
-            .map(|f| format!("{}: {}", f.indexer.name, f.error.as_deref().unwrap_or("")))
-            .collect();
-        Some(format!(
-            "every indexer search failed: {}",
-            causes.join("; ")
-        ))
+        Some(AllFailed(self.failures().collect()))
     }
 }
 
@@ -758,14 +782,17 @@ pub async fn search_all(
     client: &ProwlarrClient,
     indexers: &[IndexerRef],
     request: &SearchRequest,
-) -> Result<MergedSearch, String> {
+) -> Result<MergedSearch, AllFailed> {
     search_each(client, indexers, request, &CancellationToken::new())
         .merge(indexers)
         .await
 }
 
 impl SearchAnswers {
-    pub(crate) async fn merge(mut self, indexers: &[IndexerRef]) -> Result<MergedSearch, String> {
+    pub(crate) async fn merge(
+        mut self,
+        indexers: &[IndexerRef],
+    ) -> Result<MergedSearch, AllFailed> {
         let mut merged = MergedSearch::new(indexers.to_vec());
         while let Some(answer) = self.next().await {
             merged.add(answer);

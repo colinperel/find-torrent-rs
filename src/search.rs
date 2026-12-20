@@ -7,16 +7,16 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::client::{
-    IndexerAnswer, ProwlarrClient, SearchAnswers, SearchRequest, TargetError, search_each,
-    search_targets,
+    AllFailed, IndexerFailure, ProwlarrClient, SearchAnswers, SearchRequest, TargetError,
+    search_each, search_targets,
 };
 use crate::models::{IndexerRef, ParsedRows, Release};
 
 /// Missing evidence that can change the result order. This snapshot is
 /// independent of whether answers are streamed or collected for display.
 #[derive(Clone, Default)]
-pub(crate) struct SearchIssues {
-    pub failures: Arc<[IndexerAnswer]>,
+pub struct SearchIssues {
+    pub failures: Arc<[IndexerFailure]>,
     pub skipped_indexers: usize,
     pub skipped_releases: usize,
 }
@@ -27,7 +27,8 @@ impl SearchIssues {
     }
 }
 
-pub(crate) struct CollectedSearch {
+/// All usable releases in target order, with any partial failures.
+pub struct CollectedSearch {
     pub releases: Vec<Release>,
     pub matched_indexers: Option<Vec<IndexerRef>>,
     pub issues: SearchIssues,
@@ -35,7 +36,7 @@ pub(crate) struct CollectedSearch {
 
 /// A resolved search binds its request and network pool to exactly the
 /// targets that were discovered. Consume it once, streaming or collecting.
-pub(crate) struct SearchSession<'a> {
+pub struct SearchSession<'a> {
     client: &'a ProwlarrClient,
     request: SearchRequest,
     targets: ParsedRows<IndexerRef>,
@@ -43,7 +44,9 @@ pub(crate) struct SearchSession<'a> {
 }
 
 impl<'a> SearchSession<'a> {
-    pub(crate) async fn discover(
+    /// Resolve enabled targets before starting any search requests.
+    /// The timeout applies to discovery, not the per-indexer read budget.
+    pub async fn discover(
         client: &'a ProwlarrClient,
         needle: Option<&str>,
         request: SearchRequest,
@@ -58,25 +61,25 @@ impl<'a> SearchSession<'a> {
         })
     }
 
-    pub(crate) fn skipped_indexers(&self) -> usize {
+    pub fn skipped_indexers(&self) -> usize {
         self.targets.skipped
     }
 
-    pub(crate) fn stream(
-        self,
-        cancel: &CancellationToken,
-    ) -> (ParsedRows<IndexerRef>, SearchAnswers) {
+    /// Return the discovered targets and a bounded stream in arrival order.
+    /// Dropping the stream cancels the underlying requests.
+    pub fn stream(self, cancel: &CancellationToken) -> (ParsedRows<IndexerRef>, SearchAnswers) {
         let answers = search_each(self.client, &self.targets.rows, &self.request, cancel);
         (self.targets, answers)
     }
 
-    pub(crate) async fn collect(self) -> Result<CollectedSearch, String> {
+    /// Wait for all targets and concatenate successes in discovery order.
+    pub async fn collect(self) -> Result<CollectedSearch, AllFailed> {
         let filtered = self.filtered;
         let (targets, answers) = self.stream(&CancellationToken::new());
         let merged = answers.merge(&targets.rows).await?;
         Ok(CollectedSearch {
             issues: SearchIssues {
-                failures: merged.failures().cloned().collect(),
+                failures: merged.failures().collect(),
                 skipped_indexers: targets.skipped,
                 skipped_releases: merged.skipped_releases(),
             },

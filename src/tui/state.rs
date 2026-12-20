@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::airdates::{ShowSchedule, lookup_show};
-use crate::client::{IndexerAnswer, MergedSearch};
+use crate::client::{AllFailed, IndexerAnswer, IndexerFailure, MergedSearch};
 use crate::formatting::{ellipsize, terminal_text};
 use crate::models::{
     ContentKey, IndexerRef, InvalidToken, Magnitude, ParsedRows, ProtocolFilter, Release,
@@ -467,7 +467,7 @@ pub struct StreamedSearch {
     /// Whether each of `merged.answers` carried listings.
     listed: Vec<bool>,
     batches: Arc<[Batch]>,
-    failures: Arc<[IndexerAnswer]>,
+    failures: Arc<[IndexerFailure]>,
 }
 
 impl StreamedSearch {
@@ -497,7 +497,7 @@ impl StreamedSearch {
         &self.batches
     }
 
-    pub fn failures(&self) -> &Arc<[IndexerAnswer]> {
+    pub fn failures(&self) -> &Arc<[IndexerFailure]> {
         &self.failures
     }
 
@@ -506,7 +506,7 @@ impl StreamedSearch {
     }
 
     /// The search's error, only when every indexer failed.
-    pub fn all_failed(&self) -> Option<String> {
+    pub fn all_failed(&self) -> Option<AllFailed> {
         self.merged.all_failed()
     }
 
@@ -516,7 +516,7 @@ impl StreamedSearch {
         let at = self.merged.add(answer.metadata);
         self.listed.insert(at, !answer.batch.is_empty());
         if failed {
-            self.failures = self.merged.failures().cloned().collect();
+            self.failures = self.merged.failures().collect();
         }
         if answer.batch.is_empty() {
             return;
@@ -888,7 +888,7 @@ mod tests {
         let landed = merged.batches().clone();
         // An empty or failed reply leaves the snapshot itself untouched.
         let mut failed = answer(1, &[]);
-        failed.error = Some("boom".into());
+        failed.error = Some(crate::client::ProviderError::invalid_data("boom".into()));
         merged.add(analyze(failed));
         assert!(Arc::ptr_eq(merged.batches(), &landed));
         // A reply landing between others shares, never copies, both sides.
@@ -908,7 +908,7 @@ mod tests {
         assert_eq!(merged.answered(), 4);
         assert_eq!(merged.skipped_releases(), 4);
         assert_eq!(merged.failures().len(), 1);
-        assert_eq!(merged.all_failed(), None);
+        assert!(merged.all_failed().is_none());
     }
 
     #[test]

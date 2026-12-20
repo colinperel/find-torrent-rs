@@ -520,7 +520,8 @@ impl SearchController {
     fn completed(&mut self, generation: u64) -> Option<SearchUpdate> {
         let searching = self.current(generation)?;
         let merged = searching.merged.as_ref()?;
-        if let Some(mut message) = merged.all_failed() {
+        if let Some(error) = merged.all_failed() {
+            let mut message = error.to_string();
             if searching.skipped_indexers > 0 {
                 message += "; ";
                 message += &invalid_rows_note("indexer", searching.skipped_indexers);
@@ -818,7 +819,7 @@ mod tests {
         let answer = IndexerAnswer {
             indexer: indexer(id),
             releases: Vec::new(),
-            error: Some(error.into()),
+            error: Some(client::ProviderError::invalid_data(error.into())),
             skipped: 0,
         };
         AnalyzedAnswer::prepare(answer, None, None, || false).unwrap()

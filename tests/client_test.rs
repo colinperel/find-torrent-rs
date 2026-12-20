@@ -21,6 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use trova::client::*;
 use trova::models::{IndexerRef, Release, nonnegative_int, plan_grabs};
+use trova::search::SearchSession;
 use url::Url;
 
 const KEY: &str = "fake-test-key";
@@ -250,7 +251,9 @@ async fn restricted_search_rejects_cross_indexer_targets_but_keeps_missing_ids_f
     let result = self::client(&url)
         .search("q", &10.into(), &[1.into()], &[], None)
         .await;
-    assert!(result.err().unwrap().contains("no valid release rows"));
+    let error = result.unwrap_err();
+    assert_eq!(error.kind, ProviderFailure::InvalidData);
+    assert!(error.to_string().contains("no valid release rows"));
 }
 
 #[tokio::test]
@@ -378,7 +381,10 @@ async fn json_integer_digit_limit_applies_even_to_discarded_fields() {
         .search("excess", &1.into(), &[], &[], None)
         .await
         .unwrap_err();
-    assert_eq!(denied, "Prowlarr returned invalid JSON while searching");
+    assert_eq!(
+        denied.to_string(),
+        "Prowlarr returned invalid JSON while searching"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -637,8 +643,8 @@ async fn search_failures_are_scrubbed_and_redirects_are_not_followed() {
             .search(mode, &10.into(), &[], &[], None)
             .await
             .unwrap_err();
-        assert_eq!(error, expected, "{mode}");
-        assert_scrubbed(&error);
+        assert_eq!(error.to_string(), expected, "{mode}");
+        assert_scrubbed(&error.to_string());
     }
     assert_eq!(
         followed.load(Ordering::SeqCst),
@@ -715,7 +721,9 @@ async fn a_request_that_may_have_been_sent_is_never_replayed() {
         .await
         .unwrap_err();
     assert!(
-        error.starts_with(&format!("cannot reach Prowlarr at {} (", origin(&url))),
+        error
+            .to_string()
+            .starts_with(&format!("cannot reach Prowlarr at {} (", origin(&url))),
         "{error}"
     );
 
@@ -749,7 +757,7 @@ async fn search_times_out_and_closes_on_stalled_headers_or_body() {
         .await
         .expect("search did not time out and abandon the stalled response");
         assert_eq!(
-            result.unwrap_err(),
+            result.unwrap_err().to_string(),
             format!("cannot reach Prowlarr at {} (Timeout)", origin(&url))
         );
     }
@@ -852,7 +860,7 @@ async fn a_stream_of_progress_cannot_hold_an_indexer_slot_indefinitely() {
         )
         .await;
     assert_eq!(
-        result.unwrap_err(),
+        result.unwrap_err().to_string(),
         format!("cannot reach Prowlarr at {} (Timeout)", origin(&url))
     );
 }
@@ -965,7 +973,7 @@ async fn chunked_bodies_are_abandoned_at_the_wire_and_decoded_caps() {
         })
         .await
         .unwrap_or_else(|_| panic!("{encoding}: did not abandon the over-cap stream"));
-        assert_eq!(result.unwrap_err(), limit, "{encoding}");
+        assert_eq!(result.unwrap_err().to_string(), limit, "{encoding}");
     }
 }
 
@@ -1041,7 +1049,7 @@ async fn gzip_bodies_decode_across_members_and_reject_damage() {
             "Prowlarr returned unsupported content encoding while searching",
         ),
     ] {
-        let error = search(mode).await.unwrap_err();
+        let error = search(mode).await.unwrap_err().to_string();
         assert_eq!(error, expected, "{mode}");
     }
 }
@@ -1296,6 +1304,54 @@ async fn cancellation_wakes_a_consumer_before_any_worker_answers() {
     .expect("workers did not park or cancellation did not close the fan-out promptly");
 }
 
+#[tokio::test]
+async fn collected_search_preserves_discovery_and_per_indexer_evidence() {
+    let url = serve(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async {
+                    axum::Json(json!([
+                        null,
+                        {"id":1,"name":"Test A","enable":true},
+                        {"id":2,"name":"Test B","enable":true}
+                    ]))
+                }),
+            )
+            .route(
+                "/api/v1/search",
+                get(|RawQuery(query): RawQuery| async move {
+                    if indexer_id(&query.unwrap()) == 1 {
+                        axum::Json(json!([row("One", 1), null])).into_response()
+                    } else {
+                        (StatusCode::FORBIDDEN, SECRET).into_response()
+                    }
+                }),
+            ),
+    )
+    .await;
+    let client = client(&url);
+    let session = SearchSession::discover(&client, Some("test"), request("film"), None)
+        .await
+        .unwrap();
+    assert_eq!(session.skipped_indexers(), 1);
+    let found = session.collect().await.unwrap();
+    assert_eq!(
+        found.matched_indexers.unwrap(),
+        [indexer(1, "Test A"), indexer(2, "Test B")]
+    );
+    assert_eq!(found.releases.len(), 1);
+    assert_eq!(found.releases[0].title, "One");
+    assert!(found.issues.incomplete());
+    assert_eq!(found.issues.skipped_indexers, 1);
+    assert_eq!(found.issues.skipped_releases, 1);
+    assert_eq!(found.issues.failures.len(), 1);
+    let failure = &found.issues.failures[0];
+    assert_eq!(failure.indexer.name, "Test B");
+    assert_eq!(failure.error.kind, ProviderFailure::Authentication);
+    assert_scrubbed(&failure.error.to_string());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn partial_failures_keep_answers_and_total_failure_names_each_cause() {
     let url = serve(Router::new().route(
@@ -1328,27 +1384,39 @@ async fn partial_failures_keep_answers_and_total_failure_names_each_cause() {
     let titles: Vec<_> = merged.releases().map(|r| r.title.as_str()).collect();
     assert_eq!(titles, ["r1"]);
     assert_eq!(merged.skipped_releases(), 1);
-    let failures: Vec<_> = merged
-        .failures()
-        .map(|f| (f.indexer.name.as_str(), f.error.as_deref().unwrap()))
-        .collect();
+    let failures: Vec<_> = merged.failures().collect();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].indexer.name, "YTS");
+    assert_eq!(failures[0].error.kind, ProviderFailure::Http(500));
     assert_eq!(
-        failures,
-        [("YTS", "Prowlarr returned HTTP 500 while searching")]
+        failures[0].error.to_string(),
+        "Prowlarr returned HTTP 500 while searching"
     );
 
     let shared = search_all(&prowlarr, &targets, &request("shared"))
         .await
         .unwrap_err();
-    assert_eq!(shared, "Prowlarr returned HTTP 500 while searching");
+    assert_eq!(shared.failures().len(), 2);
+    assert_eq!(
+        shared.to_string(),
+        "Prowlarr returned HTTP 500 while searching"
+    );
     let distinct = search_all(&prowlarr, &targets, &request("distinct"))
         .await
         .unwrap_err();
     assert_eq!(
-        distinct,
+        distinct
+            .failures()
+            .iter()
+            .map(|f| f.error.kind)
+            .collect::<Vec<_>>(),
+        [ProviderFailure::Http(500), ProviderFailure::InvalidData]
+    );
+    assert_eq!(
+        distinct.to_string(),
         "every indexer search failed: The Pirate Bay: Prowlarr returned HTTP 500 while searching; YTS: Prowlarr returned invalid JSON while searching"
     );
-    assert_scrubbed(&distinct);
+    assert_scrubbed(&distinct.to_string());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1395,7 +1463,7 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
         .await;
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(
-        short.unwrap_err(),
+        short.unwrap_err().to_string(),
         format!("cannot reach Prowlarr at {} (PoolTimeout)", origin(&url))
     );
 
@@ -1407,7 +1475,7 @@ async fn a_saturated_search_pool_times_out_without_starving_a_separate_grab_pool
         tokio::time::timeout(Duration::from_secs(2), grabs.grab(&release)),
     );
     assert_eq!(
-        search.unwrap_err(),
+        search.unwrap_err().to_string(),
         format!("cannot reach Prowlarr at {} (PoolTimeout)", origin(&url))
     );
     let error = grab_same_pool.unwrap_err();

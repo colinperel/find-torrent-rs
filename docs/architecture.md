@@ -13,7 +13,10 @@ same Prowlarr client and domain rules.
    [results](../src/results.rs) resolves launch filters. An implicit sort
    follows protocol and browse mode; an explicit choice stays selected.
 2. The CLI and TUI share [search](../src/search.rs) for target discovery
-   and fanout. [Prowlarr](../src/client.rs) and TVmaze use a neutral
+   and fanout, including in builds without `terminal`. Both streamed and
+   collected answers retain typed provider failures in target order. Even
+   when every indexer fails, the caller can inspect each cause before
+   displaying a diagnostic. [Prowlarr](../src/client.rs) and TVmaze use a neutral
    [transport](../src/transport.rs) for request policy and body limits.
    Each worker reserves space before starting its request. Together, active
    requests and queued answers occupy at most 16 slots per search. The
