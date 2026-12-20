@@ -1,9 +1,10 @@
 //! Grab batches: confirmation, the worker, progress, and the quit guard.
 //!
 //! The batch record ([`GrabBatch`]) is the one object shared with the worker
-//! task; everything else — which releases were grabbed this session, the
-//! modal stack, the reports — changes only on the foreground thread, through
-//! `GrabController::apply`.
+//! task. It holds the rows exactly as confirmed and one explicit [`RowGrab`]
+//! state per row; everything else — which releases were grabbed this
+//! session, the modal stack, the reports — changes only on the foreground
+//! thread, through `GrabController::apply`.
 //!
 //! A batch is *running* from its confirmation until the foreground applies
 //! its [`GrabMsg::Finished`], not merely until its worker marks it done: no
@@ -24,7 +25,7 @@ use super::dialogs::{
 use super::presentation::{ERROR, SUCCESS, WARNING};
 use super::search::Spawn;
 use super::state::ResultRow;
-use crate::client::{GrabError, GrabOutcome, ProwlarrClient};
+use crate::client::{GrabError, GrabOutcome, ProwlarrClient, UNKNOWN_GRAB};
 use crate::formatting::{ellipsize, shared_target_note, shared_target_omissions, terminal_text};
 use crate::models::{ContentKey, Magnitude, Release, plan_grabs};
 
@@ -74,13 +75,60 @@ pub fn grab_row_label(row: &ResultRow) -> String {
     }
 }
 
+/// One confirmed row's place in its batch. States only move forward:
+/// `Queued → Sending → Grabbed | Failed`, and a row never claimed ends
+/// `NotSent`. Only a `Queued` row can be claimed, so each confirmed target
+/// is submitted at most once; a terminal state is never overwritten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowGrab {
+    /// Confirmed, waiting for its turn.
+    Queued,
+    /// Claimed: its POST is in flight.
+    Sending,
+    /// Prowlarr acknowledged the grab.
+    Grabbed,
+    /// The POST failed; `outcome` says whether Prowlarr may have it anyway.
+    Failed(GrabError),
+    /// The batch ended (quit now) before this row's turn: never submitted.
+    NotSent,
+}
+
+impl RowGrab {
+    /// The legacy outcome view: `None` until a submission ends.
+    pub fn outcome(&self) -> Option<Result<(), GrabError>> {
+        match self {
+            Self::Grabbed => Some(Ok(())),
+            Self::Failed(error) => Some(Err(error.clone())),
+            Self::Queued | Self::Sending | Self::NotSent => None,
+        }
+    }
+
+    /// Submitted and answered (or definitely failed).
+    pub fn sent(&self) -> bool {
+        matches!(self, Self::Grabbed | Self::Failed(_))
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct BatchState {
-    /// `None` = not attempted yet; `Some(Ok(()))` = grabbed; `Some(Err(..))` = failure.
-    outcomes: Vec<Option<Result<(), GrabError>>>,
-    in_flight: Option<usize>,
+    rows: Vec<RowGrab>,
     abort: bool,
     done: bool,
+}
+
+impl BatchState {
+    fn in_flight(&self) -> Option<usize> {
+        self.rows.iter().position(|row| *row == RowGrab::Sending)
+    }
+}
+
+/// A POST interrupted before its answer (worker unwound or was cancelled)
+/// may still have reached Prowlarr.
+fn interrupted() -> GrabError {
+    GrabError {
+        outcome: GrabOutcome::Unknown,
+        message: format!("grab interrupted before Prowlarr answered; {UNKNOWN_GRAB}"),
+    }
 }
 
 /// One confirmed grab run, shared between the worker task and the UI.
@@ -107,40 +155,37 @@ impl std::fmt::Debug for GrabBatch {
 }
 
 /// A point-in-time consistent view of a [`GrabBatch`] for rendering.
+/// `outcomes` and `in_flight` are derived from `states`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrabSnapshot {
     pub outcomes: Vec<Option<Result<(), GrabError>>>,
     pub in_flight: Option<usize>,
     pub abort: bool,
     pub done: bool,
+    /// Each confirmed row's state, in batch order.
+    pub states: Vec<RowGrab>,
 }
 
 impl GrabSnapshot {
+    fn count(&self, keep: impl Fn(&RowGrab) -> bool) -> usize {
+        self.states.iter().filter(|state| keep(state)).count()
+    }
     pub fn grabbed(&self) -> usize {
-        self.outcomes
-            .iter()
-            .filter(|o| matches!(o, Some(Ok(()))))
-            .count()
+        self.count(|s| *s == RowGrab::Grabbed)
     }
     pub fn failed_count(&self) -> usize {
-        self.outcomes
-            .iter()
-            .filter(|o| matches!(o, Some(Err(_))))
-            .count()
+        self.count(|s| matches!(s, RowGrab::Failed(_)))
     }
     pub fn sent(&self) -> usize {
-        self.outcomes.iter().filter(|o| o.is_some()).count()
+        self.count(RowGrab::sent)
     }
+    /// Rows neither answered nor in flight (once done, the unsent ones).
     pub fn queued(&self) -> usize {
-        self.outcomes.len() - self.sent() - usize::from(self.in_flight.is_some())
+        self.count(|s| matches!(s, RowGrab::Queued | RowGrab::NotSent))
     }
-    /// Confirmed rows a quit-now left unsent; meaningful once done.
+    /// Confirmed rows a quit-now left unsent; nonzero only once done.
     pub fn dropped(&self) -> usize {
-        if self.done {
-            self.outcomes.len() - self.sent()
-        } else {
-            0
-        }
+        self.count(|s| *s == RowGrab::NotSent)
     }
     pub fn title(&self) -> &'static str {
         if !self.done {
@@ -157,12 +202,12 @@ impl GrabSnapshot {
 
 impl GrabBatch {
     pub fn for_rows(rows: Vec<ResultRow>, shared: Vec<(ResultRow, ResultRow)>) -> Self {
-        let outcomes = vec![None; rows.len()];
+        let states = vec![RowGrab::Queued; rows.len()];
         Self {
             rows,
             shared,
             state: Mutex::new(BatchState {
-                outcomes,
+                rows: states,
                 ..BatchState::default()
             }),
         }
@@ -190,31 +235,51 @@ impl GrabBatch {
             .collect()
     }
 
-    /// Mark `index` in flight unless an abort was requested first.
+    /// Move `index` from `Queued` to `Sending`. Refused after an abort or
+    /// finish, while another row is in flight, and for a row already
+    /// claimed: the caller may submit only when this returns `true`.
     pub fn claim(&self, index: usize) -> bool {
         let mut state = self.lock();
-        if state.abort {
+        if state.abort || state.done || state.in_flight().is_some() {
             return false;
         }
-        state.in_flight = Some(index);
-        true
+        match state.rows.get_mut(index) {
+            Some(row @ RowGrab::Queued) => {
+                *row = RowGrab::Sending;
+                true
+            }
+            _ => false,
+        }
     }
 
-    /// Record `index`'s outcome and clear `in_flight`.
-    pub fn complete(&self, index: usize, outcome: Result<(), GrabError>) {
+    /// Record the answer for the claimed row `index`. Only a `Sending` row
+    /// takes an outcome, once; `false` when the outcome was ignored.
+    pub fn complete(&self, index: usize, outcome: Result<(), GrabError>) -> bool {
         let mut state = self.lock();
-        if let Some(slot) = state.outcomes.get_mut(index) {
-            *slot = Some(outcome);
-        }
-        if state.in_flight == Some(index) {
-            state.in_flight = None;
+        match state.rows.get_mut(index) {
+            Some(row @ RowGrab::Sending) => {
+                *row = match outcome {
+                    Ok(()) => RowGrab::Grabbed,
+                    Err(error) => RowGrab::Failed(error),
+                };
+                true
+            }
+            _ => false,
         }
     }
 
-    /// Mark the batch done and clear any lingering `in_flight`.
+    /// End the batch: unclaimed rows become `NotSent`, and a row still
+    /// `Sending` (its worker unwound or was dropped mid-POST) fails with
+    /// an unknown outcome. Idempotent.
     pub fn finish(&self) {
         let mut state = self.lock();
-        state.in_flight = None;
+        for row in &mut state.rows {
+            match row {
+                RowGrab::Queued => *row = RowGrab::NotSent,
+                RowGrab::Sending => *row = RowGrab::Failed(interrupted()),
+                RowGrab::Grabbed | RowGrab::Failed(_) | RowGrab::NotSent => {}
+            }
+        }
         state.done = true;
     }
 
@@ -225,10 +290,11 @@ impl GrabBatch {
     pub fn snapshot(&self) -> GrabSnapshot {
         let state = self.lock();
         GrabSnapshot {
-            outcomes: state.outcomes.clone(),
-            in_flight: state.in_flight,
+            outcomes: state.rows.iter().map(RowGrab::outcome).collect(),
+            in_flight: state.in_flight(),
             abort: state.abort,
             done: state.done,
+            states: state.rows.clone(),
         }
     }
 
@@ -241,7 +307,12 @@ impl GrabBatch {
     }
 
     pub fn outcomes(&self) -> Vec<Option<Result<(), GrabError>>> {
-        self.lock().outcomes.clone()
+        self.lock().rows.iter().map(RowGrab::outcome).collect()
+    }
+
+    /// Each confirmed row's state, in batch order.
+    pub fn states(&self) -> Vec<RowGrab> {
+        self.lock().rows.clone()
     }
 
     pub fn grabbed(&self) -> usize {
@@ -253,9 +324,9 @@ impl GrabBatch {
         let state = self.lock();
         self.rows
             .iter()
-            .zip(&state.outcomes)
-            .filter_map(|(row, outcome)| match outcome {
-                Some(Err(error)) => Some((row.clone(), error.clone())),
+            .zip(&state.rows)
+            .filter_map(|(row, state)| match state {
+                RowGrab::Failed(error) => Some((row.clone(), error.clone())),
                 _ => None,
             })
             .collect()
@@ -296,8 +367,8 @@ pub fn grab_report_lines(batch: &GrabBatch) -> Vec<String> {
         summary += &format!(", {}", shared_target_omissions(batch.shared.len()));
     }
     let mut lines = vec![summary];
-    for (row, outcome) in batch.rows.iter().zip(&snap.outcomes) {
-        if matches!(outcome, Some(Ok(()))) {
+    for (row, state) in batch.rows.iter().zip(&snap.states) {
+        if *state == RowGrab::Grabbed {
             lines.push(format!(
                 "  ✓ {}. {}",
                 grab_row_label(row),
@@ -316,8 +387,8 @@ pub fn grab_report_lines(batch: &GrabBatch) -> Vec<String> {
     let dropped: Vec<String> = batch
         .rows
         .iter()
-        .zip(&snap.outcomes)
-        .filter(|(_, outcome)| outcome.is_none())
+        .zip(&snap.states)
+        .filter(|(_, state)| **state == RowGrab::NotSent)
         .map(|(row, _)| grab_row_label(row))
         .collect();
     if !dropped.is_empty() {
@@ -474,10 +545,10 @@ impl GrabController {
         let mut grabbed = Prior::default();
         let mut unknown = Prior::default();
         for batch in &self.reports {
-            for (row, outcome) in batch.rows().iter().zip(&batch.lock().outcomes) {
-                let prior = match outcome {
-                    Some(Ok(())) => &mut grabbed,
-                    Some(Err(error)) if error.outcome == GrabOutcome::Unknown => &mut unknown,
+            for (row, state) in batch.rows().iter().zip(&batch.lock().rows) {
+                let prior = match state {
+                    RowGrab::Grabbed => &mut grabbed,
+                    RowGrab::Failed(error) if error.outcome == GrabOutcome::Unknown => &mut unknown,
                     _ => continue,
                 };
                 if let Some(target) = row.release.grab_target() {
@@ -689,8 +760,9 @@ async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPo
         let release = &batch.rows[index].release;
         match client.grab(release).await {
             Ok(()) => {
-                batch.complete(index, Ok(()));
-                if let Some(key) = release.content_key() {
+                if batch.complete(index, Ok(()))
+                    && let Some(key) = release.content_key()
+                {
                     post(GrabMsg::RowGrabbed(batch.clone(), key));
                 }
             }

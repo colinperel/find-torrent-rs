@@ -17,13 +17,12 @@ use ratatui::{
 };
 
 use super::chrome::{Scroll, Sheet, SheetSpec, percent};
-use crate::client::GrabError;
 use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
 use crate::titles::{MediaKind, duplicate_media_counts};
 use crate::tui::footer::BACK_KEYS;
-use crate::tui::grabbing::{GrabBatch, RepeatGrabs, failure_reason, grab_row_label};
+use crate::tui::grabbing::{GrabBatch, RepeatGrabs, RowGrab, failure_reason, grab_row_label};
 use crate::tui::presentation::{
     BOLD, ERROR, LIB_GLYPH, MUTED, REVERSED, SPINNER_FRAMES, SUCCESS, TuiWidth, WARNING,
     dialog_summary, dialog_width, hanging_indent, key_hints, line_width, release_meta,
@@ -89,17 +88,15 @@ fn duplicate_media_notes(duplicates: &[(MediaKind, usize)], width: usize) -> Vec
 }
 
 /// Glyph, status word and style for one batch row.
-fn grab_status(
-    outcome: Option<&Result<(), GrabError>>,
-    sending: bool,
-    abort: bool,
-) -> (&'static str, &'static str, Style) {
-    match outcome {
-        Some(Ok(())) => ("✓", "grabbed", SUCCESS),
-        Some(Err(_)) => ("✗", "failed", ERROR),
-        None if sending => ("·", "sending", SENDING),
-        None if abort => ("·", "dropped", MUTED),
-        None => ("·", "pending", MUTED),
+/// A queued row behind an abort is already as good as dropped.
+fn grab_status(state: &RowGrab, abort: bool) -> (&'static str, &'static str, Style) {
+    match state {
+        RowGrab::Grabbed => ("✓", "grabbed", SUCCESS),
+        RowGrab::Failed(_) => ("✗", "failed", ERROR),
+        RowGrab::Sending => ("·", "sending", SENDING),
+        RowGrab::NotSent => ("·", "dropped", MUTED),
+        RowGrab::Queued if abort => ("·", "dropped", MUTED),
+        RowGrab::Queued => ("·", "pending", MUTED),
     }
 }
 
@@ -392,9 +389,8 @@ impl GrabProgress {
         // spells the states out, and the word column cost the title 10 cells.
         let worded = usize::from(screen) >= TuiWidth::COMFORTABLE;
         let mut text = vec![Line::default()];
-        for (index, (row, outcome)) in self.batch.rows().iter().zip(&snap.outcomes).enumerate() {
-            let (mut glyph, status, style) =
-                grab_status(outcome.as_ref(), snap.in_flight == Some(index), snap.abort);
+        for (row, row_state) in self.batch.rows().iter().zip(&snap.states) {
+            let (mut glyph, status, style) = grab_status(row_state, snap.abort);
             if status == "sending" {
                 glyph = SPINNER_FRAMES[self.spinner_frame];
             }
@@ -417,7 +413,7 @@ impl GrabProgress {
             );
             lead.push_span(title);
             text.push(lead);
-            if let Some(Err(error)) = outcome {
+            if let RowGrab::Failed(error) = row_state {
                 text.extend(grab_failure(failure_reason(error), indent, inner));
             }
         }
@@ -475,15 +471,14 @@ impl GrabLog {
             let snap = batch.snapshot();
             let title = Line::styled(format!("Batch {} — {}", number + 1, snap.title()), BOLD);
             text.extend(wrap_text(&title, width));
-            for (index, (row, outcome)) in batch.rows().iter().zip(&snap.outcomes).enumerate() {
-                let (glyph, status, style) =
-                    grab_status(outcome.as_ref(), snap.in_flight == Some(index), snap.abort);
+            for (row, state) in batch.rows().iter().zip(&snap.states) {
+                let (glyph, status, style) = grab_status(state, snap.abort);
                 *totals.entry(status).or_default() += 1;
                 let mut lead = Line::from(Span::styled(format!("{glyph} {status:<7} "), style));
                 lead.spans.extend(label_lead(row).spans);
                 let title = Line::raw(terminal_text(&row.release.title));
                 text.extend(hanging_indent(&lead, &title, width));
-                if let Some(Err(error)) = outcome {
+                if let RowGrab::Failed(error) = state {
                     text.extend(grab_failure(
                         failure_reason(error),
                         line_width(&lead),

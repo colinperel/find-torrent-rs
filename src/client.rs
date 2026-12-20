@@ -42,7 +42,8 @@ pub const MAX_CONNECTIONS: usize = 100;
 /// Pauses before retrying a request whose connection could not be set up.
 /// Only connection setup is retried: nothing was sent, so nothing can replay.
 const CONNECT_RETRY_DELAYS: [Duration; 2] = [Duration::ZERO, Duration::from_millis(500)];
-const UNKNOWN_GRAB: &str = "grab outcome is unknown; check Prowlarr history before retrying";
+pub(crate) const UNKNOWN_GRAB: &str =
+    "grab outcome is unknown; check Prowlarr history before retrying";
 
 /// A Prowlarr API client. Clones share one transport pool and admission limit
 /// ([`MAX_CONNECTIONS`] requests in flight), even with timeout overrides.

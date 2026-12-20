@@ -88,7 +88,9 @@ fn result_line_names_the_first_failure_and_counts_the_rest() {
         release("Other.Film", "c", 1),
     ]);
     let batch = GrabBatch::for_rows(rows, Vec::new());
+    assert!(batch.claim(0));
     batch.complete(0, Ok(()));
+    assert!(batch.claim(1));
     batch.complete(
         1,
         Err(GrabError {
@@ -101,6 +103,7 @@ fn result_line_names_the_first_failure_and_counts_the_rest() {
         crate::tui::presentation::plain(&line),
         "✓ 1 grabbed · ✗ 1 failed (Flagged.Film.2012.1080p…)"
     );
+    assert!(batch.claim(2));
     batch.complete(
         2,
         Err(GrabError {
@@ -115,6 +118,118 @@ fn result_line_names_the_first_failure_and_counts_the_rest() {
         "{line}"
     );
     assert_eq!(batch.title(), "Grab complete with failures");
+}
+
+fn grab_error(outcome: GrabOutcome, message: &str) -> GrabError {
+    GrabError {
+        outcome,
+        message: message.into(),
+    }
+}
+
+#[test]
+fn row_states_only_move_forward_and_each_row_is_claimed_once() {
+    use RowGrab::{Failed, Grabbed, NotSent, Queued, Sending};
+    let batch = GrabBatch::for_rows(
+        rows(vec![
+            release("Film A", "a", 1),
+            release("Film B", "b", 1),
+            release("Film C", "c", 1),
+        ]),
+        Vec::new(),
+    );
+    let unknown = grab_error(GrabOutcome::Unknown, "no answer");
+    assert_eq!(batch.states(), [Queued, Queued, Queued]);
+    assert!(
+        !batch.complete(0, Ok(())),
+        "an unclaimed row takes no outcome"
+    );
+    assert!(batch.claim(0));
+    assert_eq!(batch.states(), [Sending, Queued, Queued]);
+    assert!(!batch.claim(0), "a row is claimed once");
+    assert!(!batch.claim(1), "one request in flight at a time");
+    assert!(!batch.claim(3), "no such row");
+    assert!(batch.complete(0, Ok(())));
+    assert!(
+        !batch.complete(0, Err(grab_error(GrabOutcome::Rejected, "late"))),
+        "an outcome is never overwritten"
+    );
+    assert!(!batch.claim(0), "a grabbed row is never resent");
+    assert!(batch.claim(1));
+    assert!(batch.complete(1, Err(unknown.clone())));
+    assert!(!batch.claim(1), "an unknown outcome is never replayed");
+    assert_eq!(batch.states(), [Grabbed, Failed(unknown.clone()), Queued]);
+    batch.finish();
+    let ended = batch.states();
+    assert_eq!(ended, [Grabbed, Failed(unknown.clone()), NotSent]);
+    batch.finish();
+    assert_eq!(batch.states(), ended, "finishing twice changes nothing");
+    assert!(!batch.claim(2), "nothing is claimed after the batch ends");
+    assert!(!batch.complete(2, Ok(())));
+    let snap = batch.snapshot();
+    assert_eq!(snap.states, ended);
+    assert_eq!(snap.outcomes, [Some(Ok(())), Some(Err(unknown)), None]);
+    assert_eq!(
+        (snap.in_flight, snap.sent(), snap.queued(), snap.dropped()),
+        (None, 2, 1, 1)
+    );
+    assert_eq!(snap.title(), "Grab cancelled");
+}
+
+// A POST cut off before its answer (the worker cancelled or unwound) may
+// have reached Prowlarr: it is an unknown outcome, never "not sent".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_post_is_an_unknown_outcome_and_never_resent() {
+    use crate::tui::dialogs::fake::KEY;
+    let fake = Fake::start().await;
+    fake.hold_grabs();
+    let client = ProwlarrClient::new(&fake.url, KEY).expect("client");
+    let picks = rows(vec![release("Film A", "a", 1), release("Film B", "b", 2)]);
+    let batch = Arc::new(GrabBatch::for_rows(picks.clone(), Vec::new()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let post: GrabPost = Arc::new(move |msg| {
+        let _ = tx.send(msg);
+    });
+    let worker = tokio::spawn(grab_worker(client.clone(), batch.clone(), post.clone()));
+    fake.wait_grabs(1).await;
+    assert_eq!(batch.snapshot().in_flight, Some(0));
+    worker.abort();
+    assert!(worker.await.is_err_and(|e| e.is_cancelled()));
+
+    assert!(batch.done());
+    let [RowGrab::Failed(error), RowGrab::NotSent] = &batch.states()[..] else {
+        panic!("{:?}", batch.states())
+    };
+    assert_eq!(error.outcome, GrabOutcome::Unknown);
+    assert!(error.message.contains("check Prowlarr history"), "{error}");
+    let mut finished = 0;
+    while let Ok(msg) = rx.try_recv() {
+        if matches!(&msg, GrabMsg::Finished(b) if Arc::ptr_eq(b, &batch)) {
+            finished += 1;
+        }
+    }
+    assert_eq!(finished, 1, "teardown still reports the batch once");
+    assert_eq!(
+        grab_report_lines(&batch),
+        [
+            "0 grabbed, 1 failed, 1 not sent",
+            "  1. Film A: grab interrupted before Prowlarr answered; grab outcome is unknown; check Prowlarr history before retrying",
+            "  not sent (quit before their turn): 2",
+        ]
+    );
+    assert_eq!(batch.title(), "Grab cancelled");
+    assert!(!batch.claim(0) && !batch.claim(1));
+    fake.grab_permits.add_permits(1);
+    assert_eq!(fake.posts(), [json!({"guid": "a", "indexerId": 1})]);
+
+    // A later confirmation of the same target warns instead of trusting it.
+    let spawn: Spawn = Arc::new(|_| panic!("nothing is confirmed"));
+    let mut grabs = GrabController::new(client, spawn, post);
+    grabs.reports.push(batch);
+    let repeats = grabs.repeat_grabs(&picks);
+    assert_eq!(repeats.unknown, ["1"]);
+    assert!(repeats.grabbed.is_empty());
+    assert_eq!(grabs.exit_code(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -326,6 +441,7 @@ async fn quit_now_lets_the_request_in_flight_finish_and_drops_the_queue() {
     fake.grab_permits.add_permits(1);
     h.until(finished).await;
     assert_eq!(batch.outcomes(), [Some(Ok(())), None]);
+    assert_eq!(batch.states(), [RowGrab::Grabbed, RowGrab::NotSent]);
     assert_eq!(exits(&h), 1);
     assert_eq!(h.workflows.exit_code(), 1, "a dropped row is not a success");
     assert_eq!(fake.posts().len(), 1);
