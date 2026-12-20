@@ -67,4 +67,4 @@ Rust library internals are not stable automation interfaces.
   notices and the Rust 1.99 minimum.
 - Align `--init-config` starter comments with built-in defaults, omit the
   `l` owned-releases hint when no library hides rows, and use singular
-  wording for single-item duplicate and empty-state filter counts.
+  wording for single-item exclusion and empty-state counts.

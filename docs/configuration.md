@@ -13,7 +13,8 @@ redirects and system proxies are disabled. Do not put credentials in URLs.
 
 Ordinary CLI discovery and per-indexer searches allow 180 seconds of read
 inactivity and at most 12 minutes per GET attempt, even if bytes keep
-arriving. Fullscreen discovery uses shorter limits (5 seconds idle, 20 total). This is a per-request limit, not a deadline for the full search.
+arriving. Fullscreen discovery uses shorter limits (5 seconds idle, 20
+total). This is a per-request limit, not a deadline for the full search.
 A bulk TVmaze request has a five-second idle limit and a 20-second total
 limit; the optional lookup during a normal search has the shorter overall
 limit described below.

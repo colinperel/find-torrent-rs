@@ -216,11 +216,14 @@ airdates = true
 # hide_suspect = true
 # hide_in_library = true
 # season_only = true
-# Optional overrides (unset by default; sort follows mode, english_only defaults on in --tui and off in CLI):
+# Optional overrides (unset by default; leaving sort unset follows protocol and
+# mode and keeps [ranking].prefer_english active for searches; setting sort
+# fixes the order and skips prefer_english; english_only defaults on in --tui
+# and off in CLI):
 # max_size = \"10GiB\"
 # resolution = [\"1080p\", \"720p\"]
 # categories = [\"movies\", \"tv\"]
-# sort = \"quality\"
+# sort = \"seeders\"
 # english_only = false
 ";
 

@@ -433,7 +433,14 @@ impl RowModel {
         let suffix = if self.kind_hidden != 1 { "s" } else { "" };
         let label = |reason: Reason, count: usize| match reason {
             Reason::Protocol => format!("non-{}", filters.protocol_filter.as_str()),
-            Reason::Seeders => format!("under {} seeders", grouped(&filters.min_seeders)),
+            Reason::Seeders => {
+                let unit = if filters.min_seeders == Magnitude::from(1) {
+                    "seeder"
+                } else {
+                    "seeders"
+                };
+                format!("under {} {unit}", grouped(&filters.min_seeders))
+            }
             Reason::Size => "over size / unknown".into(),
             Reason::Duplicate => if count == 1 {
                 "duplicate"
@@ -442,11 +449,21 @@ impl RowModel {
             }
             .into(),
             Reason::Title => "not title match".into(),
-            Reason::Season => "other seasons".into(),
+            Reason::Season => if count == 1 {
+                "other season"
+            } else {
+                "other seasons"
+            }
+            .into(),
             Reason::Suspect => "suspect".into(),
             Reason::English => "foreign".into(),
             Reason::Kind => format!("{kind_label}{suffix}"),
-            Reason::Resolution => "other resolutions".into(),
+            Reason::Resolution => if count == 1 {
+                "other resolution"
+            } else {
+                "other resolutions"
+            }
+            .into(),
             Reason::Library => "owned".into(),
         };
         let mut reasons: Vec<_> = filtered
@@ -1533,5 +1550,29 @@ mod tests {
             &filters(),
         );
         assert_eq!(model.hidden_reasons, vec!["1 duplicate"]);
+    }
+
+    #[test]
+    fn single_item_exclusion_labels_use_singular_wording() {
+        let mut model = model();
+        let mut f = filters();
+        f.min_seeders = 1.into();
+        f.resolution = ["2160p".to_owned()].into_iter().collect();
+        f.season_only = true;
+        let outcome = SearchOutcome::new(
+            SearchRequest::new("Fixture Show S01", false, None, None),
+            vec![
+                release("Fixture.Show.S01E01.2160p.WEB-DL-ONE", "g1", 10, None),
+                release("Fixture.Show.S01E02.1080p.WEB-DL-TWO", "g2", 10, None),
+                release("Fixture.Show.S02E01.2160p.WEB-DL-THREE", "g3", 10, None),
+                release("Fixture.Show.S01E03.2160p.WEB-DL-FOUR", "g4", 0, None),
+            ],
+            None,
+        );
+        model.derive(Some(outcome), &f);
+        assert_eq!(
+            model.hidden_reasons,
+            vec!["1 under 1 seeder", "1 other season", "1 other resolution"]
+        );
     }
 }

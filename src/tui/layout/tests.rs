@@ -76,6 +76,10 @@ fn zero_result_screen_distinguishes_missing_and_filtered_exact_listings() {
     for (releases, expected) in [
         (vec![], "no returned title confirms this show and episode"),
         (
+            vec![fixture_release()],
+            "1 exact listing; it does not pass the filters",
+        ),
+        (
             vec![fixture_release(), fixture_release()],
             "2 exact listings; none pass the filters",
         ),
@@ -94,6 +98,101 @@ fn zero_result_screen_distinguishes_missing_and_filtered_exact_listings() {
             "{expected}"
         );
     }
+}
+
+#[test]
+fn zero_result_screen_uses_singular_wording_for_single_hidden_match() {
+    let mut term = Terminal::new(TestBackend::new(80, 16)).unwrap();
+    let paint = |term: &mut Terminal<TestBackend>,
+                 request: &SearchRequest,
+                 rows: &RowModel,
+                 filters: &TuiFilters| {
+        let pane = lines::zero_results_text(request, rows, filters);
+        let view = view(Body::Pane(&pane), &[]);
+        term.draw(|frame| {
+            render(frame, &view);
+        })
+        .unwrap();
+        (0..16)
+            .map(|y| row(term.backend().buffer(), y))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    // Single release filtered out by seeder floor (no other-episode mismatch).
+    let req = SearchRequest::new("Fixture Film", false, None, None);
+    let mut rows = RowModel::new(20, true);
+    let high_seed = TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 1000.into(), None);
+    rows.derive(
+        Some(SearchOutcome::new(
+            req.clone(),
+            vec![fixture_release()],
+            None,
+        )),
+        &high_seed,
+    );
+    assert!(
+        paint(&mut term, &req, &rows, &high_seed)
+            .contains("1 returned by Prowlarr; it does not pass the filters")
+    );
+
+    // Single suspect release hidden.
+    let mut archive = fixture_release();
+    archive.title = "Fixture.Film.2024.1080p.WEB-DL.iso".into();
+    let mut suspect_filters =
+        TuiFilters::new(ProtocolFilter::Any, SortOrder::Quality, 0.into(), None);
+    suspect_filters.hide_suspect = true;
+    rows.derive(
+        Some(SearchOutcome::new(req.clone(), vec![archive], None)),
+        &suspect_filters,
+    );
+    assert!(
+        paint(&mut term, &req, &rows, &suspect_filters)
+            .contains("1 match; it looks fake (unaired or archive) and is hidden")
+    );
+
+    // Single owned release hidden by library check.
+    let root = tempfile::tempdir().unwrap();
+    let movies = root.path().join("Movies");
+    std::fs::create_dir_all(movies.join("Alpha Film (2024)")).unwrap();
+    let mut owned = fixture_release();
+    owned.title = "Alpha.Film.2024.1080p.WEB-DL-GRP".into();
+    let mut owned_rows = RowModel::new(20, true);
+    owned_rows.library = Some(std::sync::Arc::new(crate::library::LibraryScan::new(
+        crate::library::LibraryIndex::scan(&movies),
+        None,
+    )));
+    let mut owned_filters =
+        TuiFilters::new(ProtocolFilter::Any, SortOrder::Quality, 0.into(), None);
+    owned_filters.hide_in_library = true;
+    owned_rows.derive(
+        Some(SearchOutcome::new(req.clone(), vec![owned], None)),
+        &owned_filters,
+    );
+    assert!(
+        paint(&mut term, &req, &owned_rows, &owned_filters)
+            .contains("1 match; it is already owned and hidden")
+    );
+
+    // Single wrong-season release hidden by season_only.
+    let season_req = SearchRequest::new("Fixture Show S02", false, None, None);
+    let mut season_release = fixture_release();
+    season_release.title = "Fixture.Show.S01E01.1080p.WEB-DL-GRP".into();
+    let mut season_filters =
+        TuiFilters::new(ProtocolFilter::Any, SortOrder::Quality, 0.into(), None);
+    season_filters.season_only = true;
+    rows.derive(
+        Some(SearchOutcome::new(
+            season_req.clone(),
+            vec![season_release],
+            None,
+        )),
+        &season_filters,
+    );
+    assert!(
+        paint(&mut term, &season_req, &rows, &season_filters)
+            .contains("1 match; it is not season 2 — t shows every season")
+    );
 }
 
 #[test]

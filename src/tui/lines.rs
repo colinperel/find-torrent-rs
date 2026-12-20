@@ -904,15 +904,21 @@ pub fn zero_results_text(
         } else if outcome.other_episodes > 0 && outcome.is_empty() {
             "no returned title confirms this show and episode".to_owned()
         } else if prepared.deduplicated_count == 0 {
-            format!(
-                "{} {}; none pass the filters",
-                grouped(outcome.len()),
-                if outcome.other_episodes > 0 {
-                    "exact listings"
+            let count = outcome.len();
+            if outcome.other_episodes > 0 {
+                if count == 1 {
+                    "1 exact listing; it does not pass the filters".to_owned()
                 } else {
-                    "returned by Prowlarr"
+                    format!("{} exact listings; none pass the filters", grouped(count))
                 }
-            )
+            } else if count == 1 {
+                "1 returned by Prowlarr; it does not pass the filters".to_owned()
+            } else {
+                format!(
+                    "{} returned by Prowlarr; none pass the filters",
+                    grouped(count)
+                )
+            }
         } else if model.kind_hidden > 0 && model.unhidden_count() == 0 {
             let noun = if model.kind_hidden == 1 {
                 "release"
@@ -944,27 +950,39 @@ pub fn zero_results_text(
                 grouped(model.foreign_hidden)
             )
         } else if filters.hide_suspect && model.suspect_hidden > 0 && model.unhidden_count() == 0 {
-            format!(
-                "{} match; all look fake (unaired or archive) and are hidden",
-                grouped(model.suspect_hidden)
-            )
+            if model.suspect_hidden == 1 {
+                "1 match; it looks fake (unaired or archive) and is hidden".to_owned()
+            } else {
+                format!(
+                    "{} match; all look fake (unaired or archive) and are hidden",
+                    grouped(model.suspect_hidden)
+                )
+            }
         } else if filters.hide_in_library
             && model.library_check_active()
             && model.unhidden_count() > 0
         {
             if needle.is_empty() {
-                format!(
-                    "{} match; all are already owned and hidden",
-                    grouped(model.library_hidden)
-                )
+                if model.library_hidden == 1 {
+                    "1 match; it is already owned and hidden".to_owned()
+                } else {
+                    format!(
+                        "{} match; all are already owned and hidden",
+                        grouped(model.library_hidden)
+                    )
+                }
             } else {
                 "title matched but every row is already owned and hidden".to_owned()
             }
         } else if let Some(season) = season.filter(|_| model.season_hidden > 0) {
-            format!(
-                "{} match; none are season {season} — t shows every season",
-                grouped(model.season_hidden)
-            )
+            if model.season_hidden == 1 {
+                format!("1 match; it is not season {season} — t shows every season")
+            } else {
+                format!(
+                    "{} match; none are season {season} — t shows every season",
+                    grouped(model.season_hidden)
+                )
+            }
         } else if !needle.is_empty() {
             format!("no rows match title “{}”", terminal_text(needle))
         } else {
