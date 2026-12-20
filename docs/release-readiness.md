@@ -53,6 +53,10 @@ This checklist does not authorize publishing either.
   Ordinary CI tests the checkout and an isolated source install. The
   separate manual candidate workflow retains builds for three days only
   on private repositories. Neither workflow creates releases.
+- Before switching a private repository to public, check GitHub Actions
+  for any unexpired binary candidate artifacts and delete them (or wait
+  until they expire) so changing visibility does not expose linked
+  binaries without separate authorization.
 
 ## Additional requirements for binaries
 

@@ -1,34 +1,46 @@
 # First-time setup
 
-Start with a running Prowlarr instance and at least one enabled indexer.
-You don't need a media library or a download client to list results.
+`find-torrent` is a terminal client for [Prowlarr](https://prowlarr.com/).
+Start with a running Prowlarr instance and at least one enabled indexer. You
+don't need a media library or a download client to list results; grabbing
+releases requires an enabled download client configured in Prowlarr.
 
-## 1. Connect to Prowlarr
+## 1. Review privacy defaults
 
-If you already supply credentials through your environment or Prowlarr's
-XML file, skip to step 2. Otherwise, create a starter file:
+Before your first search, note two defaults that can be turned off in
+`config.toml` (`$XDG_CONFIG_HOME/find-torrent/config.toml`, default
+`~/.config/find-torrent/config.toml`):
+
+- `history = true` saves up to 200 recent fullscreen queries locally.
+- `airdates = true` allows TV show names to be sent to TVmaze for unaired
+  episode checks and Up Next.
+
+Set either to `false` in `config.toml` to opt out, even if you supply your
+Prowlarr API key via an environment variable or `config.xml`. Disabling air
+dates also disables unaired-episode checks and Up Next. See
+[configuration and privacy](configuration.md) for full details.
+
+## 2. Connect to Prowlarr
+
+If you already supply credentials through `PROWLARR_API_KEY` or
+`PROWLARR_CONFIG_XML`, skip to step 3. Otherwise, create a starter file:
 
 ```sh
 find-torrent --init-config
 ```
 
-On Unix this prints the file location and creates a private file (mode
-`0600`) without credentials. It never overwrites an existing file. If the
-file already exists, edit it instead. Initialization refuses to write on
-platforms where it cannot enforce private permissions.
+On Unix this prints the file location and creates a private file (mode `0600`)
+without credentials. It never overwrites an existing file. If the file already
+exists, edit it instead. Initialization refuses to write on platforms where it
+cannot enforce private permissions.
 
-Open the file in an editor. Uncomment the top-level `api_key` and enter
-your Prowlarr key there, not on the command line. Keep the file private.
-For credential alternatives, library paths, or a server other than
-`http://127.0.0.1:9696/`, see [configuration](configuration.md).
+In Prowlarr's web interface, copy your API key from **Settings → General →
+Security → API Key**. Open `config.toml` in an editor, uncomment the top-level
+`api_key`, and paste your key there — not on the command line. Keep the file
+private (`chmod 600`). For credential alternatives, library paths, or a server
+other than `http://127.0.0.1:9696/`, see [configuration](configuration.md).
 
-Before searching, review the top-level privacy switches. By default
-`history = true` saves recent fullscreen queries locally, and
-`airdates = true` allows show names to go to TVmaze for schedule checks.
-Set either to `false` to opt out. Without air dates, unaired episodes
-cannot be flagged and Up Next is unavailable.
-
-## 2. Check connectivity
+## 3. Check connectivity
 
 ```sh
 find-torrent --doctor
@@ -43,7 +55,7 @@ or raw server errors. It checks indexer discovery and configured library
 roots concurrently, allowing five seconds per check. It does not index
 your media, search for releases, submit grabs or contact TVmaze.
 
-## 3. List releases without grabbing
+## 4. List releases without grabbing
 
 ```sh
 find-torrent "Big Buck Bunny" --list-only

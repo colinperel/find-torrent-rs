@@ -4,7 +4,10 @@ Start with the [build prerequisites](README.md#install-from-source). Use
 a current stable Rust toolchain with rustfmt and Clippy, plus Just, Bash,
 curl and Python 3. Run `just verify` from the checkout root. It checks formatting
 and lints, tests the workspace, checks the library without default features,
-then exercises the release CLI against synthetic services.
+then exercises the release CLI against synthetic services. Also run
+`cargo test --locked --no-default-features` when changing library code or
+feature gates. See [architecture](docs/architecture.md) and
+[compatibility](docs/compatibility.md) for module boundaries and CLI contracts.
 
 For a shorter loop use `cargo test --locked <test-name>`. For changes to
 result processing compare `just bench` on the same machine before and

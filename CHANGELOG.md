@@ -63,4 +63,8 @@ Rust library internals are not stable automation interfaces.
 - Use typed episode status for Up Next so display wording no longer
   determines how shows are grouped.
 - Document GPL-3.0-or-later licensing for both workspace crates, GNU
-  Readline requirements and the Rust 1.99 minimum.
+  Readline requirements, adapted Rich/Textual/CPython/Expat third-party
+  notices and the Rust 1.99 minimum.
+- Align `--init-config` starter comments with built-in defaults, omit the
+  `l` owned-releases hint when no library hides rows, and use singular
+  wording for single-item duplicate and empty-state filter counts.

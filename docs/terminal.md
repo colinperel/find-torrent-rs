@@ -37,11 +37,11 @@ show the cursor; a pick repainted in place keeps the view, unless the
 table shrinks under it. A left press on the table focuses it, keeping any query or filter
 draft, and the release on a row moves the cursor there, or opens or
 closes the details on the cursor's row, as Enter does. The header and
-the padding are no row's. With a dropdown open, the wheel over the
-uncovered table scrolls it and leaves the dropdown open, and a press
-there only closes the dropdown and focuses the table. Nothing under a
-dialog, an open dropdown, or a notice takes the mouse, and pointer input
-never picks, grabs, copies, or opens a page. For this the
+the padding are no row's. With a dropdown open, the wheel over the uncovered table scrolls it and
+leaves the dropdown open, and a press on the uncovered table closes the
+dropdown and focuses the table. Clicks or scrolls directly on the area
+covered by a dropdown, dialog, or notice do not pass through to the table,
+and pointer input never picks, grabs, copies, or opens a page. For this the
 interface asks for press-and-release mouse reports in SGR form (modes
 1000 and 1006, never motion) whenever it takes the terminal, and resets
 both whenever it hands the terminal back, so a mode set before it
@@ -81,7 +81,13 @@ signal alone. A browser launcher starts with the signal mask that
 
 ## Paste and disconnects
 
-Pastes belong to the interface. When the interface quits, stops, or is
+In interactive CLI prompts on terminals with escape support, GNU Readline
+brackets pastes so pasted newlines do not submit a prompt without an
+explicit Enter typed afterward. On a terminal without escapes (`TERM=dumb`
+or `TTY_COMPATIBLE=0`), a paste is indistinguishable from typing: pasted
+lines with a newline answer the prompt and can confirm a grab.
+
+In the fullscreen interface, pastes belong to the interface. When the interface quits, stops, or is
 interrupted, it first reads any paste in progress through its end, so no
 pasted text reaches the shell. Once a stop or interrupt is pending, the
 first paste end read is where the interface's input ends: the bytes

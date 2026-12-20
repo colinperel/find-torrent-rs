@@ -53,11 +53,13 @@ airdates = true
 # tv_dir = "/media/TV Shows"
 
 [defaults]
+# Built-in defaults:
 protocol = "torrent"
 min_seeders = 5
 hide_suspect = true
 hide_in_library = true
 season_only = true
+# Optional overrides (unset by default):
 # max_size = "8GiB"
 # categories = ["movies", 5000]
 # resolution = ["2160p", "1080p"]
