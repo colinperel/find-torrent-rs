@@ -186,18 +186,9 @@ fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
             &["--tui", "--json"],
             "--tui selects and confirms interactively",
         ),
-        (&["film", "--show", "0"], "must be 1 or greater"),
-        (&["film", "--limit", "-5"], "must be 1 or greater"),
-        (&["film", "--min-seeders", "-1"], "cannot be negative"),
-        (&["film", "--max-size", "NaN"], "must be a number"),
-        (&["film", "--max-size", "0"], "must be a positive size"),
         (&["film", "--protocol", "nntp"], "torrent, usenet, any"),
         (&["film", "--sort", "invalid"], "must be one of:"),
         (&["film", "--kind", "Packs"], "all, packs, episodes"),
-        (
-            &["film", "--kind", "pack"],
-            "a similar value exists: 'packs'",
-        ),
         (
             &["film", "--categories", "tv,"],
             "category list contains an empty item",

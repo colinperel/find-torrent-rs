@@ -147,9 +147,7 @@ run_ft() {
     "${SCRIPT}" "$@" > "${WORK}/out" 2> "${WORK}/err"
 }
 
-# Pin package identity and compare the supplied binary byte-for-byte with
-# Cargo's artifact for this checkout. A stale binary or a same-version binary
-# from another project must not validate against this project's Rust tests.
+# Reject stale or unrelated binaries, even when the package version matches.
 run_cargo() (
   local command="$1"
   shift
@@ -213,15 +211,7 @@ PY
   return 1
 }
 
-run_cargo_test() {
-  local target="$1" name="$2"
-  run_cargo test --package trova --color never "${target}" "${name}" -- --exact \
-    > "${WORK}/cargo-test" 2>&1 &&
-    grep -Fxq "test ${name} ... ok" "${WORK}/cargo-test" &&
-    grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "${WORK}/cargo-test"
-}
-
-assert "the probes and selected binary come from this checkout's locked Cargo package" verify_cargo_origin
+assert "the selected binary comes from this checkout's locked Cargo package" verify_cargo_origin
 if ((FAIL)); then
   printf 'Build this checkout with cargo build --locked (add --release for a release binary).\n' >&2
   exit 1
@@ -581,24 +571,8 @@ assert '--grab "" grabs nothing' bash -c "! grep -q '^POST	' '${REQLOG}'"
 run_ft "movie" --json --grab "" </dev/null; rc=$?
 assert '--json with --grab "" is still rejected' bash -c "[[ ${rc} -ne 0 ]]"
 
-# --show feeds a slice bound; reject negatives instead of displaying all but
-# the last N rows.
-for bad in -1 0; do
-  run_ft "movie" --show "${bad}" </dev/null; rc=$?
-  assert "--show ${bad} is rejected" bash -c "[[ ${rc} -ne 0 ]]"
-done
-for bad in 0 -5; do
-  run_ft "movie" --limit "${bad}" </dev/null; rc=$?
-  assert "--limit ${bad} is rejected" bash -c "[[ ${rc} -ne 0 ]]"
-done
-run_ft "movie" --min-seeders -1 </dev/null; rc=$?
-assert "--min-seeders -1 is rejected" bash -c "[[ ${rc} -ne 0 ]]"
-# nan slips past a bare `<= 0` because NaN compares False to everything, and
-# then silently disables the cap. inf is the same family.
-for bad in 0 -1 nan inf; do
-  run_ft "movie" --max-size "${bad}" </dev/null; rc=$?
-  assert "--max-size ${bad} is rejected" bash -c "[[ ${rc} -ne 0 ]]"
-done
+# Numeric bounds and invalid choices run against the executable in
+# cli_entrypoint_test.rs, before configuration can hide a usage error.
 
 # Mutual exclusion must be pinned with an EMPTY --grab: with `--grab 1` this
 # assertion would also pass with an incorrect truthiness check.
@@ -748,19 +722,6 @@ assert "--protocol usenet drops a declared-unknown torrent" \
 run_ft "movie" --show 10 </dev/null
 assert "a declared-unknown release with an infoHash survives the torrent filter" \
   bash -c "grep -q 'DECLAREDUNKNOWN' '${WORK}/out'"
-
-# --protocol rejects the internal sentinel: '?' is how an unclassifiable row is
-# represented, never something a user can ask for. The rejection must NAME the
-# valid options — a bare type=Protocol converts before argparse checks choices,
-# which reports "invalid Protocol value" and strands the user.
-run_ft "movie" --protocol '?' </dev/null; rc=$?
-assert "--protocol '?' is rejected and lists the real choices" \
-  bash -c "[[ ${rc} -eq 2 ]] && grep -q 'must be one of: torrent, usenet, any' '${WORK}/err'"
-
-run_ft "movie" --kind pack </dev/null; rc=$?
-# Clap calls argparse's "maybe you meant" suggestion a similar value.
-assert "--kind pack suggests the plain-string choice" \
-  bash -c "[[ ${rc} -eq 2 ]] && grep -Fq \"a similar value exists: 'packs'\" '${WORK}/err'"
 
 # Case is irrelevant everywhere else in this CLI (categories, size units, the
 # selection keywords), so it is here too.
@@ -1801,23 +1762,6 @@ assert "a bare invocation is still a usage error, not an unbounded browse" \
 stop_fake
 
 # These probes run the shipped orchestration from this same Cargo package.
-# Each invocation must execute one exact test, not merely exit zero (as an
-# unmatched libtest filter does). Keep the overlap and message order independent:
-# the former uses a two-way rendezvous, the latter captures the real process.
-assert "the library walk overlaps the Prowlarr search (rendezvous, not clock)" \
-  run_cargo_test --lib cli::run::tests::scan_overlaps_search_and_warns_before_render
-assert "library warnings reach the UI after the join and before the render" \
-  run_cargo_test --test=cli_entrypoint_test search_and_scan_warnings_reach_the_terminal_before_the_first_result
-assert "a failed search does not wait for a blocked library scan" \
-  run_cargo_test --lib cli::run::tests::search_failure_does_not_wait_for_a_blocked_scan
-
-# Still count all three behaviors independently; these use production HTTP
-# orchestration with synthetic loopback indexers in tests/client_test.rs.
-assert "fan-out: parallel indexer searches reach but never exceed the cap" \
-  run_cargo_test --test=client_test fan_out_reaches_but_never_exceeds_the_cap_and_merges_in_target_order
-assert "fan-out: an abandoned search never requests the queued indexers" \
-  run_cargo_test --test=client_test cancelled_or_dropped_fan_outs_stop_queued_work
-assert "fan-out: an already-cancelled search yields no answers or requests" \
-  run_cargo_test --test=client_test an_already_cancelled_fan_out_sends_nothing
-
-summary 298
+# Workspace tests exercise scan overlap, warning order, fan-out and cancellation.
+# Don't rerun individual libtest filters from the release CLI suite.
+summary 281

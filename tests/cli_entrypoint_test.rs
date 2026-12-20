@@ -100,6 +100,35 @@ fn malformed_cli_is_diagnosed_before_config_without_ansi_from_argv() {
 }
 
 #[test]
+fn invalid_bounds_and_choices_are_usage_errors_before_settings() {
+    let root = TempDir::new().unwrap();
+    for (flag, value, reason) in [
+        ("--show", "-1", "must be 1 or greater"),
+        ("--show", "0", "must be 1 or greater"),
+        ("--limit", "0", "must be 1 or greater"),
+        ("--limit", "-5", "must be 1 or greater"),
+        ("--min-seeders", "-1", "cannot be negative"),
+        ("--max-size", "0", "must be a positive size"),
+        ("--max-size", "-1", "must be a number"),
+        ("--max-size", "nan", "must be a number"),
+        ("--max-size", "NaN", "must be a number"),
+        ("--max-size", "inf", "must be a number"),
+        ("--protocol", "?", "must be one of: torrent, usenet, any"),
+        ("--kind", "pack", "a similar value exists: 'packs'"),
+    ] {
+        let args = ["movie", flag, value];
+        let output = run(&root, &args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let text = String::from_utf8(output.stderr).unwrap();
+        for expected in [flag, reason, "--help"] {
+            assert!(text.contains(expected), "{args:?}: {text}");
+        }
+        assert!(!text.contains('\x1b') && !text.contains("PROWLARR_CONFIG_XML"));
+    }
+}
+
+#[test]
 fn valid_tui_launch_loads_settings_before_checking_for_a_terminal() {
     let root = TempDir::new().unwrap();
     let result = run(&root, &["--tui"]);
