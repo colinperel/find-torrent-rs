@@ -7,6 +7,9 @@ mod identity;
 mod library;
 #[path = "tui_e2e/search.rs"]
 mod search;
+#[cfg(feature = "readline")]
+#[path = "tui_e2e/search_equivalence.rs"]
+mod search_equivalence;
 #[path = "tui_e2e/television.rs"]
 mod television;
 mod tui_harness;
