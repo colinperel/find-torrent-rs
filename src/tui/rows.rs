@@ -41,6 +41,7 @@ pub struct CursorAnchor {
     group: Option<EncodeIdentity>,
     content: Option<ContentKey>,
     selected: bool,
+    season: Option<SeasonKey>,
 }
 
 // Listing and content keys may carry tracker credentials.
@@ -61,15 +62,17 @@ impl CursorAnchor {
             group: row.analysis.facts.identity.clone(),
             content: row.release.content_key(),
             selected: row.selected,
+            season: row.season.clone(),
         }
     }
 }
 
 /// For rows arriving from a search: a cursor still on the first row stays on
 /// the first row (the best so far) instead of following that release down the
-/// list, unless that release is picked.
+/// list, unless picked or anchored to a Season candidate. A pack on row
+/// one may become a hidden alternate when a better listing arrives.
 pub fn keep_top(anchor: Option<CursorAnchor>, cursor_row: usize) -> Option<CursorAnchor> {
-    anchor.filter(|anchor| cursor_row != 0 || anchor.selected)
+    anchor.filter(|anchor| cursor_row != 0 || anchor.selected || anchor.season.is_some())
 }
 
 struct MatchCache {
@@ -240,6 +243,13 @@ impl RowModel {
         self.groups.iter().map(Vec::len).sum::<usize>() - self.visible.len()
     }
 
+    pub fn folded_packs(&self) -> usize {
+        self.rows()
+            .filter(|row| row.season.is_some() && !row.expanded)
+            .map(|row| row.group_size - 1)
+            .sum()
+    }
+
     // ── suspects ─────────────────────────────────────────────────────
 
     /// Visible rows flagged as suspect.
@@ -352,10 +362,7 @@ impl RowModel {
         self.library_hidden_title = rows.library_hidden_title;
         self.has_packs_and_episodes = rows.has_packs_and_episodes;
         self.prepared = rows.prepared;
-        self.view
-            .open_seasons
-            .retain(|key| !rows.years.ambiguous(&key.name) || self.view.years.ambiguous(&key.name));
-        self.view.years = rows.years;
+        self.view.update_years(rows.years);
         self.groups = rows.groups;
         self.project_rows();
     }
@@ -634,7 +641,7 @@ impl RowModel {
         }
     }
 
-    /// `z` on a grouped row: expand or fold its encodes. False when the row
+    /// `z` on a grouped row: expand or fold versions or packs. False when the row
     /// is not in a group.
     pub fn toggle_group(&mut self, index: usize) -> bool {
         if let Some(row) = self.row(index)
@@ -806,21 +813,35 @@ impl RowModel {
         self.row(index).map(CursorAnchor::of)
     }
 
-    /// The row the cursor belongs on: the anchor's exact listing, else its
-    /// encode group (when the alternate is folded), else a mirror of the same
-    /// content; the top otherwise.
+    /// Prefer the exact object, then an equivalent listing on a rebuilt snapshot.
+    fn anchored_listing(&self, anchor: &CursorAnchor) -> Option<&ResultRow> {
+        let mut rows = self.groups.iter().flatten();
+        rows.clone().find(|row| row.id == anchor.id).or_else(|| {
+            let key = anchor.listing.as_ref()?;
+            rows.find(|row| row.listing_key().as_ref() == Some(key))
+        })
+    }
+
+    /// A passive refresh must not substitute a new head for the cursor release.
+    pub fn reveal_anchor(&mut self, anchor: Option<&CursorAnchor>) {
+        if let Some(key) = anchor
+            .and_then(|a| self.anchored_listing(a))
+            .filter(|r| r.alternate_number > 0 && !r.expanded)
+            .and_then(|r| r.season.clone())
+        {
+            self.view.open_seasons.insert(key);
+            self.project_rows();
+        }
+    }
+
+    /// Folded listings share their head's position. When a listing is gone
+    /// only strict encode or content evidence can provide a fallback.
     pub fn anchor_index(&self, anchor: Option<&CursorAnchor>) -> usize {
         let Some(anchor) = anchor else { return 0 };
-        let rows: Vec<&ResultRow> = self.rows().collect();
-        if let Some(index) = rows.iter().position(|row| {
-            row.id == anchor.id
-                || anchor
-                    .listing
-                    .as_ref()
-                    .is_some_and(|key| listing_key(&row.release).as_ref() == Some(key))
-        }) {
-            return index;
+        if let Some(row) = self.anchored_listing(anchor) {
+            return row.position - 1;
         }
+        let rows: Vec<&ResultRow> = self.rows().collect();
         if let Some(group) = &anchor.group
             && let Some(index) = rows
                 .iter()
@@ -850,6 +871,28 @@ pub struct ViewState {
 }
 
 impl ViewState {
+    /// A first date refines the existing key; a remake splits it and
+    /// invalidates earlier choices. This also covers locally hidden groups.
+    fn update_years(&mut self, years: SeriesYears) {
+        if years == self.years {
+            return;
+        }
+        self.open_seasons = self
+            .open_seasons
+            .drain()
+            .filter_map(|mut key| {
+                if years.ambiguous(&key.name) && !self.years.ambiguous(&key.name) {
+                    return None;
+                }
+                if key.year.is_none() {
+                    key.year = years.unique_year(&key.name);
+                }
+                Some(key)
+            })
+            .collect();
+        self.years = years;
+    }
+
     /// Drop the picks a finished grab sent.
     pub fn finish_picks<'a>(&mut self, picks: impl IntoIterator<Item = &'a ResultRow>) {
         for key in picks.into_iter().filter_map(ResultRow::listing_key) {
@@ -1030,6 +1073,72 @@ mod tests {
         assert_eq!(m.len(), 4);
         assert!(m.view.open_seasons.is_empty());
         assert!(m.rows().all(|r| r.group_size == 1));
+    }
+
+    #[test]
+    fn folding_cannot_change_a_shared_targets_representative() {
+        let mut f = filters();
+        f.choose_sort(crate::tui::state::TableSort::Season, false);
+        let mut m = model();
+        let mut unavailable = release("Coast S01 2160p", "head", 100, None);
+        unavailable.guid = None;
+        let mut a = release("Coast S01 1080p", "shared", 80, Some("a".repeat(40)));
+        a.magnet_url = Some(format!("magnet:?xt=urn:btih:{}", "c".repeat(40)));
+        let mut b = a.clone();
+        b.info_hash = Some("b".repeat(40));
+        b.seeders = Some(20.into());
+        let snap = outcome(
+            vec![
+                unavailable,
+                a.clone(),
+                b.clone(),
+                release("Coast S02", "other", 10, None),
+            ],
+            false,
+        );
+        m.derive(Some(snap.clone()), &f);
+        assert!(!m.row(0).unwrap().release.can_grab());
+        assert_eq!(m.select_all(), 1);
+        assert_eq!(m.picked().len(), 1);
+        m.toggle_group(0);
+        m.set_selected(2, true);
+        m.derive(Some(snap), &f);
+        assert_eq!(*m.picked()[0].release, b);
+        assert!(!m.row(1).unwrap().selected);
+        m.set_selected(1, true);
+        for _ in 0..2 {
+            m.toggle_group(0);
+            let picks = m.picked();
+            assert_eq!(picks.len(), 3);
+            assert_eq!(*picks[0].release, a);
+            let plan =
+                crate::models::plan_grabs(picks.iter().enumerate().map(|(i, r)| (i, &*r.release)));
+            assert_eq!(plan.send, [0, 2]);
+            assert_eq!(plan.shared, [(1, 0)]);
+        }
+    }
+
+    #[test]
+    fn first_dated_pack_preserves_manual_expansion_until_a_remake_arrives() {
+        let mut f = filters();
+        f.choose_sort(crate::tui::state::TableSort::Season, true);
+        let mut m = model();
+        let [early, dated, split] = streamed([
+            vec![
+                release("Coast S03 720p", "a", 20, None),
+                release("Coast S03 1080p", "b", 30, None),
+            ],
+            vec![release("Coast (1997) S07", "c", 40, None)],
+            vec![release("Coast (2020) S07", "d", 50, None)],
+        ]);
+        m.derive(Some(early), &f);
+        assert!(m.toggle_group(0));
+        m.derive(Some(dated), &f);
+        assert!(m.row(0).unwrap().expanded);
+        assert_eq!(m.len(), 3);
+        m.derive(Some(split), &f);
+        assert!(m.view.open_seasons.is_empty());
+        assert_eq!(m.len(), 4);
     }
 
     fn filters() -> TuiFilters {

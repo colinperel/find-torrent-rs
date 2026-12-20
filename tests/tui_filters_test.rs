@@ -89,6 +89,10 @@ async fn choosing_the_automatic_sort_explicitly_and_resetting_rerank_without_ref
     for _ in 0..4 {
         driver.press_char('s');
     }
+    let season = driver.paint();
+    assert_shows(&season, &["s season"]);
+    assert!(!english_first(&season));
+    driver.press_char('s');
     let explicit = driver.paint();
     assert_shows(&explicit, &["s quality"]);
     assert!(!english_first(&explicit));

@@ -41,6 +41,8 @@ pub enum GroupBadge {
     Alternate,
     Head {
         size: usize,
+        season: bool,
+        extras: bool,
         expanded: bool,
         folded_picks: usize,
     },
@@ -48,13 +50,15 @@ pub enum GroupBadge {
 
 impl From<&ResultRow> for GroupBadge {
     fn from(row: &ResultRow) -> Self {
-        if row.group.is_none() {
+        if row.group_size < 2 {
             Self::None
         } else if row.alternate_number > 0 {
             Self::Alternate
         } else {
             Self::Head {
                 size: row.group_size,
+                season: row.season.is_some(),
+                extras: row.group_extras,
                 expanded: row.expanded,
                 folded_picks: row.folded_picks,
             }
@@ -140,11 +144,25 @@ fn row_title(row: &TableRow<'_>, columns: Columns, gutter: usize) -> Line<'stati
     let badge = match row.group {
         GroupBadge::None => String::new(),
         GroupBadge::Alternate => "↳".to_owned(),
-        GroupBadge::Head { size, expanded, .. } => {
-            format!("{}{size}", if expanded { '▾' } else { '▸' })
+        GroupBadge::Head {
+            size,
+            expanded,
+            extras,
+            ..
+        } => {
+            format!(
+                "{}{size}{}",
+                if expanded { '▾' } else { '▸' },
+                if extras && !expanded { "+E" } else { "" }
+            )
         }
     };
     let picks = match row.group {
+        GroupBadge::Head {
+            season: true,
+            folded_picks: n,
+            ..
+        } if n > 0 => format!(" [{n} pack{} picked]", if n == 1 { "" } else { "s" }),
         GroupBadge::Head {
             folded_picks: 1, ..
         } => " [1 version picked]".into(),
@@ -476,7 +494,9 @@ impl TableView<'_> {
             .rows
             .iter()
             .filter_map(|row| match row.group {
-                GroupBadge::Head { size, .. } => Some(size.max(1).ilog10() as usize + 3),
+                GroupBadge::Head { size, extras, .. } => {
+                    Some(size.max(1).ilog10() as usize + 3 + 2 * usize::from(extras))
+                }
                 GroupBadge::Alternate => Some(3),
                 GroupBadge::None => None,
             })

@@ -133,6 +133,7 @@ pub struct ConfirmGrab {
     shared: Vec<(ResultRow, ResultRow)>,
     matches: Vec<Option<String>>,
     duplicate_media: Vec<(MediaKind, usize)>,
+    same_season: Vec<(crate::titles::SeasonKey, usize)>,
     repeats: RepeatGrabs,
     review: Review,
     focus: ConfirmFocus,
@@ -152,6 +153,14 @@ impl ConfirmGrab {
         matches: Vec<Option<String>>,
         repeats: RepeatGrabs,
     ) -> Self {
+        let mut seasons = std::collections::BTreeMap::new();
+        for key in send.iter().filter_map(|row| row.season.as_ref()) {
+            *seasons.entry(key.clone()).or_insert(0) += 1;
+        }
+        let same_season = seasons
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .collect();
         let duplicate_media = duplicate_media_counts(
             send.iter()
                 .map(|row| (row.group.as_ref(), row.release.title.as_str())),
@@ -161,6 +170,7 @@ impl ConfirmGrab {
             shared,
             matches,
             duplicate_media,
+            same_season,
             repeats,
             review: Review::Hidden,
             focus: ConfirmFocus::Cancel,
@@ -192,6 +202,20 @@ impl ConfirmGrab {
         if !self.repeats.unknown.is_empty() {
             body.extend(wrap_text(
                 &Line::styled("Check Prowlarr history before retrying.", WARNING),
+                width,
+            ));
+        }
+        for (key, count) in &self.same_season {
+            let year = key.year.map(|y| format!(" ({y})")).unwrap_or_default();
+            body.extend(wrap_text(
+                &Line::styled(
+                    format!(
+                        "{count} picks for the same season: {}{year} S{:02}. Contents not compared.",
+                        terminal_text(&key.name),
+                        key.season
+                    ),
+                    WARNING,
+                ),
                 width,
             ));
         }

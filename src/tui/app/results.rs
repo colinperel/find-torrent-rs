@@ -82,6 +82,7 @@ impl Results {
             saved.cursor
         });
         self.rows.derive(session.outcome(), filters);
+        self.rows.reveal_anchor(anchor.as_ref());
         self.cursor = self.rows.anchor_index(anchor.as_ref());
     }
 
@@ -99,6 +100,7 @@ impl Results {
             anchor = keep_top(anchor, self.cursor);
         }
         self.rows.derive(session.outcome(), filters);
+        self.rows.reveal_anchor(anchor.as_ref());
         self.reanchor(anchor);
     }
 

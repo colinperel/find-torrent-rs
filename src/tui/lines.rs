@@ -400,6 +400,7 @@ pub struct Summary<'a> {
     pub visible: usize,
     pub received: usize,
     pub folded: usize,
+    pub packs: usize,
     pub reasons: &'a [String],
     pub in_library: usize,
     pub suspects: usize,
@@ -423,8 +424,16 @@ pub fn summary_line(width: usize, summary: Summary<'_>) -> Line<'static> {
     let shown_room = width.saturating_sub(cell_len(&divider));
     if summary.folded > 0 {
         let count = grouped(summary.folded);
-        let plural = if summary.folded == 1 { "" } else { "s" };
-        let folded = format!(" · {count} version{plural} folded");
+        let mut folded = String::new();
+        for (n, kind) in [
+            (summary.packs, "pack"),
+            (summary.folded - summary.packs, "version"),
+        ] {
+            if n > 0 {
+                let plural = if n == 1 { "" } else { "s" };
+                folded.push_str(&format!(" · {} {kind}{plural} folded", grouped(n)));
+            }
+        }
         line.push_span(if line_width(&line) + cell_len(&folded) <= shown_room {
             folded
         } else {

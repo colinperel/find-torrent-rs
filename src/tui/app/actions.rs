@@ -71,7 +71,7 @@ impl App {
             return_to_up_next: self.session.is_from_up_next(),
             // Only hides the hint: Ctrl+N still runs and says why it cannot open.
             up_next_available: self.up_next_cue() == UpNextCue::Offer,
-            group_expanded: row.and_then(|r| r.group.as_ref().map(|_| r.expanded)),
+            group_expanded: row.and_then(|r| (r.group_size > 1).then_some(r.expanded)),
         }
     }
     pub(super) fn modal_cx(&self) -> ModalCx {

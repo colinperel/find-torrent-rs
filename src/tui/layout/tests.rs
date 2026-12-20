@@ -262,6 +262,8 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
         suspect: true,
         in_library: true,
         group: GroupBadge::Head {
+            season: false,
+            extras: false,
             size: 3,
             expanded: false,
             folded_picks: 2,
@@ -320,6 +322,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
             visible: 1,
             received: 3,
             folded: 2,
+            packs: 0,
             reasons: &[],
             in_library: 1,
             suspects: 1,
@@ -806,6 +809,7 @@ fn folded_rows_are_not_exclusions_even_when_reasons_overflow() {
                 visible: 253,
                 received: 589,
                 folded: 44,
+                packs: 0,
                 reasons: &reasons,
                 in_library: 0,
                 suspects: 0,
@@ -830,6 +834,36 @@ fn folded_rows_are_not_exclusions_even_when_reasons_overflow() {
 }
 
 #[test]
+fn mixed_folds_fall_back_to_a_total_before_losing_exclusions() {
+    let render = |width| {
+        lines::summary_line(
+            width,
+            Summary {
+                visible: 221,
+                received: 1043,
+                folded: 445,
+                packs: 200,
+                reasons: &[],
+                in_library: 0,
+                suspects: 0,
+                airdates_failed: false,
+            },
+        )
+        .to_string()
+    };
+    let narrow = render(60);
+    assert!(
+        narrow.contains("445 folded") && narrow.contains("377 excluded"),
+        "{narrow}"
+    );
+    let wide = render(160);
+    assert!(
+        wide.contains("200 packs folded") && wide.contains("245 versions folded"),
+        "{wide}"
+    );
+}
+
+#[test]
 fn summary_uses_singular_for_one_folded_encode() {
     let one = lines::summary_line(
         80,
@@ -837,6 +871,7 @@ fn summary_uses_singular_for_one_folded_encode() {
             visible: 1,
             received: 2,
             folded: 1,
+            packs: 0,
             reasons: &[],
             in_library: 0,
             suspects: 0,
@@ -851,6 +886,7 @@ fn summary_uses_singular_for_one_folded_encode() {
             visible: 1,
             received: 3,
             folded: 2,
+            packs: 0,
             reasons: &[],
             in_library: 0,
             suspects: 0,

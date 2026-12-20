@@ -291,7 +291,7 @@ pub struct SeasonKey {
 }
 
 /// Missing map entries mean undated; None means multiple explicit years.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct SeriesYears(std::collections::HashMap<String, Option<u16>>);
 
 impl SeriesYears {
@@ -311,6 +311,11 @@ impl SeriesYears {
             }
         }
         years
+    }
+
+    /// The sole explicit series year, if known and unambiguous.
+    pub fn unique_year(&self, name: &str) -> Option<u16> {
+        self.0.get(name).copied().flatten()
     }
 
     pub fn ambiguous(&self, name: &str) -> bool {

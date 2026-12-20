@@ -16,6 +16,24 @@ didn't fit; press `f` to open the panel. Exclusions are listed largest first.
 into the table. A badge like `▸7` counts all seven versions, including the one
 shown. Press `z` to compare them or `Enter` to read a full release name.
 
+**Season sort (fullscreen only).** Press `s` until the filter line says
+`s season`, or choose Season under `f`. Defaults are unchanged. Series and
+numbered seasons come first (S02 before S10), with quality order inside
+each season. Uncertain names, ranges and partial packs stay loose. A missing
+year can match a single known year, not two remakes. The row limit applies
+before season folding: `+` admits more candidates, not more groups of packs.
+
+`▸3` means three listings including the release shown. `+E` means at least
+one includes “+ Extras”. Press `z` on any member to expand or fold; folding
+returns to the head. As indexers answer, Season keeps the current pack in
+view, even on the first row, opening its fold if needed. This is a browsing aid, not proof of identical files,
+completeness or ownership. Details, links, warnings and Space apply only
+to the current release. `a` picks grabbable shown rows including those
+below the viewport, not hidden siblings. Folded picks stay marked and
+`d` reviews available picks, including those inside folds. Check the full
+titles before confirming; multiple picks for the same season are flagged
+but not removed. Switch sorts to stop folding packs.
+
 **Title and year.** Indexers can return loose matches. For a search like
 `From (2022)`, automatic quality sorting in the TUI favors releases starting
 with the same title and year. Put the year in parentheses or square brackets;
@@ -42,7 +60,7 @@ shows the next episodes and any older gaps; `i` shows the dates.
   protocol, `s` sort, `l` hide/show owned releases, `L` rescan libraries, `x`
   hide/show suspect releases, `e` English-only, `t` all seasons / query season,
   `m` kind (all / packs / episodes), `v` resolution, `0` reset.
-- **Pick & grab:** `j`/`k` navigate, `z` expand/collapse versions, `Enter`
+- **Pick & grab:** `j`/`k` navigate, `z` expand/collapse versions or packs, `Enter`
   release details, `c` copy link, `o` open page (SSH: copy), `Space` pick,
   `a`/`A` pick all / clear picks, `d` review picks (or the cursor row if
   nothing is picked), `y` confirm, `n` cancel, `D` grab log, `?` help, `q`

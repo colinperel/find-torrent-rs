@@ -1,6 +1,6 @@
 # Season grouping in fullscreen results
 
-**Status: proposed, not implemented.** Baseline: trova v0.3.0 (`36e3009`).
+**Status: v1 implemented.** Baseline: trova v0.3.0 (`36e3009`).
 Start with one problem: compare the releases for a particular season without
 hunting through a table sorted by quality. Keep every eligible listing
 reachable and make it obvious which one a key will act on.
@@ -163,7 +163,7 @@ Evidence: `season_projection_caps_before_folding_and_keeps_exact_picks`
 
 ### 3. Connect the table, controls and review
 
-- [ ] Thread the display key through [view restoration](../src/tui/app/results.rs)
+- [x] Thread the display key through [view restoration](../src/tui/app/results.rs)
   and cursor anchoring. On streamed refresh, follow the exact surviving
   listing. If a new pack would fold the cursor's current release out
   of sight, expand that season and keep the cursor on the same release,
@@ -171,7 +171,7 @@ Evidence: `season_projection_caps_before_folding_and_keeps_exact_picks`
   fallback behavior. This protects immediate copy/open actions. Never
   transfer a mark. Restore expansion, marks, cursor, scroll and details on
   cancellation or dismissed failure. Start fresh on a new successful search.
-- [ ] In the [table](../src/tui/table_view.rs), [summary](../src/tui/lines.rs)
+- [x] In the [table](../src/tui/table_view.rs), [summary](../src/tui/lines.rs)
   and [footer](../src/tui/app/view.rs), distinguish season candidates from
   encode versions. Use `z expand 3 S03 packs`, not “3 versions”. Split
   folded counts by kind where space permits, else `N folded`. Assert
@@ -181,7 +181,7 @@ Evidence: `season_projection_caps_before_folding_and_keeps_exact_picks`
   season, extras and pick cues legible at 80, 100, 120 and 160 columns
   without relying on color. Test Unicode, long titles, empty results,
   resize without reranking, and mouse hit testing.
-- [ ] Keep [listing, content and grab-target identity](architecture.md#which-release-is-this)
+- [x] Keep [listing, content and grab-target identity](architecture.md#which-release-is-this)
   unchanged. [Grab review](../src/tui/dialogs/grab.rs) currently passes
   `ResultRow.group` to `duplicate_media_counts`. Feed it only strict encode
   evidence, never a season key. Preserve the pre-fold order of `picked()`:
@@ -189,7 +189,7 @@ Evidence: `season_projection_caps_before_folding_and_keeps_exact_picks`
   shared target or the order of a confirmed batch. In Season sort, if
   multiple reviewed targets share a key, show a separate “same season”
   advisory, not an exact-duplicate warning. Never suppress a pick.
-- [ ] Exercise [exact picks](../tests/tui_e2e/identity.rs) with two gated
+- [x] Exercise [exact picks](../tests/tui_e2e/identity.rs) with two gated
   indexers in both arrival orders. Pick an alternate, fold, re-sort and
   review. Assert the precise selected title and fake POST target, never
   the head by substitution. Cover repeated targets, conflicting hashes,
@@ -198,10 +198,59 @@ Evidence: `season_projection_caps_before_folding_and_keeps_exact_picks`
   on redraw. Assert identical final grouping and order for a fixed
   discovery order regardless of arrival order; cursor-driven expansion
   is view state, not membership.
-- [ ] Update [help](../src/tui/dialogs/help.rs), [terminal controls](terminal.md)
+- [x] Update [help](../src/tui/dialogs/help.rs), [terminal controls](terminal.md)
   and [changelog](../CHANGELOG.md) with the actual defaults, keys, badge
   counts and scope of actions. No change to CLI output, JSON, configuration,
   library matching, providers or unattended grabs.
+
+Evidence: the original projection lacked the pack badge and summary.
+`season_folds_follow_streamed_cursor_and_submit_only_the_reviewed_pack`
+checks both arrival orders, all four widths, no-color, mouse and the exact
+loopback POST. `late_head_does_not_rewrite_review_or_resurrect_a_saved_pick`
+covers completion during replacement; `season_mixed_table_counts_and_marks_survive_resize_and_failed_search`
+covers a 12-member fold, an episode fold, empty and unavailable selections,
+dismissed failure and a fresh search. The shared-target regression keeps
+conflicting claims distinct; the ungrabbable head stays first.
+
+Design review: show +E only while collapsed, distinguish hidden pack picks,
+explain badges in help and name each repeated season with its count in
+review. Keep the existing visible-row column fitting (metadata may move on
+expansion); measuring hidden titles during redraw would defeat part of the
+saving. Follow a keyed first-row pack across updates even when it stays
+visible: this preserves immediate actions and leaves ordinary top-follow
+unchanged for other rows.
+
+### Measurement notes
+
+The reference keyboard path is `s` to Season, `z`, `j`, Space, `z`, `d`.
+Both arrival orders reviewed and sent the alternate, never its head. On
+the mixed 17-row fixture the collapsed projection shows 4, with 12 packs
+and one version folded. With 1,600 pack listings, both modes admit 500;
+Season shows 125 and folds 375. These are different admitted sets: the
+cap follows the selected sort.
+
+Two quiet baseline runs of the benchmark executable and three first-review
+`just bench` runs gave these median times in ms (last batch/snapshot):
+
+| Pack fixture | Before | Season |
+| --- | ---: | ---: |
+| Analysis, 400 new | 248.1 | 288.6 |
+| Derive, 1,600 received | 1.5 | 1.3 |
+| Title refinement | 1.55 | 1.8 |
+| Prepare 80 / 100 | 2.8 / 4.4 | 1.4 / 0.83 |
+| Prepare 120 / 160 | 2.95 / 4.15 | 0.79 / 0.78 |
+
+Runs varied substantially; the first two baseline `just bench` invocations
+overlapped compilation and are not used for timing. These measurements
+exclude terminal I/O. No false joins or missed pairs in A–H; D/E/H are
+intentional exclusions. Independent synthetic probes found seven misses
+outside the reference: DDP5.1/H.264 with a mixed-case group, x264-playWEB,
+AMZN, 10bit, REPACK, trailing [rartv] and a spaced dash after S03.
+Keep these loose until tested against ambiguous counterexamples.
+
+Review also reproduced a fold closing when the first dated pack arrived.
+`first_dated_pack_preserves_manual_expansion_until_a_remake_arrives`
+guards migration to a unique year and invalidation on a second year.
 
 ## Verification and handoff
 

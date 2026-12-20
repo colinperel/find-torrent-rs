@@ -32,9 +32,29 @@ fn prepare(results: &[ResultRow], width: usize, settled: bool) -> PreparedTable 
         library_pending: false,
         settled,
         skeleton: false,
-        sort_order: Some(SortOrder::Quality),
+        sort_order: (!results.iter().any(|row| row.season.is_some())).then_some(SortOrder::Quality),
     }
     .prepare(width)
+}
+
+#[test]
+fn season_cues_fit_long_unicode_titles_with_hidden_picks() {
+    let mut head = listing(&format!(
+        "{} S03 1080p WEB-DL-A + Extras",
+        "港 Coast ".repeat(12)
+    ));
+    let pack = head.analysis.facts.pack.as_ref().unwrap();
+    head.season = crate::titles::SeriesYears::default().resolve(pack);
+    head.group_size = 3;
+    head.group_extras = true;
+    head.folded_picks = 1;
+    for width in [80, 100, 120, 160] {
+        let table = prepare(std::slice::from_ref(&head), width, true);
+        let text = plain(&table.rows[0]);
+        for cue in ["▸3+E", "港", "S03", "[1 pack picked]"] {
+            assert!(text.contains(cue), "{width}: {text}");
+        }
+    }
 }
 
 #[test]

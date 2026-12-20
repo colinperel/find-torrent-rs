@@ -102,6 +102,7 @@ impl App {
                 visible: self.results.rows.len(),
                 received: p.received_count,
                 folded: self.results.rows.folded_count(),
+                packs: self.results.rows.folded_packs(),
                 in_library: self.results.rows.in_library_count(),
                 suspects: self.results.rows.suspect_shown_count(),
                 reasons: &self.results.rows.hidden_reasons,
@@ -443,10 +444,14 @@ impl App {
             group_label: self
                 .results
                 .current()
-                .filter(|r| self.comfortable() && r.group.is_some())
+                .filter(|r| self.comfortable() && r.group_size > 1)
                 .map(|r| {
                     let verb = if r.expanded { "collapse" } else { "expand" };
-                    format!("{verb} {} versions", r.group_size)
+                    if let Some(key) = &r.season {
+                        format!("{verb} {} S{:02} packs", r.group_size, key.season)
+                    } else {
+                        format!("{verb} {} versions", r.group_size)
+                    }
                 }),
             copy,
             open,
