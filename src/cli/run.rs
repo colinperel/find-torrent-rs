@@ -327,6 +327,7 @@ async fn search(
     launch: &LaunchFilters,
     client: &ProwlarrClient,
     ui: &TerminalUi,
+    warn: impl Fn(&str) -> io::Result<()>,
 ) -> Result<CollectedSearch> {
     let activity = || {
         if args.browse {
@@ -349,7 +350,7 @@ async fn search(
         )
         .await?;
     if session.skipped_indexers() != 0 {
-        ui.warning(&invalid_rows_note("indexer", session.skipped_indexers()))?;
+        warn(&invalid_rows_note("indexer", session.skipped_indexers()))?;
     }
     let found = ui
         .spin(activity(), session.collect())
@@ -357,7 +358,7 @@ async fn search(
         .map_err(Failure::Operational)?;
     for answer in found.issues.failures.iter() {
         if let Some(cause) = &answer.error {
-            ui.warning(&format!(
+            warn(&format!(
                 "indexer {} failed: {cause}",
                 terminal_text(&answer.indexer.name)
             ))?;
@@ -365,7 +366,7 @@ async fn search(
     }
     let skipped = found.issues.skipped_releases;
     if skipped != 0 {
-        ui.warning(&invalid_rows_note("release", skipped))?;
+        warn(&invalid_rows_note("release", skipped))?;
     }
     Ok(found)
 }
@@ -438,9 +439,16 @@ async fn run(
     let fetch = settings.tvmaze_url.as_ref().map(|url| {
         move |name: String| async move { fetch_optional_schedule(url.as_str(), &name).await }
     });
+    // Losing stderr must not end a stdout listing. If a grab is possible,
+    // fail before prompting or submitting without the warnings.
+    let listing_only = !args.wants_grab() && (args.list_only || !ui.can_prompt());
+    let warn = |message: &str| {
+        let result = ui.warning(message);
+        if listing_only { Ok(()) } else { result }
+    };
     let searching = search_with_enrichment(
         early.as_deref(),
-        search(args, launch, &prowlarr, ui),
+        search(args, launch, &prowlarr, ui, warn),
         fetch,
         |found| lookup_show(&args.query, &found.releases),
     );
@@ -448,14 +456,14 @@ async fn run(
         move || scan_libraries(&roots),
         LIBRARY_SCAN_BUDGET,
         searching,
-        |msg| ui.warning(msg),
+        warn,
     )
     .await?;
     let incomplete = found.issues.incomplete() || schedule.is_err();
     let schedule = match schedule {
         Ok(schedule) => schedule,
         Err(error) => {
-            ui.warning(&format!(
+            warn(&format!(
                 "TVmaze air-date check skipped: {error}; unaired episodes may be listed"
             ))?;
             None
@@ -533,6 +541,9 @@ async fn run(
     }
     if rows.is_empty() {
         return Ok(1);
+    }
+    if listing_only {
+        return Ok(0);
     }
     if args.assume_yes && incomplete && !args.allow_incomplete {
         return Err(Failure::Operational(
@@ -612,9 +623,6 @@ async fn grab_releases(
             .map_err(Failure::Usage)?
     };
     let explicit = pending.is_some();
-    if !explicit && (args.list_only || !ui.can_prompt()) {
-        return Ok(0);
-    }
     let mut explicit_round = explicit;
     let mut relist = false;
     let (count, plan) = loop {

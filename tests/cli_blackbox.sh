@@ -1064,6 +1064,13 @@ assert sys.argv[1] == "0"
 row, = json.load(open(sys.argv[2]))
 assert (row["position"], row["title"], row["protocol"], row["seeders"]) == (
     1, "Movie.2012.1080p.GOOD", "torrent", 300)' "${rc}" "${WORK}/out"
+for mode in "" --list-only; do
+  PROWLARR_API_KEY="testkey123" \
+    python3 "${TESTS_DIR}/support/cli_closed_pipe.py" stderr "${SCRIPT}" "Example Movie" ${mode} \
+    > "${WORK}/out"; rc=$?
+  assert "a dead warning pipe preserves a ${mode:-noninteractive} listing" \
+    bash -c "[[ ${rc} -eq 0 ]] && grep -Fq 'Movie.2012.1080p.GOOD' '${WORK}/out'"
+done
 : > "${REQLOG}"
 PROWLARR_API_KEY="testkey123" \
   python3 "${TESTS_DIR}/support/cli_closed_pipe.py" stderr "${SCRIPT}" "Example Movie" \
@@ -1798,4 +1805,4 @@ assert "fan-out: an abandoned search never requests the queued indexers" \
 assert "fan-out: an already-cancelled search yields no answers or requests" \
   run_cargo_test --test=client_test an_already_cancelled_fan_out_sends_nothing
 
-summary 295
+summary 297
