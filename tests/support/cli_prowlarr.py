@@ -427,6 +427,9 @@ class H(BaseHTTPRequestHandler):
             return
         # Prowlarr restricts a search to indexerIds; the fan-out sends one each.
         ids = parsed.get("indexerIds")
+        if wanted == "Example Movie":
+            rows = [dict(RELEASES[0], protocol="torrent"), None] if ids == ["1"] else []
+            return self._send(200, json.dumps(rows).encode())
         if wanted == PARTIAL_FAIL_QUERY and ids == ["2"]:
             return self._send(500, b'{"message": "FAKE_TRACKER_SECRET"}')
         if wanted == ALL_FAIL_QUERY:

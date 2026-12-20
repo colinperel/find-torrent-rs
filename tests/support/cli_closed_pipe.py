@@ -10,7 +10,7 @@ os.close(reader)
 try:
     result = subprocess.run(
         command, stdin=subprocess.DEVNULL,
-        stdout=writer if stream == "stdout" else subprocess.DEVNULL,
+        stdout=writer if stream == "stdout" else None,
         stderr=writer if stream == "stderr" else None,
         check=False,
     )

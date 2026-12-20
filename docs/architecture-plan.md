@@ -18,7 +18,7 @@ Use a separate change for each item. For behavioral fixes, demonstrate the
 failure on the current binary, then keep the reproducer as a regression test.
 Use loopback services, synthetic data and temporary configuration and state.
 
-- [ ] **1A. Preserve JSON when diagnostics fail.** Return one valid torrent and
+- [x] **1A. Preserve JSON when diagnostics fail.** Return one valid torrent and
   one `null` from a mock search. Run `trova 'Example Movie' --json` with a
   closed stderr reader and a working stdout. The reviewed binary exited 0
   with zero bytes instead of one JSON row. Extend `tests/support/cli_closed_pipe.py`

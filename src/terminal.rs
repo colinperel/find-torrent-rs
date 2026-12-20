@@ -393,7 +393,10 @@ impl TerminalUi {
     }
 
     pub fn warning(&self, message: &str) -> io::Result<()> {
-        self.labeled("warning", message, BOLD_YELLOW)
+        let result = self.labeled("warning", message, BOLD_YELLOW);
+        // JSON cannot request a grab. A lost diagnostic must not end its
+        // independent stdout listing; keep human and grab warnings fallible.
+        if self.json { Ok(()) } else { result }
     }
 
     pub fn error(&self, message: &str) -> io::Result<()> {

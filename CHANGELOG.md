@@ -12,6 +12,10 @@ increment for compatible features and a major increment for breaking
 changes. Document migrations here before release. Terminal layout and
 Rust library internals are not stable automation interfaces.
 
+## Unreleased
+
+- `--json` still writes the listing when stderr cannot receive a warning.
+
 ## 0.2.0 — 2026-12-20
 
 Renamed the project from `find-torrent` to `trova`.

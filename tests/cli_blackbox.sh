@@ -1054,6 +1054,22 @@ assert "a grab aborted by a closed pipe exits 141, not 0" \
   bash -c "[[ ${rc} -eq 141 ]]"
 assert "a grab aborted by a closed pipe sends no POST" \
   bash -c "! grep -q '^POST	' '${REQLOG}'"
+# The skipped-row warning must not close the independent JSON listing.
+PROWLARR_API_KEY="testkey123" \
+  python3 "${TESTS_DIR}/support/cli_closed_pipe.py" stderr "${SCRIPT}" "Example Movie" --json \
+  > "${WORK}/out"; rc=$?
+assert "a dead warning pipe preserves the valid JSON row" \
+  python3 -c 'import json, sys
+assert sys.argv[1] == "0"
+row, = json.load(open(sys.argv[2]))
+assert (row["position"], row["title"], row["protocol"], row["seeders"]) == (
+    1, "Movie.2012.1080p.GOOD", "torrent", 300)' "${rc}" "${WORK}/out"
+: > "${REQLOG}"
+PROWLARR_API_KEY="testkey123" \
+  python3 "${TESTS_DIR}/support/cli_closed_pipe.py" stderr "${SCRIPT}" "Example Movie" \
+  --grab-top --yes --allow-incomplete > "${WORK}/out"; rc=$?
+assert "a dead warning pipe still aborts a requested grab before POST" \
+  bash -c "[[ ${rc} -eq 141 ]] && ! grep -q '^POST	' '${REQLOG}'"
 # A configuration error whose ERROR MESSAGE hits a dead stderr pipe must keep
 # exit 2 even when rendering the diagnostic raises BrokenPipeError.
 PROWLARR_API_KEY="testkey123" PROWLARR_APP_URL="http://127.0.0.1:${PORT}" \
@@ -1782,4 +1798,4 @@ assert "fan-out: an abandoned search never requests the queued indexers" \
 assert "fan-out: an already-cancelled search yields no answers or requests" \
   run_cargo_test --test=client_test an_already_cancelled_fan_out_sends_nothing
 
-summary 293
+summary 295
