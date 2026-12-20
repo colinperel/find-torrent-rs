@@ -20,6 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use trova::client::*;
+use trova::json_listing::JsonRow;
 use trova::models::{IndexerRef, Release, nonnegative_int, plan_grabs};
 use trova::search::SearchSession;
 use url::Url;
@@ -315,7 +316,7 @@ async fn wide_indexer_ids_and_release_counts_survive_get_json_and_grab() {
     let exact = &rows[0];
     assert_eq!(exact.leechers.as_ref().unwrap().to_string(), WIDE);
     assert_eq!(exact.files.as_ref(), Some(&next));
-    let projection = exact.as_json(1, None, None, &[], None);
+    let projection = serde_json::to_value(JsonRow::new(1, exact, None, None)).unwrap();
     assert_eq!(projection["seeders"].as_number().unwrap().as_str(), WIDE);
     assert_eq!(projection["size"].as_number().unwrap().as_str(), NEXT);
     assert_eq!(projection["canGrab"], true);
@@ -372,7 +373,7 @@ async fn json_integer_digit_limit_applies_even_to_discarded_fields() {
         .search("within", &1.into(), &[], &[], None)
         .await
         .unwrap();
-    let projected = valid.rows[0].as_json(1, None, None, &[], None);
+    let projected = serde_json::to_value(JsonRow::new(1, &valid.rows[0], None, None)).unwrap();
     assert_eq!(
         projected["seeders"].as_number().unwrap().as_str(),
         "9".repeat(4300)

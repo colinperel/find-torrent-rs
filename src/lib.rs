@@ -7,6 +7,7 @@ pub mod client;
 pub mod config;
 pub mod datetime;
 pub mod formatting;
+pub mod json_listing;
 pub mod library;
 mod magnitude;
 pub mod models;

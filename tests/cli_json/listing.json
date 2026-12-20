@@ -1,0 +1,53 @@
+[
+  {
+    "position": 1,
+    "title": "Example.Film.2012.1080p.BluRay",
+    "indexer": "Fixture",
+    "protocol": "torrent",
+    "seeders": 340282366920938463463374607431768211457,
+    "size": 18446744073709551616000,
+    "publishDate": "2024-06-06T08:23:45.030000+00:00",
+    "infoHash": "Not-A-Validated-Hash",
+    "canGrab": true,
+    "inLibrary": true,
+    "libraryMatch": "Example Film (2012)",
+    "suspect": null,
+    "languages": [],
+    "kind": null
+  },
+  {
+    "position": 2,
+    "title": "Example.Show.S01E02.720p.ITALIAN.FRENCH",
+    "indexer": "?",
+    "protocol": "usenet",
+    "seeders": 0,
+    "size": 1,
+    "publishDate": "2026-01-03T12:00:00+00:00",
+    "infoHash": null,
+    "canGrab": false,
+    "inLibrary": false,
+    "libraryMatch": null,
+    "suspect": null,
+    "languages": [
+      "French",
+      "Italian"
+    ],
+    "kind": "episode"
+  },
+  {
+    "position": 3,
+    "title": "Example.Show.S02.Complete.1080p.iso",
+    "indexer": "Fixture",
+    "protocol": "unknown",
+    "seeders": null,
+    "size": null,
+    "publishDate": null,
+    "infoHash": null,
+    "canGrab": true,
+    "inLibrary": false,
+    "libraryMatch": null,
+    "suspect": "archive",
+    "languages": [],
+    "kind": "pack"
+  }
+]

@@ -3,7 +3,13 @@ mod ranking;
 
 use serde_json::{Value, json};
 use trova::client::{parse_indexer_payload, parse_search_payload};
-use trova::{datetime::parse_date, formatting::*, models::*};
+use trova::results::Suspicion;
+use trova::titles::archive_token;
+use trova::{datetime::parse_date, formatting::*, json_listing::JsonRow, models::*};
+
+fn projection(row: JsonRow<'_>) -> Value {
+    serde_json::to_value(row).unwrap()
+}
 
 fn release(v: Value) -> Release {
     Release::from_payload(&v).unwrap()
@@ -243,7 +249,7 @@ fn first_named_category_and_utc_boundaries() {
     }
     let r = release(json!({"title":"Fixture","publishDate":"2024-06-06T10:23:45.030+02:00"}));
     assert_eq!(
-        r.as_json(1, None, None, &[], None)["publishDate"],
+        projection(JsonRow::new(1, &r, None, None))["publishDate"],
         "2024-06-06T08:23:45.030000+00:00"
     );
 }
@@ -251,9 +257,8 @@ fn first_named_category_and_utc_boundaries() {
 #[test]
 fn publish_dates_follow_python_fromisoformat() {
     let published = |date: &str| {
-        release(json!({"title":"Fixture","publishDate":date})).as_json(1, None, None, &[], None)
-            ["publishDate"]
-            .clone()
+        let r = release(json!({"title":"Fixture","publishDate":date}));
+        projection(JsonRow::new(1, &r, None, None))["publishDate"].clone()
     };
     for (date, utc) in [
         ("20240606T102345Z", "2024-06-06T10:23:45+00:00"),
@@ -475,6 +480,34 @@ fn normalizes_or_isolates_every_valid_magnet_claim() {
     }
 }
 
+/// The typed rows reproduce the CLI fixture without a terminal frontend.
+#[test]
+fn json_rows_match_the_cli_listing_fixture() {
+    let reply: Value = serde_json::from_str(include_str!("cli_json/releases.json")).unwrap();
+    let parsed = parse_search_payload(&reply).unwrap();
+    assert_eq!(parsed.skipped, 0);
+    let archive = Suspicion::Archive("iso");
+    let rows: Vec<_> = parsed
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, r)| {
+            let library = (index == 0).then_some("Example Film (2012)");
+            let suspect = archive_token(&r.title).map(|_| &archive);
+            JsonRow::new(index + 1, r, library, suspect)
+        })
+        .collect();
+    let mut out = Vec::new();
+    trova::json_listing::write_listing(&mut out, &rows).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        include_str!("cli_json/listing.json")
+    );
+    let mut empty = Vec::new();
+    trova::json_listing::write_listing(&mut empty, &[]).unwrap();
+    assert_eq!(empty, b"[]\n");
+}
+
 #[test]
 fn grab_targets_and_secret_free_projection() {
     let guid = "https://tracker.invalid/download?passkey=fixture-private-guid";
@@ -484,13 +517,10 @@ fn grab_targets_and_secret_free_projection() {
     assert!(!format!("{r:?}").contains("fixture-private-guid"));
     assert_eq!(r.grab_target(), Some((&2.into(), guid)));
     assert_eq!(
-        r.as_json(
-            3,
-            Some("Film (2022)"),
-            Some("archive"),
-            &["English".into()],
-            None
-        ),
+        projection(JsonRow {
+            languages: vec!["English"],
+            ..JsonRow::new(3, &r, Some("Film (2022)"), Some(&Suspicion::Archive("iso")))
+        }),
         json!({"position":3,"title":"Film","indexer":"?","protocol":"torrent","seeders":0,"size":null,"publishDate":null,"infoHash":null,"canGrab":true,"inLibrary":true,"libraryMatch":"Film (2022)","suspect":"archive","languages":["English"],"kind":null})
     );
     let shared = Release {

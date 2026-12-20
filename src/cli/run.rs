@@ -9,6 +9,7 @@ use crate::config::{HostDefaults, default_config_path, init_config_file, load_se
 use crate::formatting::{
     confirmation_size_fits, human_size_fits, shared_target_note, terminal_lines, terminal_text,
 };
+use crate::json_listing::{JsonRow, write_listing};
 use crate::library::{LibraryScan, scan_libraries};
 use crate::models::{GrabPlan, GrabSummary, Release, Settings, invalid_rows_note, plan_grabs};
 use crate::results::{LaunchFilters, Overlays, filter_results, suspicion};
@@ -16,7 +17,6 @@ use crate::search::{CollectedSearch, SearchSession, search_with_enrichment};
 use crate::terminal::{
     Activity, ConfirmationAction, DisplayRow, Listing, TerminalUi, displayed_seed_floor,
 };
-use crate::titles::{Kind, release_kind, release_languages};
 
 use super::args::{Arguments, parse_args, parse_selection};
 
@@ -519,24 +519,16 @@ fn json_output(rows: &[DisplayRow<'_>]) -> io::Result<()> {
         .iter()
         .enumerate()
         .map(|(index, row)| {
-            let r = row.release;
-            let kind = release_kind(&r.title);
-            let languages = release_languages(&r.title)
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            r.as_json(
+            JsonRow::new(
                 index + 1,
+                row.release,
                 row.library_match.as_deref(),
-                row.suspect.map(|s| s.reason()),
-                &languages,
-                (kind != Kind::Unknown).then(|| kind.to_string()).as_deref(),
+                row.suspect,
             )
         })
         .collect();
     let mut out = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut out, &payload).map_err(io::Error::from)?;
-    writeln!(out)?;
+    write_listing(&mut out, &payload)?;
     out.flush()
 }
 

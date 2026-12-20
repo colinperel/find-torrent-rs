@@ -1,0 +1,10 @@
+[
+  {"title": "Example.Film.2012.1080p.BluRay", "indexer": "Fixture", "protocol": "torrent",
+   "seeders": 340282366920938463463374607431768211457, "size": 18446744073709551616000,
+   "publishDate": "2024-06-06T10:23:45.030+02:00", "infoHash": "Not-A-Validated-Hash",
+   "indexerId": 1, "guid": "fixture-one"},
+  {"title": "Example.Show.S01E02.720p.ITALIAN.FRENCH", "protocol": "usenet", "seeders": 0,
+   "size": 1, "publishDate": "2026-01-03T12:00:00Z", "guid": "fixture-two"},
+  {"title": "Example.Show.S02.Complete.1080p.iso", "indexer": "Fixture", "protocol": "other",
+   "publishDate": "1999-12-31T23:59:59Z", "indexerId": 1, "guid": "fixture-three"}
+]

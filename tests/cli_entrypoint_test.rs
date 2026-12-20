@@ -725,3 +725,43 @@ async fn doctor_distinguishes_failures_without_leaking_origin_indexers_or_upstre
         }
     }
 }
+
+/// The `--json` contract byte for byte: field names and order, row order,
+/// nulls, integers wider than 128 bits, and UTC timestamps with microseconds.
+#[tokio::test]
+async fn json_listing_matches_the_fixture_exactly() {
+    const RELEASES: &str = include_str!("cli_json/releases.json");
+    let fake = server::Server::start(
+        Router::new()
+            .route(
+                "/api/v1/indexer",
+                get(|| async { Json(json!([{"id": 1, "name": "Fixture", "enable": true}])) }),
+            )
+            .route("/api/v1/search", get(|| async { RELEASES })),
+    )
+    .await;
+    let root = TempDir::new().unwrap();
+    let movies = root.path().join("movies");
+    std::fs::create_dir_all(movies.join("Example Film (2012)")).unwrap();
+    let mut cmd = search_command(&root, &fake);
+    cmd.env("TROVA_MOVIES_DIR", &movies);
+    let args = [
+        "example",
+        "--json",
+        "--sort",
+        "prowlarr",
+        "--protocol",
+        "any",
+        "-s",
+        "0",
+    ];
+    let output = execute(cmd, &args).await;
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "{output:?}"
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        include_str!("cli_json/listing.json")
+    );
+}

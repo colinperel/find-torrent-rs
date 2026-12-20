@@ -1,21 +1,26 @@
 //! Validated domain records and shared option parsers.
+mod grab_plan;
+mod identity;
+mod settings;
+
 pub use crate::magnitude::Magnitude;
 use crate::python::{DECIMAL_PRECISION, python_int_text, python_repr, python_strip};
 use crate::titles::casefold;
-use data_encoding::{BASE32_NOPAD, HEXLOWER};
+pub use grab_plan::{GrabPlan, GrabSummary, plan_grabs};
+pub use identity::ContentKey;
+pub(crate) use identity::magnet_hashes;
 use regex::Regex;
-use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use serde_json::Value;
+pub use settings::{
+    ConfigDefaults, DEFAULT_MIN_SEEDERS, DEFAULT_PROWLARR_URL, DEFAULT_SEARCH_LIMIT,
+    DEFAULT_TVMAZE_URL, Settings,
+};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::LazyLock;
 use time::UtcDateTime;
-use url::form_urlencoded;
 
-pub const DEFAULT_MIN_SEEDERS: u64 = 5;
-pub const DEFAULT_SEARCH_LIMIT: u64 = 400;
-pub const DEFAULT_PROWLARR_URL: &str = "http://127.0.0.1:9696/";
-pub const DEFAULT_TVMAZE_URL: &str = "https://api.tvmaze.com/";
 pub const RESOLUTIONS: [&str; 4] = ["2160p", "1080p", "720p", "SD"];
 
 macro_rules! options {
@@ -346,37 +351,6 @@ pub(crate) fn category_ids_with(s: &str, invalid: InvalidToken) -> Result<Vec<Ma
     Ok(result)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ConfigDefaults {
-    pub ranking: crate::titles::Ranking,
-    pub min_seeders: Option<Magnitude>,
-    pub max_size_bytes: Option<Magnitude>,
-    pub resolution: Option<BTreeSet<String>>,
-    pub protocol_filter: Option<ProtocolFilter>,
-    pub sort_order: Option<SortOrder>,
-    pub english_only: Option<bool>,
-    pub hide_suspect: Option<bool>,
-    pub hide_in_library: Option<bool>,
-    pub season_only: Option<bool>,
-    pub categories: Option<Vec<Magnitude>>,
-}
-
-#[derive(Clone)]
-pub struct Settings {
-    pub base_url: url::Url,
-    pub api_key: String,
-    pub movies_dir: Option<std::path::PathBuf>,
-    pub movies_dir_explicit: bool,
-    pub tv_dir: Option<std::path::PathBuf>,
-    pub tv_dir_explicit: bool,
-    pub media_dir: Option<std::path::PathBuf>,
-    pub history: bool,
-    pub history_path: Option<std::path::PathBuf>,
-    pub tvmaze_url: Option<url::Url>,
-    pub tvmaze_cache_path: Option<std::path::PathBuf>,
-    pub defaults: ConfigDefaults,
-}
-
 #[derive(Clone, PartialEq, Eq)]
 pub struct Release {
     pub title: String,
@@ -407,12 +381,6 @@ impl fmt::Debug for Release {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub enum ContentKey {
-    Hash(String),
-    Listing(ReleaseProtocol, Magnitude, String, String, BTreeSet<String>),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexerRef {
     pub indexer_id: Magnitude,
@@ -428,131 +396,10 @@ pub struct ParsedRows<T> {
 pub(crate) fn wire_text(v: &Value) -> Option<&str> {
     v.as_str().map(python_strip).filter(|s| !s.is_empty())
 }
-fn normalized_hash(s: &str) -> Option<String> {
-    if s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Some(s.to_ascii_lowercase());
-    }
-    if s.len() != 32 {
-        return None;
-    }
-    BASE32_NOPAD
-        .decode(s.to_ascii_uppercase().as_bytes())
-        .ok()
-        .map(|v| HEXLOWER.encode(&v))
-}
-pub(crate) fn magnet_hashes(value: Option<&str>) -> Vec<String> {
-    let Some(s) = value else { return vec![] };
-    if !s
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("magnet:?"))
-        || s.contains(['\t', '\r', '\n'])
-    {
-        return vec![];
-    }
-    form_urlencoded::parse(s[8..].split('#').next().unwrap_or("").as_bytes())
-        .filter_map(|(k, v)| {
-            (k == "xt"
-                && v.get(..9)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("urn:btih:")))
-            .then(|| normalized_hash(&v[9..]))
-            .flatten()
-        })
-        .collect()
-}
-impl Release {
-    pub fn grab_target(&self) -> Option<(&Magnitude, &str)> {
-        Some((self.indexer_id.as_ref()?, self.guid.as_deref()?))
-    }
-    pub fn can_grab(&self) -> bool {
-        self.grab_target().is_some()
-    }
-    pub fn content_key(&self) -> Option<ContentKey> {
-        let mut hashes = BTreeSet::new();
-        if self.protocol == ReleaseProtocol::Torrent {
-            hashes.extend(self.info_hash.as_deref().and_then(normalized_hash));
-            for url in [&self.guid, &self.magnet_url, &self.download_url] {
-                hashes.extend(magnet_hashes(url.as_deref()))
-            }
-            if hashes.len() == 1 {
-                return hashes.pop_first().map(ContentKey::Hash);
-            }
-        }
-        let (id, guid) = self.grab_target()?;
-        Some(ContentKey::Listing(
-            self.protocol,
-            id.clone(),
-            guid.to_owned(),
-            self.title.clone(),
-            hashes,
-        ))
-    }
-    pub fn as_json(
-        &self,
-        position: usize,
-        library_match: Option<&str>,
-        suspect: Option<&str>,
-        languages: &[String],
-        kind: Option<&str>,
-    ) -> Value {
-        let published = self.published.map(|d| {
-            // Preserve the JSON contract: +00:00 (not Z), and either zero
-            // or exactly six fractional digits, including trailing zeros.
-            let (hour, minute, second, micros) = d.as_hms_micro();
-            let date = d.date();
-            if micros == 0 {
-                format!("{date}T{hour:02}:{minute:02}:{second:02}+00:00")
-            } else {
-                format!("{date}T{hour:02}:{minute:02}:{second:02}.{micros:06}+00:00")
-            }
-        });
-        json!({"position":position,"title":self.title,"indexer":self.indexer,"protocol":self.protocol.as_str(),"seeders":self.seeders,"size":self.size_bytes,"publishDate":published,"infoHash":self.info_hash,"canGrab":self.can_grab(),"inLibrary":library_match.is_some(),"libraryMatch":library_match,"suspect":suspect,"languages":languages,"kind":kind})
-    }
-}
 
 pub fn invalid_rows_note(kind: &str, count: usize) -> String {
     format!(
         "skipped {count} invalid {kind} row{}",
         if count == 1 { "" } else { "s" }
     )
-}
-#[derive(Debug, Default)]
-pub struct GrabPlan {
-    pub send: Vec<usize>,
-    pub ungrabbable: Vec<usize>,
-    pub shared: Vec<(usize, usize)>,
-}
-/// Tally of one grab batch. Picks omitted as shared targets count toward
-/// completion: their content was sent through the pick they share with.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GrabSummary {
-    pub requested: usize,
-    pub attempted: usize,
-    pub succeeded: usize,
-    pub skipped: usize,
-    pub shared: usize,
-}
-impl GrabSummary {
-    pub fn failed(&self) -> usize {
-        self.attempted.saturating_sub(self.succeeded)
-    }
-    pub fn complete(&self) -> bool {
-        self.succeeded + self.shared == self.requested
-    }
-}
-/// IDs supplied by the caller are retained so confirmations can name the original picks.
-pub fn plan_grabs<'a>(picks: impl IntoIterator<Item = (usize, &'a Release)>) -> GrabPlan {
-    use std::collections::hash_map::Entry;
-    let mut first = HashMap::new();
-    let mut plan = GrabPlan::default();
-    for (id, r) in picks {
-        match r.grab_target().map(|target| first.entry(target)) {
-            None => plan.ungrabbable.push(id),
-            Some(Entry::Occupied(e)) => plan.shared.push((id, *e.get())),
-            Some(Entry::Vacant(e)) => {
-                e.insert(id);
-                plan.send.push(id)
-            }
-        }
-    }
-    plan
 }
