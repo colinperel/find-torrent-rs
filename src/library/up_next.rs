@@ -1,6 +1,9 @@
 //! One library show's Up Next standing: eligibility, schedule lookup result,
 //! and the ready episodes submitted for grab this session.
 
+mod cache;
+pub(crate) mod schedules;
+
 use std::collections::BTreeSet;
 
 use time::Date;

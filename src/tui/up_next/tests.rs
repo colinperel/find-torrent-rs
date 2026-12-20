@@ -1,8 +1,9 @@
 use super::*;
 use crate::library::EpisodeIndex;
 use crate::tui::dialogs::fake::{Fake, Harness, ch, key};
-use crate::tui::dialogs::{Effect, Modal};
+use crate::tui::dialogs::{Effect, Modal, WorkflowMsg};
 use serde_json::json;
+use std::time::Duration;
 use tempfile::TempDir;
 
 fn today() -> Date {
@@ -73,7 +74,7 @@ fn dialog(h: &Harness) -> &UpNext {
 }
 
 fn checking(h: &Harness) -> bool {
-    dialog(h).checking.is_some()
+    dialog(h).check.id().is_some()
 }
 
 fn tvmaze_requests(fake: &Fake) -> usize {
@@ -112,7 +113,7 @@ async fn pending_shows_are_not_counted_as_caught_up_or_ended() {
     // Hold the worker and deliver a deterministic partial run via its mailbox.
     fake.hold_tvmaze();
     h.press(&[ch('r')]);
-    let check = dialog(&h).checking.as_ref().unwrap().id;
+    let check = dialog(&h).check.id().unwrap();
     for row in 0..25 {
         let name = &dialog(&h).library.rows[row].name;
         let schedule = if row == 0 {
@@ -235,7 +236,7 @@ async fn up_next_checks_dates_then_searches_only_ready_shows() {
     assert!(h.text().contains("rate limit"));
     assert_eq!(
         tvmaze_requests(&fake),
-        1 + RATE_LIMIT_BACKOFF.len(),
+        4,
         "persistent 429 retries then stops"
     );
     assert!(fake.state().searches.is_empty());
@@ -410,6 +411,38 @@ async fn esc_cancels_the_queue_and_drops_stale_replies() {
     assert!(!h.workflows.is_open() && fake.posts().is_empty());
 }
 
+#[tokio::test]
+async fn a_grab_retargets_the_active_search_and_skips_a_submitted_queued_show() {
+    let fake = Fake::start().await;
+    let (_root, library) = catalog(&fake);
+    {
+        let mut state = fake.state();
+        state.indexers.truncate(1);
+        state.tvmaze_catalog[0]["_embedded"]["episodes"][4]["airdate"] = json!("2026-10-30");
+    }
+    let mut h = Harness::new(&fake, true, 80, 24);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    fake.hold_searches();
+    h.press(&[ch('a')]);
+    fake.wait_searches(1).await;
+    assert_eq!(fake.search_queries(), ["Alpha S01E04"]);
+    h.workflows.mark_up_next_grabbed(&[
+        crate::library::release_coverage("Alpha S01E04").unwrap(),
+        crate::library::release_coverage("Bravo S01E04").unwrap(),
+    ]);
+    fake.wait_searches(2).await;
+    fake.search_permits.add_permits(8);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(fake.search_queries(), ["Alpha S01E04", "Alpha S01E05"]);
+    let outcome = dialog(&h).library.rows[0].outcome.as_ref().unwrap();
+    assert_eq!(outcome.request.query, "Alpha S01E05");
+    assert!(outcome.is_empty(), "the obsolete episode must not land");
+    assert!(h.effects.is_empty(), "batch searches never auto-open");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn esc_cancels_a_date_check_and_ignores_its_late_replies() {
     let fake = Fake::start().await;
@@ -450,19 +483,11 @@ async fn only_the_current_checks_panic_surfaces() {
     h.workflows
         .open_up_next(Some(&library), false, today(), None);
     h.press(&[ch('r')]);
-    let current = dialog(&h)
-        .checking
-        .as_ref()
-        .map(|c| c.id)
-        .expect("a running check");
+    let current = dialog(&h).check.id().expect("a running check");
     h.press(&[key(KeyCode::Esc)]);
     assert!(h.workflows.apply(panicked(current)).is_empty(), "cancelled");
     h.press(&[ch('r')]);
-    let replacement = dialog(&h)
-        .checking
-        .as_ref()
-        .map(|c| c.id)
-        .expect("a running check");
+    let replacement = dialog(&h).check.id().expect("a running check");
     assert_ne!(replacement, current);
     assert!(h.workflows.apply(panicked(current)).is_empty(), "replaced");
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -842,13 +867,13 @@ async fn closing_or_cancelling_while_hydrating_cannot_trigger_a_late_check() {
     h.press(&[ch('R')]);
     h.workflows.apply(stale);
     assert!(matches!(
-        dialog(&h).hydration,
-        Some(Hydration::CheckAfterLoad { force: true })
+        dialog(&h).check,
+        CheckState::CheckAfterLoad { force: true }
     ));
     h.press(&[key(KeyCode::Esc)]);
     h.step().await;
     assert!(!dialog(&h).busy());
-    assert!(dialog(&h).hydration.is_none());
+    assert!(!dialog(&h).check.loading());
     assert!(h.text().contains("Schedule check cancelled"));
     assert_eq!(tvmaze_requests(&fake), 0);
 }

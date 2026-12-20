@@ -5,17 +5,16 @@
 //! disk cache under `XDG_STATE_HOME` load in the background): `r` checks
 //! unchecked dates one show at a time (waiting and retrying on TVmaze rate
 //! limits), `R` forces a fresh TVmaze refresh, `a` or Enter searches ready
-//! shows one at a time through Up Next's own [`SearchController`], and Enter
+//! shows one at a time through Up Next's own search queue, and Enter
 //! on a searched show hands its cached result to the main screen. Completed
 //! rows are kept for the session while the library, day and indexer stay the
 //! same. Workers never mutate live rows: they post [`UpNextMsg`]s, and cancelling
 //! drops the not-yet-started shows and every later reply.
 
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -24,12 +23,9 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
-use time::{Date, UtcDateTime};
-use tokio_util::sync::CancellationToken;
+use time::Date;
 
-use crate::airdates::{
-    AirdatesError, Episode, ScheduleCache, ShowSchedule, fetch_schedule_with_retry_after,
-};
+use crate::airdates::{AirdatesError, Episode, ShowSchedule};
 use crate::client::ProwlarrClient;
 use crate::formatting::{
     format_episode_ranges, format_ready_summary, measure_cells, terminal_text,
@@ -38,50 +34,31 @@ use crate::library::up_next::{
     CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding,
 };
 use crate::library::{LibraryScan, ReleaseCoverage, Series, UpNextSearchPlan};
-use crate::models::{Magnitude, category_ids};
-use crate::search::ScheduleStatus;
-use crate::titles::EpisodeTarget;
+use crate::models::Magnitude;
+use crate::tui::dialogs::Mailbox;
 use crate::tui::dialogs::chrome::{
     Scroll, Sheet, SheetSpec, centered, default_width, draw_lines, frame_box, percent, wrap_content,
 };
 use crate::tui::dialogs::options::OptionList;
-use crate::tui::dialogs::{Mailbox, WorkflowMsg};
 use crate::tui::footer::BACK_KEYS;
 use crate::tui::presentation::{
     ACCENT, BOLD, GRABBED_GLYPH, MUTED, SUCCESS, WARNING, key_hints, wrap_text,
 };
-use crate::tui::search::{Post, SearchController, SearchMessage, SearchUpdate, Spawn};
-use crate::tui::state::{SearchOutcome, SearchRequest};
+use crate::tui::search::{SearchMessage, Spawn};
+use crate::tui::state::SearchOutcome;
 
-mod cache;
-use cache::CacheFile;
+mod checks;
+mod queue;
+use checks::{CheckState, Checks};
+use queue::{QueueUpdate, SearchQueue};
 
 const HIGHLIGHT: Style = Style::new()
     .fg(Color::Magenta)
     .add_modifier(Modifier::BOLD.union(Modifier::REVERSED));
 
-/// Escalating wait intervals when TVmaze returns HTTP 429 without a
-/// `Retry-After` header (TVmaze's window is ~20 requests / 10 seconds).
-const RATE_LIMIT_BACKOFF: [Duration; 3] = [
-    Duration::from_secs(3),
-    Duration::from_secs(6),
-    Duration::from_secs(10),
-];
-
 /// `S01E04`.
 pub fn episode_label(Episode(season, number): &Episode) -> String {
     format!("S{:0>2}E{:0>2}", season.to_string(), number.to_string())
-}
-
-fn same_search_target(a: &UpNextSearchPlan, b: &UpNextSearchPlan) -> bool {
-    match (a, b) {
-        (UpNextSearchPlan::Episode(a), UpNextSearchPlan::Episode(b)) => a == b,
-        (
-            UpNextSearchPlan::Season { season: a, .. },
-            UpNextSearchPlan::Season { season: b, .. },
-        ) => a == b,
-        _ => false,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -535,36 +512,17 @@ impl std::fmt::Debug for UpNextMsg {
     }
 }
 
-/// A quick `r` must still skip fresh cache hits. Only an explicit request
-/// may start a network check when the disk worker answers.
-enum Hydration {
-    Loading,
-    CheckAfterLoad { force: bool },
-}
-
-struct Check {
-    id: u64,
-    cancel: CancellationToken,
-}
-
 /// The Up Next dialog: one schedule check or one episode search at a time.
 pub struct UpNext {
     screen: u64,
     library: UpNextLibrary,
     status: String,
-    hydration: Option<Hydration>,
-    checking: Option<Check>,
-    queue: VecDeque<usize>,
-    current: Option<usize>,
-    /// True when the current search was started by `Enter` on one show (so
-    /// it auto-opens on results instead of staying in the modal), false for `a`
-    /// batch searches.
-    single_search: bool,
+    check: CheckState,
+    queue: SearchQueue,
     /// True when the dialog is closing because it handed a result to the main
     /// screen, so `closed()` preserves the selected show's pre-open cursor and
     /// tokens rather than overwriting them with the live list highlight.
     opened: bool,
-    search: SearchController,
     list: OptionList,
 }
 
@@ -584,12 +542,10 @@ pub(crate) struct UpNextHost {
     cache: Option<UpNextLibrary>,
     client: ProwlarrClient,
     limit: Magnitude,
-    tvmaze_url: Option<String>,
-    cache_file: Option<CacheFile>,
+    checks: Option<Checks>,
     spawn: Spawn,
     post: Mailbox,
     next_screen: u64,
-    next_check: u64,
     shut_down: bool,
 }
 
@@ -606,12 +562,11 @@ impl UpNextHost {
             cache: None,
             client,
             limit,
-            tvmaze_url,
-            cache_file: tvmaze_cache_path.map(CacheFile::new),
+            checks: tvmaze_url
+                .map(|url| Checks::new(url, tvmaze_cache_path, spawn.clone(), post.clone())),
             spawn,
             post,
             next_screen: 0,
-            next_check: 0,
             shut_down: false,
         }
     }
@@ -642,26 +597,9 @@ impl UpNextHost {
     ) {
         if let Some(up_next) = open {
             let prefer = up_next.highlighted_item();
-            let current = up_next.current;
-            let prev_plan = current.and_then(|i| up_next.library.rows[i].show.search_plan());
             up_next.library.mark_grabbed(coverages);
-            if let Some(index) = current {
-                let row = &up_next.library.rows[index];
-                let new_plan = row.show.search_plan();
-                let invalidated = prev_plan.as_ref().is_some_and(|prev| {
-                    new_plan
-                        .as_ref()
-                        .is_none_or(|next| !same_search_target(prev, next))
-                });
-                if invalidated {
-                    let still_ready = row.is_ready();
-                    up_next.search.cancel();
-                    up_next.current = None;
-                    if still_ready {
-                        up_next.queue.push_front(index);
-                    }
-                    up_next.start_next();
-                }
+            if up_next.queue.retarget(&up_next.library) {
+                up_next.progressed();
             }
             up_next.sync_highlight(prefer);
         }
@@ -678,7 +616,7 @@ impl UpNextHost {
         today: Date,
         indexer: Option<&str>,
     ) -> Result<UpNext, &'static str> {
-        let Some(tvmaze_url) = self.tvmaze_url.clone() else {
+        let Some(checks) = &self.checks else {
             return Err("Up Next needs air dates; TVmaze is disabled.");
         };
         let library = match library {
@@ -703,32 +641,18 @@ impl UpNextHost {
         };
         self.next_screen += 1;
         let screen = self.next_screen;
-        let hydration = self
-            .cache_file
-            .clone()
-            .filter(|_| fresh && eligible)
-            .map(|file| {
-                let post = self.post.clone();
-                let snapshot = library.library.clone();
-                (self.spawn)(Box::pin(async move {
-                    let rows = file.hydrate(snapshot, today, tvmaze_url).await;
-                    post(WorkflowMsg::UpNext(UpNextMsg::Hydrated { screen, rows }));
-                }));
-                Hydration::Loading
-            });
-        let post = self.post.clone();
-        let search_post: Post = Arc::new(move |message| {
-            post(WorkflowMsg::UpNext(UpNextMsg::Search { screen, message }))
-        });
-        let categories = category_ids("tv").ok();
-        let initial = SearchRequest::new("", false, library.indexer.clone(), categories);
-        let search = SearchController::new(
+        let check = if fresh && eligible {
+            checks.hydrate(screen, &library)
+        } else {
+            CheckState::Idle
+        };
+        let queue = SearchQueue::new(
             self.client.clone(),
             self.limit.clone(),
-            initial,
+            library.indexer.clone(),
             self.spawn.clone(),
-            search_post,
-            None,
+            self.post.clone(),
+            screen,
         );
         let items = library.display_items();
         let selected_pos = library.selected_tokens.as_deref().and_then(|tokens| {
@@ -762,30 +686,23 @@ impl UpNextHost {
             screen,
             library,
             status,
-            hydration,
-            checking: None,
-            queue: VecDeque::new(),
-            current: None,
-            single_search: false,
+            check,
+            queue,
             opened: false,
-            search,
             list: OptionList::new((!items.is_empty()).then_some(highlighted)),
         })
     }
 
     /// The dialog closed: stop its work and keep its rows for next time.
     pub(crate) fn closed(&mut self, mut up_next: UpNext) {
-        if let Some(check) = up_next.checking.take() {
-            check.cancel.cancel();
-        }
-        up_next.queue.clear();
-        up_next.search.shutdown();
+        up_next.check.cancel();
+        up_next.queue.shutdown();
         if !up_next.opened {
             up_next.remember_cursor();
         }
         // An unfinished load has no session results yet. Retry on reopen;
         // its old screen's reply must not affect the new one.
-        self.cache = up_next.hydration.is_none().then_some(up_next.library);
+        self.cache = (!up_next.check.loading()).then_some(up_next.library);
     }
 
     pub(crate) fn shutdown(&mut self) {
@@ -804,10 +721,11 @@ impl UpNextHost {
         match msg {
             UpNextMsg::Hydrated { screen, rows } => {
                 if let Some(up_next) = up_next.filter(|u| u.screen == screen)
-                    && let Some(request) = up_next.hydration.take()
+                    && up_next.check.loading()
                 {
+                    let request = std::mem::replace(&mut up_next.check, CheckState::Idle);
                     up_next.hydrated(rows);
-                    if let Hydration::CheckAfterLoad { force } = request {
+                    if let CheckState::CheckAfterLoad { force } = request {
                         self.check(up_next, force);
                     }
                 }
@@ -815,8 +733,7 @@ impl UpNextHost {
             UpNextMsg::Panicked { check, panic } => {
                 // A cancelled or replaced check's panic is as stale as its
                 // replies; the current one's is a bug and surfaces.
-                let current =
-                    up_next.is_some_and(|u| u.checking.as_ref().is_some_and(|c| c.id == check));
+                let current = up_next.is_some_and(|u| u.check.id() == Some(check));
                 if current && !self.shut_down {
                     std::panic::resume_unwind(panic);
                 }
@@ -833,9 +750,7 @@ impl UpNextHost {
                 n,
                 total,
             } => {
-                if let Some(up_next) =
-                    up_next.filter(|u| u.checking.as_ref().is_some_and(|c| c.id == check))
-                {
+                if let Some(up_next) = up_next.filter(|u| u.check.id() == Some(check)) {
                     up_next.checked(row, result, n, total);
                 }
             }
@@ -847,19 +762,15 @@ impl UpNextHost {
                 n,
                 total,
             } => {
-                if let Some(up_next) =
-                    up_next.filter(|u| u.checking.as_ref().is_some_and(|c| c.id == check))
-                {
+                if let Some(up_next) = up_next.filter(|u| u.check.id() == Some(check)) {
                     up_next.status = format!(
                         "TVmaze rate limit ({n}/{total}) · waiting {wait_secs}s before retry {attempt}/{max}"
                     );
                 }
             }
             UpNextMsg::CheckedAll { check, message } => {
-                if let Some(up_next) =
-                    up_next.filter(|u| u.checking.as_ref().is_some_and(|c| c.id == check))
-                {
-                    up_next.checking = None;
+                if let Some(up_next) = up_next.filter(|u| u.check.id() == Some(check)) {
+                    up_next.check = CheckState::Idle;
                     up_next.status = message.into();
                 }
             }
@@ -904,147 +815,12 @@ impl UpNextHost {
     }
 
     fn check(&mut self, up_next: &mut UpNext, force: bool) {
-        if up_next.busy() {
-            return;
-        }
-        if up_next.hydration.is_some() {
-            up_next.hydration = Some(Hydration::CheckAfterLoad { force });
-            up_next.status = "Loading cached schedules…".into();
-            return;
-        }
-        let Some(url) = self.tvmaze_url.clone() else {
-            return;
-        };
-        if force {
-            for i in 0..up_next.library.rows.len() {
-                if up_next.library.rows[i].show.is_eligible() {
-                    up_next.library.rows[i].lookup_complete = false;
-                }
-            }
-        }
-        let library = &up_next.library;
-        let unchecked: Vec<(usize, String)> = library
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| library.checkable(row))
-            .map(|(i, row)| (i, row.name.clone()))
-            .collect();
-        if unchecked.is_empty() {
-            return;
-        }
-        self.next_check += 1;
-        let check = Check {
-            id: self.next_check,
-            cancel: CancellationToken::new(),
-        };
-        up_next.status = format!("Checking dates with TVmaze · 0/{}", unchecked.len());
-        let (id, cancel, post) = (check.id, check.cancel.clone(), self.post.clone());
-        let cache_file = self.cache_file.clone();
-        up_next.checking = Some(check);
-        let panicked = self.post.clone();
-        (self.spawn)(Box::pin(async move {
-            let work = tokio::spawn(check_worker(url, cache_file, unchecked, id, cancel, post));
-            if let Err(error) = work.await
-                && error.is_panic()
-            {
-                panicked(WorkflowMsg::UpNext(UpNextMsg::Panicked {
-                    check: id,
-                    panic: error.into_panic(),
-                }));
-            }
-        }));
-    }
-}
-
-async fn persist_cache(cache: Option<ScheduleCache>, file: Option<CacheFile>, dirty: bool) {
-    if dirty && let (Some(cache), Some(file)) = (cache, file) {
-        file.save(cache).await;
-    }
-}
-
-/// Look up each show in turn, waiting and retrying on TVmaze HTTP 429 rate
-/// limits, and persisting confirmed results to the local schedule cache.
-async fn check_worker(
-    url: String,
-    cache_file: Option<CacheFile>,
-    rows: Vec<(usize, String)>,
-    check: u64,
-    cancel: CancellationToken,
-    post: Mailbox,
-) {
-    let total = rows.len();
-    let send = |msg| post(WorkflowMsg::UpNext(msg));
-    let mut disk_cache = match &cache_file {
-        Some(file) => file.load().await,
-        None => None,
-    };
-    let mut cache_dirty = false;
-    for (n, (row, name)) in rows.into_iter().enumerate() {
-        let mut attempt = 0;
-        let result = loop {
-            let outcome = tokio::select! {
-                biased;
-                () = cancel.cancelled() => {
-                    persist_cache(disk_cache, cache_file, cache_dirty).await;
-                    return;
-                }
-                result = fetch_schedule_with_retry_after(&url, &name, true) => result,
-            };
-            match outcome {
-                Ok(schedule) => break Ok(schedule),
-                Err((AirdatesError::RateLimited, retry_after)) => {
-                    if let Some(&default_wait) = RATE_LIMIT_BACKOFF.get(attempt) {
-                        let wait = retry_after.unwrap_or(default_wait);
-                        attempt += 1;
-                        send(UpNextMsg::RateLimited {
-                            check,
-                            attempt,
-                            max: RATE_LIMIT_BACKOFF.len(),
-                            wait_secs: wait.as_secs(),
-                            n: n + 1,
-                            total,
-                        });
-                        tokio::select! {
-                            biased;
-                            () = cancel.cancelled() => {
-                                persist_cache(disk_cache, cache_file, cache_dirty).await;
-                                return;
-                            }
-                            () = tokio::time::sleep(wait) => {}
-                        }
-                        continue;
-                    }
-                    persist_cache(disk_cache, cache_file, cache_dirty).await;
-                    send(UpNextMsg::CheckedAll {
-                        check,
-                        message: "TVmaze rate limit · try again later",
-                    });
-                    return;
-                }
-                Err((error, _)) => break Err(error),
-            }
-        };
-        if let Ok(schedule) = &result
-            && let Some(cache) = disk_cache.as_mut()
+        if up_next.queue.current().is_none()
+            && let Some(checks) = &mut self.checks
+            && let Some(status) = checks.request(&mut up_next.check, &mut up_next.library, force)
         {
-            cache.insert(&url, true, &name, schedule.as_ref(), UtcDateTime::now());
-            cache_dirty = true;
+            up_next.status = status;
         }
-        send(UpNextMsg::Checked {
-            check,
-            row,
-            result,
-            n: n + 1,
-            total,
-        });
-    }
-    persist_cache(disk_cache, cache_file, cache_dirty).await;
-    if !cancel.is_cancelled() {
-        send(UpNextMsg::CheckedAll {
-            check,
-            message: "Schedule check complete",
-        });
     }
 }
 
@@ -1100,9 +876,7 @@ impl UpNext {
     }
 
     fn busy(&self) -> bool {
-        self.checking.is_some()
-            || self.current.is_some()
-            || matches!(self.hydration, Some(Hydration::CheckAfterLoad { .. }))
+        self.check.busy() || self.queue.current().is_some()
     }
 
     /// Within a section, `z` toggles that section. From a primary show,
@@ -1200,19 +974,10 @@ impl UpNext {
         if self.busy() {
             return;
         }
-        let ready = self
-            .library
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.is_ready())
-            .map(|(i, _)| i);
-        self.queue.extend(ready);
-        if self.queue.is_empty() {
-            return;
+        self.queue.all_ready(&self.library);
+        if self.queue.current().is_some() {
+            self.progressed();
         }
-        self.single_search = false;
-        self.start_next();
     }
 
     fn select(&mut self, display_index: usize) -> UpNextReply {
@@ -1241,58 +1006,15 @@ impl UpNext {
                     self.opened = true;
                     return UpNextReply::Open(Box::new(outcome.clone()));
                 }
-                self.single_search = true;
-                self.queue.push_back(index);
-                self.start_next();
+                self.queue.single(&self.library, index);
+                self.progressed();
                 UpNextReply::Stay
             }
         }
     }
 
-    fn start_next(&mut self) {
-        while let Some(index) = self.queue.pop_front() {
-            let row = &self.library.rows[index];
-            let Some(plan) = row.show.search_plan() else {
-                continue;
-            };
-            let request = match plan {
-                UpNextSearchPlan::Episode(Episode(season, number)) => {
-                    let label = episode_label(&Episode(season.clone(), number.clone()));
-                    // Release titles name at most season 99 and episode 999, so a
-                    // coordinate beyond u32 saturates to a target no listing matches,
-                    // as the oracle's unbounded one matches none: the search still
-                    // runs and lands a completed, empty exact result.
-                    let coordinate =
-                        |n: &Magnitude| u32::try_from(n.as_biguint()).unwrap_or(u32::MAX);
-                    let (season, episode) = (coordinate(&season), coordinate(&number));
-                    SearchRequest {
-                        query: format!("{} {label}", row.name),
-                        episode_target: Some(EpisodeTarget {
-                            series: row.tokens.clone(),
-                            season,
-                            episode,
-                        }),
-                        ..self.search.request().clone()
-                    }
-                }
-                UpNextSearchPlan::Season { season, .. } => SearchRequest {
-                    query: format!("{} S{season:02}", row.name),
-                    episode_target: None,
-                    ..self.search.request().clone()
-                },
-            };
-            self.current = Some(index);
-            self.search.start(request);
-            self.progressed();
-            return;
-        }
-        self.current = None;
-        self.single_search = false;
-        self.status = "Search complete".into();
-    }
-
     fn active_search_progress(&self) -> Option<String> {
-        let state = self.search.searching()?;
+        let state = self.queue.searching()?;
         Some(match state.targets() {
             Some(targets) if targets > 0 => {
                 format!("searching {}/{targets} indexers…", state.answered())
@@ -1302,20 +1024,21 @@ impl UpNext {
     }
 
     fn progressed(&mut self) {
-        let Some(state) = self.search.searching() else {
+        let Some(state) = self.queue.searching() else {
+            self.status = "Search complete".into();
             return;
         };
         let progress = match state.targets() {
             Some(targets) if targets > 0 => format!("{}/{targets} indexers", state.answered()),
             _ => "finding indexers".to_owned(),
         };
-        self.status = if self.queue.is_empty() {
+        self.status = if self.queue.queued() == 0 {
             format!("{} · {progress}", terminal_text(&state.request.query))
         } else {
             format!(
                 "{} · {progress} · {} queued",
                 terminal_text(&state.request.query),
-                self.queue.len()
+                self.queue.queued()
             )
         };
     }
@@ -1325,101 +1048,63 @@ impl UpNext {
         message: SearchMessage,
         can_open: bool,
     ) -> Option<Box<SearchOutcome>> {
-        match self.search.handle(message) {
-            Some(SearchUpdate::Progressed) => self.progressed(),
-            Some(SearchUpdate::Landed { .. }) => {
-                let index = self.current?;
-                let previous = self.highlighted_item();
-                let single_search = self.single_search;
-                let row = &mut self.library.rows[index];
-                let outstanding = row.show.outstanding();
-                let summary = format_ready_summary(&outstanding).unwrap_or_default();
-                let is_season = matches!(
-                    row.show.search_plan(),
-                    Some(UpNextSearchPlan::Season { .. })
-                );
-                let mut auto_open = None;
-                let mut empty_query = None;
-                if let Some(mut outcome) = self.search.outcome() {
-                    if let Some(schedule) = row.show.schedule() {
-                        outcome.status.schedule = ScheduleStatus::Available(schedule.clone());
-                    }
-                    row.note = if is_season {
-                        format!("{summary} · {} listings (season)", outcome.len())
-                    } else {
-                        format!("{summary} · {} exact listings", outcome.len())
-                    };
-                    if !outcome.status.indexers.failures.is_empty() {
-                        row.note += &format!(
-                            " · {} indexer(s) failed",
-                            outcome.status.indexers.failures.len()
-                        );
-                    }
-                    if single_search && outcome.is_empty() {
-                        empty_query = Some(outcome.request.query.clone());
-                    } else if single_search && can_open {
-                        auto_open = Some(Box::new(outcome.clone()));
-                    }
-                    row.outcome = Some(outcome);
+        let update = self.queue.handle(&self.library, message)?;
+        self.progressed();
+        let QueueUpdate::Finished {
+            index,
+            single,
+            result,
+        } = update
+        else {
+            return None;
+        };
+        let prefer = if single {
+            Some(DisplayItem::Show(index))
+        } else {
+            self.highlighted_item()
+        };
+        let row = &mut self.library.rows[index];
+        let summary = format_ready_summary(&row.show.outstanding()).unwrap_or_default();
+        match result {
+            Ok(outcome) => {
+                row.note = if outcome.request.episode_target.is_none() {
+                    format!("{summary} · {} listings (season)", outcome.len())
+                } else {
+                    format!("{summary} · {} exact listings", outcome.len())
+                };
+                let failures = outcome.status.indexers.failures.len();
+                if failures > 0 {
+                    row.note += &format!(" · {failures} indexer(s) failed");
                 }
-                if single_search {
-                    self.current = None;
-                    self.single_search = false;
-                    self.library.selected_tokens = Some(self.library.rows[index].tokens.clone());
-                    if auto_open.is_some() {
+                if single {
+                    self.library.selected_tokens = Some(row.tokens.clone());
+                    if outcome.is_empty() {
+                        self.status =
+                            format!("{} · 0 listings", terminal_text(&outcome.request.query));
+                    } else if can_open {
                         self.opened = true;
-                        return auto_open;
+                        row.outcome = Some((*outcome).clone());
+                        return Some(outcome);
                     }
-                    self.sync_highlight(Some(DisplayItem::Show(index)));
-                    self.status = if let Some(query) = empty_query {
-                        format!("{} · 0 listings", terminal_text(&query))
-                    } else {
-                        "Search complete".into()
-                    };
-                } else {
-                    self.sync_highlight(previous);
-                    self.start_next();
+                }
+                row.outcome = Some(*outcome);
+            }
+            Err(error) => {
+                row.note = format!("{summary} · {error}");
+                if single {
+                    self.status =
+                        format!("{} · {}", terminal_text(&row.name), terminal_text(&error));
                 }
             }
-            Some(SearchUpdate::Failed { .. }) => {
-                let index = self.current?;
-                let single_search = self.single_search;
-                let error = self
-                    .search
-                    .failed()
-                    .map(|f| f.error.clone())
-                    .unwrap_or_default();
-                let row = &mut self.library.rows[index];
-                let outstanding = row.show.outstanding();
-                let label = format_ready_summary(&outstanding).unwrap_or_default();
-                row.note = format!("{label} · {error}");
-                if single_search {
-                    let name = row.name.clone();
-                    self.current = None;
-                    self.single_search = false;
-                    self.sync_highlight(Some(DisplayItem::Show(index)));
-                    self.status = format!("{} · {}", terminal_text(&name), terminal_text(&error));
-                } else {
-                    self.start_next();
-                }
-            }
-            Some(SearchUpdate::AirdatesLanded) | None => {}
         }
+        self.sync_highlight(prefer);
         None
     }
 
     fn back(&mut self) -> UpNextReply {
-        if matches!(self.hydration, Some(Hydration::CheckAfterLoad { .. })) {
-            self.hydration = Some(Hydration::Loading);
+        if self.check.cancel() {
             self.status = "Schedule check cancelled".into();
-        } else if let Some(check) = self.checking.take() {
-            check.cancel.cancel();
-            self.status = "Schedule check cancelled".into();
-        } else if self.current.is_some() {
-            self.queue.clear();
-            self.search.cancel();
-            self.current = None;
-            self.single_search = false;
+        } else if self.queue.cancel() {
             self.status = "Search cancelled · completed results kept".into();
         } else {
             self.remember_cursor();
@@ -1486,7 +1171,7 @@ impl UpNext {
     fn describe_item(&self, item: DisplayItem, name_width: usize) -> Line<'static> {
         match item {
             DisplayItem::Show(i) => {
-                let searching = (self.current == Some(i))
+                let searching = (self.queue.current() == Some(i))
                     .then(|| self.active_search_progress())
                     .flatten();
                 self.library.rows[i].describe(searching.as_deref(), name_width)

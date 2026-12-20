@@ -3,6 +3,8 @@
 mod cache;
 mod fetch;
 pub use cache::{SCHEDULE_CACHE_TTL, ScheduleCache};
+#[cfg(feature = "terminal")]
+pub(crate) use fetch::TvmazeClient;
 pub use fetch::{
     AirdatesError, fetch_optional_schedule, fetch_schedule, fetch_schedule_with_retry_after,
 };

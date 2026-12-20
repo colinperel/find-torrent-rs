@@ -9,8 +9,9 @@ use std::time::Duration;
 use time::{Date, UtcDateTime};
 use tokio::sync::Mutex;
 
-use super::{LibraryScan, ScheduleCache, ShowRow, UpNextShow};
-use crate::airdates::SCHEDULE_CACHE_TTL;
+use super::UpNextShow;
+use crate::airdates::{SCHEDULE_CACHE_TTL, ScheduleCache};
+use crate::library::LibraryScan;
 
 const CACHE_BUDGET: Duration = Duration::from_secs(2);
 
@@ -50,7 +51,7 @@ impl CacheFile {
         library: Arc<LibraryScan>,
         today: Date,
         url: String,
-    ) -> BTreeMap<Vec<String>, ShowRow> {
+    ) -> BTreeMap<Vec<String>, (String, UpNextShow)> {
         self.run(move |path| {
             let Some(index) = library.episodes() else {
                 return BTreeMap::new();
@@ -67,9 +68,7 @@ impl CacheFile {
                     }
                     let result = cache.get(&url, true, series.name(), now, SCHEDULE_CACHE_TTL)?;
                     show.record_schedule(result, series.episodes(), today);
-                    let mut row = ShowRow::new(series.name(), tokens, show);
-                    row.lookup_complete = true;
-                    Some((tokens.clone(), row))
+                    Some((tokens.clone(), (series.name().to_owned(), show)))
                 })
                 .collect()
         })

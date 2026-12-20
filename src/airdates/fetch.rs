@@ -133,15 +133,76 @@ pub async fn fetch_schedule_with_retry_after(
     show: &str,
     unique: bool,
 ) -> Result<Option<ShowSchedule>, (AirdatesError, Option<Duration>)> {
-    let base =
-        tvmaze_base_url(base_url).map_err(|_| (AirdatesError::CannotReach("InvalidURL"), None))?;
-    let http = safe_http_client(Some(Duration::from_secs(5)))
-        .map_err(|_| (AirdatesError::CannotReach("InitializationError"), None))?;
-    let tokens = title_tokens(show);
-    let body = if unique {
-        let list = request(&http, &base, "search/shows", &[("q", show)], false)
+    TvmazeClient::new(base_url)
+        .map_err(|err| (err, None))?
+        .fetch(show, unique)
+        .await
+}
+
+/// One validated origin and a keyless connection pool, never shared with Prowlarr.
+pub(crate) struct TvmazeClient {
+    base: Url,
+    http: Client,
+}
+
+impl TvmazeClient {
+    pub(crate) fn new(base_url: &str) -> Result<Self, AirdatesError> {
+        let base =
+            tvmaze_base_url(base_url).map_err(|_| AirdatesError::CannotReach("InvalidURL"))?;
+        let http = safe_http_client(Some(Duration::from_secs(5)))
+            .map_err(|_| AirdatesError::CannotReach("InitializationError"))?;
+        Ok(Self { base, http })
+    }
+
+    pub(crate) async fn fetch(
+        &self,
+        show: &str,
+        unique: bool,
+    ) -> Result<Option<ShowSchedule>, (AirdatesError, Option<Duration>)> {
+        let tokens = title_tokens(show);
+        let body = if unique {
+            let Some(id) = self.unique_id(show, &tokens).await? else {
+                return Ok(None);
+            };
+            request(
+                &self.http,
+                &self.base,
+                &format!("shows/{id}"),
+                &[("embed", "episodes")],
+                true,
+            )
             .await?
-            .ok_or((AirdatesError::UnexpectedResponse, None))?;
+        } else {
+            request(
+                &self.http,
+                &self.base,
+                "singlesearch/shows",
+                &[("q", show), ("embed", "episodes")],
+                true,
+            )
+            .await?
+        };
+        body.as_ref()
+            .map(|v| parse_show(v, &tokens))
+            .transpose()
+            .map(Option::flatten)
+            .map_err(|err| (err, None))
+    }
+
+    async fn unique_id(
+        &self,
+        show: &str,
+        tokens: &[String],
+    ) -> Result<Option<Magnitude>, (AirdatesError, Option<Duration>)> {
+        let list = request(
+            &self.http,
+            &self.base,
+            "search/shows",
+            &[("q", show)],
+            false,
+        )
+        .await?
+        .ok_or((AirdatesError::UnexpectedResponse, None))?;
         let candidates = list
             .as_array()
             .ok_or((AirdatesError::UnexpectedResponse, None))?;
@@ -158,36 +219,12 @@ pub async fn fetch_schedule_with_retry_after(
                 ids.insert(id);
             }
         }
-        let mut ids = ids.into_iter();
-        let Some(id) = ids.next() else {
-            return Ok(None);
-        };
-        if ids.next().is_some() {
-            return Ok(None);
-        }
-        request(
-            &http,
-            &base,
-            &format!("shows/{id}"),
-            &[("embed", "episodes")],
-            true,
-        )
-        .await?
-    } else {
-        request(
-            &http,
-            &base,
-            "singlesearch/shows",
-            &[("q", show), ("embed", "episodes")],
-            true,
-        )
-        .await?
-    };
-    body.as_ref()
-        .map(|v| parse_show(v, &tokens))
-        .transpose()
-        .map(Option::flatten)
-        .map_err(|err| (err, None))
+        Ok(if ids.len() == 1 {
+            ids.pop_first()
+        } else {
+            None
+        })
+    }
 }
 
 fn parse_show(body: &Value, wanted: &[String]) -> Result<Option<ShowSchedule>, AirdatesError> {
