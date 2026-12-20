@@ -3,10 +3,9 @@
 use super::{BOLD, TuiWidth, shown_quality};
 use crate::{
     formatting::{cell_len, ellipsize, ellipsize_middle, terminal_text},
-    results::ListingFacts,
     titles::{
         QualityLabels, QualitySpans, QualityToken, kind_marker, leading_kind_token, parsed_title,
-        quality_tokens, spans_from_tokens,
+        quality_labels, quality_tokens, spans_from_tokens,
     },
 };
 use ratatui::{
@@ -34,12 +33,10 @@ fn title_source(raw: &str, tokens: &[QualityToken]) -> (String, bool) {
     (terminal_text(head), true)
 }
 
-/// Immutable evidence for one listing, before any width, prefix or filter
-/// is chosen. Raw quality labels and resolution refer to the original title;
-/// byte offsets for title elision must refer to the sanitized text instead.
+/// Display data only. Elision offsets index sanitized text, not the raw
+/// release name used for ranking and identity.
 #[derive(Debug)]
 pub struct AnalyzedTitle {
-    pub(crate) facts: ListingFacts,
     text: String,
     capped: bool,
     spans: QualitySpans,
@@ -49,10 +46,16 @@ pub struct AnalyzedTitle {
 }
 
 impl AnalyzedTitle {
-    pub fn new(raw: &str) -> Self {
-        let spans = QualitySpans::parse(raw);
-        let facts = ListingFacts::analyze(raw, &spans.tokens);
-        let resolution = resolution_label(raw, facts.labels(), &spans.tokens);
+    fn new(raw: &str) -> Self {
+        Self::from_spans(raw, QualitySpans::parse(raw), &quality_labels(raw))
+    }
+
+    pub(in crate::tui) fn from_spans(
+        raw: &str,
+        spans: QualitySpans,
+        labels: &QualityLabels,
+    ) -> Self {
+        let resolution = resolution_label(raw, labels, &spans.tokens);
         let (text, capped) = title_source(raw, &spans.tokens);
         let spans = if text == raw {
             spans
@@ -60,7 +63,6 @@ impl AnalyzedTitle {
             QualitySpans::parse(&text)
         };
         Self {
-            facts,
             text,
             capped,
             spans,
@@ -362,7 +364,7 @@ fn fit_title(
     title: &AnalyzedTitle,
     prefix: &str,
     limit: usize,
-    quality_limit: Option<usize>,
+    quality: Option<(&QualityLabels, usize)>,
 ) -> String {
     let text = &title.text;
     let capped = title.capped;
@@ -377,7 +379,7 @@ fn fit_title(
         .iter()
         .filter(|token| token.start >= offset && token.end <= group)
         .collect();
-    let represented = quality_limit.map(|width| shown_quality(title.facts.labels(), width).0);
+    let represented = quality.map(|(labels, width)| shown_quality(labels, width).0);
     let cam = represented.is_none() && title.resolution.as_deref() == Some("CAM");
     let mut drops: Vec<_> = tokens
         .iter()
@@ -473,9 +475,9 @@ fn display_title(
     title: &AnalyzedTitle,
     prefix: &str,
     limit: usize,
-    quality_limit: Option<usize>,
+    quality: Option<(&QualityLabels, usize)>,
 ) -> String {
-    let mut fitted = fit_title(title, prefix, limit, quality_limit);
+    let mut fitted = fit_title(title, prefix, limit, quality);
     if fitted.bytes().any(|b| b"()[]{}".contains(&b)) && title.balanced {
         fitted = drop_unpaired(&fitted);
     }
@@ -495,7 +497,15 @@ pub fn title_cell(
     quality_limit: Option<usize>,
     show_kind: bool,
 ) -> Line<'static> {
-    AnalyzedTitle::new(title).cell(prefix, limit, style, quality_limit, show_kind)
+    let labels = quality_labels(title);
+    let display = AnalyzedTitle::from_spans(title, QualitySpans::parse(title), &labels);
+    display.cell(
+        prefix,
+        limit,
+        style,
+        quality_limit.map(|width| (&labels, width)),
+        show_kind,
+    )
 }
 
 impl AnalyzedTitle {
@@ -504,7 +514,7 @@ impl AnalyzedTitle {
         prefix: &str,
         limit: usize,
         style: Style,
-        quality_limit: Option<usize>,
+        quality: Option<(&QualityLabels, usize)>,
         show_kind: bool,
     ) -> Line<'static> {
         static SOURCE: LazyLock<Regex> = LazyLock::new(|| {
@@ -512,7 +522,7 @@ impl AnalyzedTitle {
                 .expect("static source pattern")
         });
         let marker = if show_kind { self.marker.as_str() } else { "" };
-        let mut display = display_title(self, prefix, limit, quality_limit);
+        let mut display = display_title(self, prefix, limit, quality);
         // Ordinary SxxExx and season tokens already identify the row. Only
         // add the compact marker when elision or alternate spelling needs it.
         if !marker.is_empty()
@@ -527,12 +537,12 @@ impl AnalyzedTitle {
                 self,
                 prefix,
                 limit.saturating_sub(cell_len(&lead)).max(1),
-                quality_limit,
+                quality,
             );
             display.insert_str(0, &lead);
         }
         let mut line = Line::default().style(style);
-        if quality_limit.is_none()
+        if quality.is_none()
             && let Some(found) = SOURCE.find(&display)
         {
             line.push_span(display[..found.start()].to_owned());
@@ -550,7 +560,7 @@ impl AnalyzedTitle {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnalyzedTitle, display_title, drop_unpaired, shared_title_prefix};
+    use super::{AnalyzedTitle, display_title, drop_unpaired, quality_labels, shared_title_prefix};
     use crate::formatting::cell_len;
 
     #[test]
@@ -573,16 +583,24 @@ mod tests {
         assert_eq!(AnalyzedTitle::shared_prefix([&cam, &hd]), "Fixture.Movie.");
         // A removed leading control changes the byte offsets, and the raw
         // resolution must still drive the narrow column after normalization.
-        let film = AnalyzedTitle::new("\u{200b}架空.2024.480p.WEB-DL-GRP");
+        let raw = "\u{200b}架空.2024.480p.WEB-DL-GRP";
+        let film = AnalyzedTitle::new(raw);
         assert_eq!(film.resolution.as_deref(), Some("480p"));
         assert_eq!(display_title(&film, "", 48, None), "架空.2024.WEB-DL-GRP");
-        assert_eq!(display_title(&film, "", 48, Some(30)), "架空.2024-GRP");
+        assert_eq!(
+            display_title(&film, "", 48, Some((&quality_labels(raw), 30))),
+            "架空.2024-GRP"
+        );
     }
 
     #[test]
     fn a_first_word_filling_the_entire_budget_still_signals_a_missing_suffix() {
-        let title = AnalyzedTitle::new("SingleWord 2024 1080p-GROUP");
-        assert_eq!(display_title(&title, "", 10, Some(30)), "SingleWor…");
+        let raw = "SingleWord 2024 1080p-GROUP";
+        let title = AnalyzedTitle::new(raw);
+        assert_eq!(
+            display_title(&title, "", 10, Some((&quality_labels(raw), 30))),
+            "SingleWor…"
+        );
     }
 
     #[test]
@@ -639,8 +657,14 @@ mod tests {
                 "Movie.2024-[DTS]",
             ),
         ] {
+            let labels = quality_labels(title);
             assert_eq!(
-                display_title(&AnalyzedTitle::new(title), "", width, quality),
+                display_title(
+                    &AnalyzedTitle::new(title),
+                    "",
+                    width,
+                    quality.map(|width| (&labels, width))
+                ),
                 expected,
                 "{title}"
             );

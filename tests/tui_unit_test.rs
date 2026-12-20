@@ -538,13 +538,19 @@ fn release(title: &str, target: &str, hash: &str, seeders: u64) -> Release {
     Release::from_payload(&json!({"title":title,"indexerId":1,"protocol":"torrent","guid":target,"infoHash":hash,"seeders":seeders})).unwrap()
 }
 
+fn browse_filters() -> TuiFilters {
+    let mut filters = TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 0u64.into(), None);
+    filters.derive_automatic(&SearchRequest::new("", true, None, None));
+    filters
+}
+
 fn browse_outcome(releases: Vec<Release>) -> SearchOutcome {
     SearchOutcome::new(SearchRequest::new("", true, None, None), releases, None)
 }
 
 #[test]
 fn encode_groups_require_exact_unambiguous_media() {
-    let filters = TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 0u64.into(), None);
+    let filters = browse_filters();
     for (left, right, same) in [
         ("Show.S01E02.1080p", "show S1E002 720p", true),
         ("Show.S01E01-E03.1080p", "Show.S01E01E02E03.720p", true),
@@ -594,7 +600,7 @@ fn encode_groups_require_exact_unambiguous_media() {
 
 #[test]
 fn conflicting_claims_at_shared_target_keep_the_exact_pick() {
-    let filters = TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 0u64.into(), None);
+    let filters = browse_filters();
     let mut first = release("Fixture Film 2024 1080p", "shared", &"a".repeat(40), 10);
     first.magnet_url = Some(format!("magnet:?xt=urn:btih:{}", "b".repeat(40)));
     let mut second = first.clone();

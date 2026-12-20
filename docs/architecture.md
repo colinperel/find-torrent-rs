@@ -33,7 +33,11 @@ same Prowlarr client and domain rules.
    updates only the matching search or its restorable snapshot.
 3. [titles](../src/titles) interprets release names. The fullscreen
    [search worker](../src/tui/search.rs) prepares immutable evidence one
-   answer at a time. Two CPU slots are shared across searches. Cancellation
+   answer at a time. `ListingFacts` stores raw evidence for ranking, filtering
+   and grouping. Display spans are separate: when sanitization changes a
+   title, only its display offsets need to be recalculated. A one-shot CLI
+   listing skips this cache and computes evidence as each rule needs it.
+   Two CPU slots are shared across searches. Cancellation
    stops waiting immediately; a thread already analyzing a batch checks
    between listings and holds its slot until it returns. Search generations
    keep stale answers out of a newer view. Pending analyzed batches use
@@ -45,8 +49,11 @@ same Prowlarr client and domain rules.
    [Library presentation](../src/formatting/library.rs) fits episode
    progress to available cells. A fullscreen view caches the fitted text
    by library, schedule, date and width; scans carry no rendering state.
-5. A displayed position is temporary. [Models](../src/models.rs) distinguish
-   a listing, a content match and a grab target. Fullscreen confirmation
+5. A displayed position is temporary. [Identity](../src/models/identity.rs)
+   distinguishes a content match from a grab target. The
+   [grab plan](../src/models/grab_plan.rs) keeps the first pick for each
+   target. The [JSON listing](../src/json_listing.rs) projects only the
+   documented fields, not the grab target. Fullscreen confirmation
    reviews a fixed selection, not whatever later occupies those positions.
    A request with an unknown outcome isn't retried automatically.
 

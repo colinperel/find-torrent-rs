@@ -11,7 +11,6 @@ mod quality;
 mod seasons;
 mod tokens;
 
-#[cfg(feature = "terminal")]
 pub(crate) use encode_identity::encode_from_tokens;
 pub use encode_identity::{EncodeIdentity, MediaKind, duplicate_media_counts, encode_identity};
 pub use episodes::{
@@ -40,7 +39,6 @@ pub use tokens::{
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct TitleYear(String, u16);
 
-#[cfg(feature = "terminal")]
 impl TitleYear {
     /// Use the last year as in film identities, so `1917 (2019)` retains its title.
     fn split(value: &str) -> Option<(Self, &str)> {
@@ -64,6 +62,7 @@ impl TitleYear {
         Some((Self(name, year.as_str().parse().ok()?), suffix))
     }
 
+    #[cfg(any(feature = "terminal", test))]
     pub(crate) fn query(query: &str) -> Option<Self> {
         // A bare number may be part of the title (Blade Runner 2049).
         // Only a paired year consumes the closing delimiter in `split`.

@@ -7,6 +7,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use time::{Date, UtcDateTime};
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Suspicion {
     Archive(&'static str),
@@ -35,19 +38,23 @@ pub fn suspicion(r: &Release, schedule: Option<&ShowSchedule>, today: Date) -> O
 /// Only immutable listing facts belong here. Suspicions, library matches,
 /// selection and ordering depend on the current view and must be recomputed.
 #[derive(Debug)]
-pub(crate) struct ListingFacts {
+pub struct ListingFacts {
     quality: QualityFacts,
     title_year: Option<titles::TitleYear>,
     foreign: bool,
     seasons: titles::SeasonEvidence,
-    #[cfg(feature = "terminal")]
-    pub(crate) identity: Option<titles::EncodeIdentity>,
-    pub(crate) kind: titles::Kind,
+    pub identity: Option<titles::EncodeIdentity>,
+    pub kind: titles::Kind,
 }
 
-#[cfg(feature = "terminal")]
 impl ListingFacts {
-    pub(crate) fn analyze(title: &str, tokens: &[titles::QualityToken]) -> Self {
+    /// Parse once for repeated filtering or grouping. One-shot listings
+    /// instead compute only the evidence needed by each active rule.
+    pub fn analyze(title: &str) -> Self {
+        Self::from_tokens(title, &titles::quality_tokens(title))
+    }
+
+    pub(crate) fn from_tokens(title: &str, tokens: &[titles::QualityToken]) -> Self {
         Self {
             quality: QualityFacts::parse(title),
             title_year: titles::TitleYear::release(title),
@@ -58,7 +65,7 @@ impl ListingFacts {
         }
     }
 
-    pub(crate) fn labels(&self) -> &titles::QualityLabels {
+    pub fn labels(&self) -> &titles::QualityLabels {
         &self.quality.labels
     }
 }
@@ -130,9 +137,12 @@ fn rank(
         SortOrder::Quality => indices.sort_by_cached_key(|&i| {
             let r = releases[i];
             Reverse((
-                preferred_title
-                    .zip(facts)
-                    .is_some_and(|(title, facts)| facts[i].title_year.as_ref() == Some(title)),
+                preferred_title.is_some_and(|title| {
+                    facts.map_or_else(
+                        || titles::TitleYear::release(&r.title).as_ref() == Some(title),
+                        |facts| facts[i].title_year.as_ref() == Some(title),
+                    )
+                }),
                 facts.map_or_else(
                     || QualityFacts::parse(&r.title).rank(r, &filters.ranking),
                     |facts| facts[i].quality.rank(r, &filters.ranking),
@@ -322,7 +332,7 @@ pub struct Overlays<'a> {
     pub prefer_listing: Option<&'a dyn Fn(&Release) -> bool>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct FilteredResults {
     pub kept: Vec<usize>,
     pub unhidden: Vec<usize>,

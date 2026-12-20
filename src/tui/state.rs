@@ -14,9 +14,11 @@ use crate::models::{
     ReleaseProtocol, SortOrder, nonnegative_int, size_to_bytes_with,
 };
 use crate::python::python_strip;
-use crate::results::{Filters, LaunchFilters, Suspicion};
+use crate::results::{Filters, LaunchFilters, ListingFacts, Suspicion};
 use crate::search::{ScheduleStatus, SearchIssues, SearchStatus};
-use crate::titles::{EncodeIdentity, EpisodeTarget, TitleYear, query_kind, query_season};
+use crate::titles::{
+    EncodeIdentity, EpisodeTarget, QualitySpans, TitleYear, query_kind, query_season,
+};
 use crate::tui::presentation::AnalyzedTitle;
 
 pub const SORT_CYCLE: [SortOrder; 4] = [
@@ -48,13 +50,19 @@ pub fn cycle_next<T: Copy + PartialEq>(current: T, cycle: &[T]) -> T {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiFilters {
     pub effective: Filters,
+    /// Hide owned releases by default; `l` reveals them.
     pub hide_in_library: bool,
+    /// Follow the query season by default; `t` shows every season.
     pub season_only: bool,
+    /// Explicit choices survive changes of query or protocol.
     pub kind_explicit: bool,
+    /// An explicit sort also disables automatic English-first ranking.
     pub sort_explicit: bool,
 }
 
 impl TuiFilters {
+    /// Start with search preferences. Call [`Self::derive_automatic`]
+    /// to resolve them for a particular search or browse request.
     pub fn new(
         protocol_filter: ProtocolFilter,
         sort_order: SortOrder,
@@ -284,13 +292,30 @@ impl ReleaseId {
     }
 }
 
+/// Sibling caches for the worker's immutable raw evidence and display data.
+/// Only share the raw tokenization; sanitizing a title can change offsets.
+#[derive(Debug)]
+pub struct ListingAnalysis {
+    pub(super) facts: ListingFacts,
+    pub(super) display: AnalyzedTitle,
+}
+
+impl ListingAnalysis {
+    pub(super) fn new(raw: &str) -> Self {
+        let spans = QualitySpans::parse(raw);
+        let facts = ListingFacts::from_tokens(raw, &spans.tokens);
+        let display = AnalyzedTitle::from_spans(raw, spans, facts.labels());
+        Self { facts, display }
+    }
+}
+
 /// One received listing. The release is shared, never copied, by every
 /// snapshot and row that shows it.
 #[derive(Debug, Clone)]
 pub struct Listing {
     pub id: ReleaseId,
     pub release: Arc<Release>,
-    pub title: Arc<AnalyzedTitle>,
+    pub analysis: Arc<ListingAnalysis>,
 }
 
 /// One reply's listings, in reply order.
@@ -304,7 +329,7 @@ fn batch(releases: Vec<Release>, cancelled: impl Fn() -> bool) -> Option<Batch> 
         .map(|(release, id)| {
             (!cancelled()).then(|| Listing {
                 id,
-                title: Arc::new(AnalyzedTitle::new(&release.title)),
+                analysis: Arc::new(ListingAnalysis::new(&release.title)),
                 release: Arc::new(release),
             })
         })
@@ -682,7 +707,7 @@ pub struct ResultRow {
     /// The 1-based table number; folded alternates share their head's.
     pub position: usize,
     pub release: Arc<Release>,
-    pub title: Arc<AnalyzedTitle>,
+    pub analysis: Arc<ListingAnalysis>,
     pub id: ReleaseId,
     pub selected: bool,
     /// Why the release looks fake; only shown rows (`x`) can carry one.
@@ -701,7 +726,7 @@ impl ResultRow {
     pub fn new(position: usize, release: Release) -> Self {
         Self {
             position,
-            title: Arc::new(AnalyzedTitle::new(&release.title)),
+            analysis: Arc::new(ListingAnalysis::new(&release.title)),
             release: Arc::new(release),
             id: ReleaseId::fresh(1).next().unwrap_or(ReleaseId(0)),
             selected: false,

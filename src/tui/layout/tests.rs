@@ -5,9 +5,9 @@ use crate::{
     tui::{
         footer::{Action, Hint},
         lines::{self, Summary},
-        presentation::{AnalyzedTitle, ERROR, MUTED, wrap_text},
+        presentation::{ERROR, MUTED, wrap_text},
         rows::RowModel,
-        state::{SearchOutcome, SearchRequest, TuiFilters},
+        state::{ListingAnalysis, SearchOutcome, SearchRequest, TuiFilters},
         table_view::{GroupBadge, TableRow, TableView},
     },
 };
@@ -255,7 +255,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     let now = utc_datetime!(2026-10-17 12:00);
     let rows = [TableRow {
         release,
-        title: &listing.title,
+        analysis: &listing.analysis,
         position: 1,
         picked: true,
         grabbed: false,
@@ -394,7 +394,7 @@ fn full_width_numbers_fill_their_table_cells() {
     release.leechers = Some(23_456.into());
     let rows = [TableRow {
         release: &release,
-        title: &AnalyzedTitle::new(&release.title),
+        analysis: &ListingAnalysis::new(&release.title),
         position: 1234,
         picked: true,
         grabbed: false,
@@ -688,7 +688,7 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
     let table_rows = [
         TableRow {
             release: &strong,
-            title: &AnalyzedTitle::new(&strong.title),
+            analysis: &ListingAnalysis::new(&strong.title),
             position: 1,
             picked: false,
             grabbed: false,
@@ -698,7 +698,7 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
         },
         TableRow {
             release: &cam,
-            title: &AnalyzedTitle::new(&cam.title),
+            analysis: &ListingAnalysis::new(&cam.title),
             position: 2,
             picked: false,
             grabbed: false,

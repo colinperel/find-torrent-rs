@@ -60,7 +60,7 @@ impl CursorAnchor {
         Self {
             id: row.id,
             listing: listing_key(&row.release),
-            group: row.title.facts.identity.clone(),
+            group: row.analysis.facts.identity.clone(),
             content: row.release.content_key(),
             selected: row.selected,
         }
@@ -338,7 +338,7 @@ impl RowModel {
         };
         let (mut packs, mut episodes) = (false, false);
         for listing in outcome.listings() {
-            match listing.title.facts.kind {
+            match listing.analysis.facts.kind {
                 Kind::Pack => packs = true,
                 Kind::Episode => episodes = true,
                 _ => {}
@@ -353,7 +353,7 @@ impl RowModel {
         }
         let listings: Vec<&Listing> = outcome.listings().collect();
         let releases: Vec<&Release> = listings.iter().map(|l| &*l.release).collect();
-        let facts: Vec<_> = listings.iter().map(|l| &l.title.facts).collect();
+        let facts: Vec<_> = listings.iter().map(|l| &l.analysis.facts).collect();
         let releases = &releases[..];
         let hide = filters.hide_in_library && self.library_check_active();
         let filtered = {
@@ -483,7 +483,7 @@ impl RowModel {
                     .map(|(member, &i)| ResultRow {
                         position: 0,
                         release: listings[i].release.clone(),
-                        title: listings[i].title.clone(),
+                        analysis: listings[i].analysis.clone(),
                         id: listings[i].id,
                         selected: self.is_marked(releases[i]),
                         suspect: filtered.flags[i].clone(),
@@ -861,6 +861,12 @@ mod tests {
         filters
     }
 
+    fn browse_filters() -> TuiFilters {
+        let mut f = filters();
+        f.derive_automatic(&SearchRequest::new("", true, None, None));
+        f
+    }
+
     fn outcome(releases: Vec<Release>, browse: bool) -> SearchOutcome {
         SearchOutcome::new(SearchRequest::new("", browse, None, None), releases, None)
     }
@@ -1106,7 +1112,7 @@ mod tests {
     fn streamed_reordering_and_replacement_match_cold_derivation() {
         let mut view = model();
         let mut filters = filters();
-        filters.effective.sort_order = SortOrder::Quality;
+        filters.set_sort(Some(SortOrder::Quality), true);
         let [first, both] = streamed([
             vec![release("Example (2024) 720p WEB-DL ENG", "one", 5, None)],
             vec![release("Other (2024) 2160p BluRay ENG", "two", 6, None)],
@@ -1119,6 +1125,7 @@ mod tests {
             true,
         );
         for snapshot in [first, both, replacement] {
+            filters.derive_automatic(&snapshot.request);
             for english in [false, true] {
                 filters.effective.english_only = english;
                 view.derive(Some(snapshot.clone()), &filters);
@@ -1156,7 +1163,7 @@ mod tests {
                 release(right, "release-2", 10, Some(format!("{:040x}", 2))),
             ];
             let mut model = model();
-            model.derive(Some(outcome(releases, true)), &filters());
+            model.derive(Some(outcome(releases, true)), &browse_filters());
             if same {
                 assert_eq!(model.len(), 1, "{left} / {right}");
                 assert!(model.toggle_group(0));
@@ -1183,12 +1190,13 @@ mod tests {
         second.info_hash = Some("c".repeat(40));
         second.seeders = Some(80u64.into());
         let outcome = outcome(vec![first.clone(), second.clone()], true);
+        let filters = browse_filters();
         let mut model = model();
-        model.derive(Some(outcome.clone()), &filters());
+        model.derive(Some(outcome.clone()), &filters);
         let shown: Vec<_> = model.rows().map(|row| (*row.release).clone()).collect();
         assert!(shown == [second, first.clone()]);
         assert!(model.set_selected(1, true));
-        model.derive(Some(outcome), &filters());
+        model.derive(Some(outcome), &filters);
         let picked: Vec<_> = model
             .picked()
             .into_iter()
@@ -1321,7 +1329,7 @@ mod tests {
             })
             .collect();
         let outcome = outcome(releases, true);
-        let filters = filters();
+        let filters = browse_filters();
         // Default TUI shows all rows (no viewport cap).
         let mut model = RowModel::new(2, false);
         model.derive(Some(outcome.clone()), &filters);
@@ -1443,7 +1451,7 @@ mod tests {
             release("Dune 2021 1080p", "o1", 60, Some(format!("{:040x}", 4))),
         ];
         let mut browse_model = model();
-        browse_model.derive(Some(outcome(dominant.clone(), true)), &filters);
+        browse_model.derive(Some(outcome(dominant.clone(), true)), &browse_filters());
         assert_eq!(browse_model.len(), 2);
         assert_eq!(browse_model.folded_count(), 2);
 

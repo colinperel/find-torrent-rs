@@ -15,7 +15,7 @@ fn prepare(results: &[ResultRow], width: usize, settled: bool) -> PreparedTable 
         .iter()
         .map(|result| TableRow {
             release: &result.release,
-            title: &result.title,
+            analysis: &result.analysis,
             position: result.position,
             picked: false,
             grabbed: false,
@@ -35,6 +35,20 @@ fn prepare(results: &[ResultRow], width: usize, settled: bool) -> PreparedTable 
         sort_order: SortOrder::Quality,
     }
     .prepare(width)
+}
+
+#[test]
+fn display_offsets_follow_sanitization_but_evidence_uses_the_raw_name() {
+    let raw = "Example\u{200b}Film.2024.480p.WEB-DL-GRP";
+    let results = [listing(raw)];
+    let analysis = &results[0].analysis;
+    assert_eq!(analysis.facts.labels().get("resolution"), Some(&"SD"));
+    assert_eq!(analysis.display.resolution.as_deref(), Some("480p"));
+    assert_eq!(analysis.facts.identity, crate::titles::encode_identity(raw));
+    let table = prepare(&results, 205, true);
+    let text = plain(&table.rows[0]);
+    assert!(text.contains("Example Film.2024-GRP"), "{text}");
+    assert_eq!(results[0].release.title, raw);
 }
 
 #[test]

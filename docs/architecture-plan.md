@@ -63,10 +63,10 @@ changes in the [changelog](../CHANGELOG.md) before release.
 - [x] Use one effective filter representation across `src/results.rs`,
   `src/tui/state.rs` and `src/tui/rows.rs`. Keep editable drafts and automatic
   versus explicit preferences separate. Test that local edits never refetch.
-- [ ] Separate immutable release facts from display spans in `src/results.rs`
+- [x] Separate immutable release facts from display spans in `src/results.rs`
   and `src/tui/presentation/title.rs`. Compare cached and uncached decisions.
   Avoid adding unused title analysis to simple CLI listings.
-- [ ] Move JSON serialization from `src/models.rs` to a typed CLI output model.
+- [x] Move JSON serialization from `src/models.rs` to a typed CLI output model.
   Extract identity, configuration and grab planning as those areas change.
   Verify field names, nulls, numeric values and ordering against JSON fixtures.
 

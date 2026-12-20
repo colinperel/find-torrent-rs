@@ -104,7 +104,7 @@ fn main() {
             .rows()
             .map(|row| TableRow {
                 release: &row.release,
-                title: &row.title,
+                analysis: &row.analysis,
                 position: row.position,
                 picked: row.selected,
                 grabbed: false,

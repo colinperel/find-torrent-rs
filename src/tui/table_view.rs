@@ -4,12 +4,12 @@
 mod tests;
 
 use super::presentation::{
-    ACCENT, AnalyzedTitle, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED,
-    NOT_GRABBABLE_GLYPH, REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING,
-    color_style, draw_line, ellipsize_line, line_width, protocol_text, quality_from_labels,
-    quality_width, seed_style, sort_header,
+    ACCENT, BOLD, ColumnLayout, ERROR, GRABBED_GLYPH, LIB_GLYPH, MUTED, NOT_GRABBABLE_GLYPH,
+    REVERSED, SELECTED_GLYPH, SUCCESS, SUSPECT_GLYPH, TuiWidth, WARNING, color_style, draw_line,
+    ellipsize_line, line_width, protocol_text, quality_from_labels, quality_width, seed_style,
+    sort_header,
 };
-use super::state::ResultRow;
+use super::state::{ListingAnalysis, ResultRow};
 use crate::{
     formatting::{cell_len, compact_size, ellipsize, grouped, human_age, terminal_text},
     models::{Release, ReleaseProtocol, SortOrder},
@@ -25,7 +25,7 @@ use time::UtcDateTime;
 #[derive(Clone, Copy)]
 pub struct TableRow<'a> {
     pub release: &'a Release,
-    pub title: &'a AnalyzedTitle,
+    pub analysis: &'a ListingAnalysis,
     pub position: usize,
     pub picked: bool,
     pub grabbed: bool,
@@ -116,7 +116,7 @@ impl TableView<'_> {
                 quality = self
                     .rows
                     .iter()
-                    .map(|row| quality_width(row.title.facts.labels()))
+                    .map(|row| quality_width(row.analysis.facts.labels()))
                     .max()
                     .unwrap_or_default()
                     .clamp(
@@ -164,7 +164,7 @@ fn row_title(row: &TableRow<'_>, columns: Columns, gutter: usize) -> Line<'stati
     };
     // The query is not the release name. Keep the identity on every row,
     // even when all the indexers returned the same movie or show.
-    let mut text = row.title.cell(
+    let mut text = row.analysis.display.cell(
         "",
         columns
             .layout
@@ -172,7 +172,10 @@ fn row_title(row: &TableRow<'_>, columns: Columns, gutter: usize) -> Line<'stati
             .saturating_sub(gutter + cell_len(&picks))
             .max(1),
         style,
-        columns.layout.show_quality.then_some(columns.quality),
+        columns
+            .layout
+            .show_quality
+            .then_some((row.analysis.facts.labels(), columns.quality)),
         true,
     );
     if gutter > 0 {
@@ -339,14 +342,15 @@ impl TableColumns {
         }
         Cell::left(title, self.title_width).add_to(&mut line);
         let quality = if layout.show_quality {
-            let mut quality = quality_from_labels(data.title.facts.labels(), self.columns.quality);
+            let mut quality =
+                quality_from_labels(data.analysis.facts.labels(), self.columns.quality);
             if !grabbable {
                 for span in &mut quality.spans {
                     span.style = MUTED;
                 }
             }
             quality
-        } else if let Some(label) = data.title.resolution.clone() {
+        } else if let Some(label) = data.analysis.display.resolution.clone() {
             let style = if !grabbable {
                 MUTED
             } else if label == "CAM" {
