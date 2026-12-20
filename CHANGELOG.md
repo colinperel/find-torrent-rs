@@ -12,6 +12,37 @@ increment for compatible features and a major increment for breaking
 changes. Document migrations here before release. Terminal layout and
 Rust library internals are not stable automation interfaces.
 
+## 0.2.0 — 2026-12-20
+
+Renamed the project from `find-torrent` to `trova`.
+
+### Breaking changes and migration from 0.1.0
+
+- **Package, binary, and library crate:** Renamed from `find-torrent`
+  (`find_torrent`) to `trova`. Update shell aliases, scripts, and any
+  library imports.
+- **Configuration and state paths:** Moved from
+  `$XDG_CONFIG_HOME/find-torrent/` (`~/.config/find-torrent/`) and
+  `$XDG_STATE_HOME/find-torrent/` (`~/.local/state/find-torrent/`) to
+  `$XDG_CONFIG_HOME/trova/` and `$XDG_STATE_HOME/trova/`. To keep
+  existing settings, history, and schedule cache, move those directories
+  before running `trova` (for example,
+  `mv ~/.config/find-torrent ~/.config/trova` and
+  `mv ~/.local/state/find-torrent ~/.local/state/trova`).
+- **Environment variables:** Renamed `FIND_TORRENT_*` variables to
+  `TROVA_*` with no legacy fallback: `TROVA_MOVIES_DIR`, `TROVA_TV_DIR`,
+  `TROVA_TVMAZE_URL`, `TROVA_READLINE_PREFIX`, `TROVA_BIN`, and
+  `TROVA_TUI_PTY_BIN`. `PROWLARR_*` environment variables are unchanged.
+- **Repository and metadata:** Repository moved to
+  `https://github.com/colinperel/trova`, HTTP `User-Agent` changed to
+  `trova/<version>`, and GNU Readline application metadata updated to
+  `trova`.
+
+### Visual updates
+
+- Replaced the TUI splash emblem and README lockup with the `trova`
+  viewfinder mark and wordmark, and refreshed README screenshots.
+
 ## 0.1.0 — 2026-12-19
 
 First public source-only release.

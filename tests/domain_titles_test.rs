@@ -1,6 +1,6 @@
 //! Release-title fixtures ported from the Python domain suite.
-use find_torrent::titles::*;
 use std::collections::BTreeSet;
+use trova::titles::*;
 
 type LanguageCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], bool, bool);
 type SeasonCase<'a> = (&'a str, &'a [u32], &'a [(u32, u32)]);
@@ -1860,10 +1860,7 @@ fn quality_ranking_inputs_distinguish_hdr_and_movie_size() {
         ("Ranked.2012.2160p.REMUX.DV.HDR.HEVC", None, false),
     ] {
         assert_eq!(
-            implausible_movie_size(
-                title,
-                size.map(find_torrent::models::Magnitude::from).as_ref()
-            ),
+            implausible_movie_size(title, size.map(trova::models::Magnitude::from).as_ref()),
             expected,
             "{title}"
         );

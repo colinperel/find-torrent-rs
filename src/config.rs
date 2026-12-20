@@ -26,9 +26,9 @@ pub use urls::tvmaze_base_url;
 use user_config::load_toml;
 
 const APP_NAME: &str = env!("CARGO_PKG_NAME");
-const MOVIES_ENV: &str = "FIND_TORRENT_MOVIES_DIR";
-const TV_ENV: &str = "FIND_TORRENT_TV_DIR";
-const TVMAZE_ENV: &str = "FIND_TORRENT_TVMAZE_URL";
+const MOVIES_ENV: &str = "TROVA_MOVIES_DIR";
+const TV_ENV: &str = "TROVA_TV_DIR";
+const TVMAZE_ENV: &str = "TROVA_TVMAZE_URL";
 
 /// Optional deployment defaults; standalone callers leave both unset.
 #[derive(Clone, Default)]
@@ -191,7 +191,7 @@ fn reject_nul(path: &Path, name: &str) -> Result<()> {
 
 #[cfg(unix)]
 const STARTER_CONFIG_TOML: &str = "\
-# find-torrent configuration
+# trova configuration
 # Keep this file private (chmod 600) if you store api_key here.
 
 # Save up to 200 recent fullscreen searches on this machine.

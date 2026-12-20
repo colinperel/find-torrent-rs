@@ -2,7 +2,7 @@
 
 ## Over SSH
 
-Allocate a terminal, for example `ssh -t my-server find-torrent --tui`.
+Allocate a terminal, for example `ssh -t my-server trova --tui`.
 The program, its configuration and its state live on the remote machine.
 Keep credentials there, not in the SSH command. Use **Ctrl+G** to go back
 if Esc appears to wait for another key. A terminal or multiplexer that
@@ -78,7 +78,7 @@ Ordinary report output still obeys shell job control: with `stty tostop`
 a background job may have to wait for the foreground to print its report.
 If the caller blocked or ignored SIGINT or SIGTSTP, the app leaves that
 signal alone. A browser launcher starts with the signal mask that
-`find-torrent` inherited.
+`trova` inherited.
 
 ## Paste and disconnects
 

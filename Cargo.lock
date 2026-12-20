@@ -646,48 +646,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
-name = "find-torrent"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64 0.22.1",
- "clap",
- "crossterm",
- "data-encoding",
- "encoding_rs",
- "expat",
- "fancy-regex 0.16.2",
- "flate2",
- "futures-util",
- "getrandom 0.4.4",
- "httpdate",
- "icu_casemap",
- "icu_normalizer",
- "icu_properties",
- "nix 0.32.0",
- "num-bigint",
- "open",
- "percent-encoding",
- "ratatui",
- "readline-ffi",
- "regex",
- "reqwest",
- "rustix",
- "serde",
- "serde_json",
- "signal-hook",
- "tempfile",
- "termina",
- "time",
- "tokio",
- "tokio-util",
- "toml",
- "unicode-width",
- "url",
- "vt100",
-]
-
-[[package]]
 name = "finl_unicode"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2685,6 +2643,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "trova"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "clap",
+ "crossterm",
+ "data-encoding",
+ "encoding_rs",
+ "expat",
+ "fancy-regex 0.16.2",
+ "flate2",
+ "futures-util",
+ "getrandom 0.4.4",
+ "httpdate",
+ "icu_casemap",
+ "icu_normalizer",
+ "icu_properties",
+ "nix 0.32.0",
+ "num-bigint",
+ "open",
+ "percent-encoding",
+ "ratatui",
+ "readline-ffi",
+ "regex",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "termina",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "unicode-width",
+ "url",
+ "vt100",
 ]
 
 [[package]]

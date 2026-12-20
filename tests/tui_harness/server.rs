@@ -8,7 +8,6 @@
 #![allow(dead_code)]
 
 use super::fixtures;
-use find_torrent::airdates::local_today;
 use flate2::{Compression, write::GzEncoder};
 use serde_json::{Value, json};
 use std::{
@@ -24,6 +23,7 @@ use tokio::{
     sync::{Notify, watch},
     task::JoinHandle,
 };
+use trova::airdates::local_today;
 
 #[derive(Clone)]
 pub struct Gate {

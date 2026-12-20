@@ -53,12 +53,12 @@ authenticate an archive. On Linux use `sha256sum -c SHA256SUMS`; on macOS:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-tar -xzf find-torrent-*.tar.gz
+tar -xzf trova-*.tar.gz
 cd candidate
-./find-torrent --version
-./find-torrent --help
-# macOS: otool -L ./find-torrent
-# Linux (trusted binary only): ldd ./find-torrent
+./trova --version
+./trova --help
+# macOS: otool -L ./trova
+# Linux (trusted binary only): ldd ./trova
 ```
 
 Read `provenance.json`: check the commit, target, Rust/C toolchain, inputs,

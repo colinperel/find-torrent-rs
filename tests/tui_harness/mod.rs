@@ -1,6 +1,6 @@
 //! Reusable `TestBackend` + loopback Prowlarr/TVmaze TUI test harness.
 //!
-//! Drives the real `find_torrent::tui::App` with real `crossterm::event::Event`
+//! Drives the real `trova::tui::App` with real `crossterm::event::Event`
 //! values, captures OSC 52 clipboard output and browser opener invocations in memory
 //! (never touching OS clipboard/browser), and renders into `ratatui::backend::TestBackend`.
 #![allow(dead_code)]
@@ -9,12 +9,6 @@ pub mod fixtures;
 pub mod server;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use find_torrent::{
-    models::{ConfigDefaults, Magnitude, ProtocolFilter, Settings, SortOrder},
-    results::LaunchFilters,
-    titles::KindFilter,
-    tui::{App, Launch, LinkSession},
-};
 use ratatui::{
     Terminal,
     backend::TestBackend,
@@ -25,6 +19,12 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     time::{Duration, Instant},
+};
+use trova::{
+    models::{ConfigDefaults, Magnitude, ProtocolFilter, Settings, SortOrder},
+    results::LaunchFilters,
+    titles::KindFilter,
+    tui::{App, Launch, LinkSession},
 };
 
 pub fn key(code: KeyCode) -> Event {

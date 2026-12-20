@@ -15,11 +15,6 @@ mod up_next;
 
 use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use find_torrent::{
-    models::Settings,
-    results::LaunchFilters,
-    tui::{App, Launch, LinkSession},
-};
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 use serde_json::json;
 use std::{
@@ -30,6 +25,11 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Notify;
+use trova::{
+    models::Settings,
+    results::LaunchFilters,
+    tui::{App, Launch, LinkSession},
+};
 
 fn settings(url: &str, root: &std::path::Path) -> Settings {
     Settings {

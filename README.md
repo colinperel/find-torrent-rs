@@ -1,12 +1,12 @@
-![find-torrent](docs/assets/logo/lockup.svg)
+![trova](docs/assets/logo/lockup.svg)
 
-# find-torrent
+# trova
 
 A fast Rust CLI and fullscreen terminal interface for searching
 [Prowlarr](https://prowlarr.com/), ranking releases locally, and sending
 selected grabs to Prowlarr's download client.
 
-`find-torrent` is a client for your own Prowlarr instance (a separate
+`trova` is a client for your own Prowlarr instance (a separate
 self-hosted indexer manager). It does not connect to trackers directly or
 download media itself: listing and filtering need only Prowlarr with at least
 one enabled indexer, and grabbing hands only the releases you explicitly
@@ -50,20 +50,20 @@ cursor to row 3; pressing `d` opens a review dialog before anything is sent.*
    toggles:
 
    ```sh
-   find-torrent --init-config
+   trova --init-config
    ```
 
 3. Verify connectivity and enabled indexers without searching or grabbing:
 
    ```sh
-   find-torrent --doctor
+   trova --doctor
    ```
 
 4. Run a safe list-only search or open the fullscreen interface:
 
    ```sh
-   find-torrent "Big Buck Bunny" --list-only
-   find-torrent --tui
+   trova "Big Buck Bunny" --list-only
+   trova --tui
    ```
 
 Follow [first-time setup](docs/setup.md) for Prowlarr API key setup, remote
@@ -89,7 +89,7 @@ cargo install --path . --locked
 
 The binary links GNU Readline dynamically and runs a short-lived child process
 per CLI prompt. macOS's built-in `libedit` is rejected at both build time and
-runtime. Set `FIND_TORRENT_READLINE_PREFIX` to point the build at a custom
+runtime. Set `TROVA_READLINE_PREFIX` to point the build at a custom
 Readline installation. Programs depending only on the Rust library never link
 Readline; setting `default-features = false` also avoids building
 `crates/readline-ffi`, which holds the workspace's only `unsafe` code (see
@@ -98,7 +98,7 @@ Readline; setting `default-features = false` also avoids building
 ## Privacy and limitations
 
 - **Default privacy behavior:** By default, `history = true` stores up to 200
-  recent fullscreen searches under `$XDG_STATE_HOME/find-torrent/history`, and
+  recent fullscreen searches under `$XDG_STATE_HOME/trova/history`, and
   `airdates = true` can send TV show names to TVmaze for unaired-episode checks
   and Up Next. Set `history = false` and `airdates = false` in `config.toml`
   before searching to opt out (disabling air dates also disables unaired checks
@@ -123,9 +123,9 @@ Readline; setting `default-features = false` also avoids building
 ## CLI
 
 ```sh
-find-torrent "Big Buck Bunny" --list-only        # list, never grab
-find-torrent --browse -c movies --show 5 --json  # ranked results on stdout
-find-torrent "Big Buck Bunny" --grab 1           # review this run's first row
+trova "Big Buck Bunny" --list-only        # list, never grab
+trova --browse -c movies --show 5 --json  # ranked results on stdout
+trova "Big Buck Bunny" --grab 1           # review this run's first row
 ```
 
 On a terminal, a plain search offers a selection prompt; press Enter to leave
@@ -157,14 +157,14 @@ Exit codes:
 - `130` — interrupted (`Ctrl+C`)
 - `141` — broken output pipe during a requested grab
 
-Run `find-torrent --help` for all switches.
+Run `trova --help` for all switches.
 
 ## Fullscreen interface
 
 ```sh
-find-torrent --tui                              # open splash & query prompt
-find-torrent --tui "Big Buck Bunny"             # search immediately
-find-torrent --tui --browse -c movies           # browse a named category
+trova --tui                              # open splash & query prompt
+trova --tui "Big Buck Bunny"             # search immediately
+trova --tui --browse -c movies           # browse a named category
 ```
 
 **Reading the results.** Press `/` for a new indexer search or `Ctrl+F` to
@@ -185,7 +185,7 @@ Up Next episode searches and CLI ranking (including `--grab-top`) are
 unchanged.
 
 **Up Next.** Requires both a configured TV library (`[library].tv_dir` or
-`FIND_TORRENT_TV_DIR`) and `airdates = true`. Unchecked shows have their own
+`TROVA_TV_DIR`) and `airdates = true`. Unchecked shows have their own
 section. Open Other to see checked shows that are caught up, have ended or need
 attention. Use `Space` on either heading to expand or collapse it. A READY row
 shows the next episodes and any older gaps; `i` shows the dates.
@@ -240,7 +240,7 @@ controls, job control, paste handling and disconnects.
 
 Install `just` to run the local gates:
 
-- `just build` produces `target/release/find-torrent`.
+- `just build` produces `target/release/trova`.
 - `just check` runs formatting, Clippy, workspace tests (including terminal and
   PTY tests) and the library-only check (`--no-default-features --lib`).
 - `just verify` adds the release CLI black-box suite (`tests/cli_blackbox.sh`).
@@ -259,7 +259,7 @@ audits `Cargo.lock` with `cargo audit -D yanked -D unsound`.
 cli-release` runs the same suite on the release binary. Both use loopback
 fixtures and temporary configuration, never your Prowlarr settings. They need
 Bash, Python 3, curl, and a populated Cargo cache (Cargo runs offline inside
-the harness). For a separate `--target-dir`, set `FIND_TORRENT_BIN` to the
+the harness). For a separate `--target-dir`, set `TROVA_BIN` to the
 built executable using the same absolute target-directory spelling passed to
 Cargo (for example, `/tmp` rather than `/private/tmp` on macOS).
 
@@ -277,7 +277,7 @@ The credential loader pins `expat` 0.1.0-beta.2, a pure Rust port, for
 namespace-aware validation and to refuse external identifiers and internal
 subsets before processing them. A bare `DOCTYPE` is allowed, and an explicit
 version declaration must begin with `1.` followed by digits. Host Rust
-applications can pass `find_torrent::config::HostDefaults` to `load_settings`
+applications can pass `trova::config::HostDefaults` to `load_settings`
 to provide an optional Prowlarr XML path and a media root containing `Movies`
 and `TV Shows`.
 

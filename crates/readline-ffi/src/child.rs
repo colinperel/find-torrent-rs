@@ -20,7 +20,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// GNU Readline versions this child is written against.
 const VERSIONS: std::ops::Range<c_int> = 0x0801..0x0900;
-const NAME: &CStr = c"find-torrent";
+const NAME: &CStr = c"trova";
 /// Readline settings applied after its defaults (the user's inputrc is
 /// never read: the program sets `INPUTRC=/dev/null`). They pin the answers
 /// the reference gives for these keys: the terminal's own erase characters

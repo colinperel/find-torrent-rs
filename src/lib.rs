@@ -1,4 +1,4 @@
-//! Domain and application services for find-torrent.
+//! Domain and application services for trova.
 
 pub mod airdates;
 #[cfg(feature = "terminal")]

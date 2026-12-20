@@ -2,12 +2,12 @@ use std::path::Path;
 use std::process::Command;
 
 use clap::error::ErrorKind;
-use find_torrent::cli::{Arguments, parse_args, parse_selection};
-use find_torrent::models::{ConfigDefaults, ProtocolFilter, SortOrder};
-use find_torrent::titles::KindFilter;
+use trova::cli::{Arguments, parse_args, parse_selection};
+use trova::models::{ConfigDefaults, ProtocolFilter, SortOrder};
+use trova::titles::KindFilter;
 
 fn parse<const N: usize>(args: [&str; N]) -> Result<Arguments, clap::Error> {
-    parse_args(["find-torrent"].into_iter().chain(args))
+    parse_args(["trova"].into_iter().chain(args))
 }
 
 #[test]
@@ -209,8 +209,7 @@ fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
         (&["film", "--res", "720p"], "unexpected argument"),
         (&["-V"], "unexpected argument"),
     ] {
-        let error =
-            parse_args(["find-torrent"].into_iter().chain(args.iter().copied())).unwrap_err();
+        let error = parse_args(["trova"].into_iter().chain(args.iter().copied())).unwrap_err();
         assert_eq!(error.exit_code(), 2, "{args:?}");
         assert!(error.use_stderr(), "{args:?}");
         let text = error.to_string();
@@ -219,10 +218,7 @@ fn rejects_conflicts_and_invalid_values_as_plain_usage_errors() {
         assert!(!text.contains('\x1b'), "{args:?}: {text}");
     }
     let browse_error = parse(["--browse"]).unwrap_err().to_string();
-    assert!(
-        browse_error.contains("Usage: find-torrent"),
-        "{browse_error}"
-    );
+    assert!(browse_error.contains("Usage: trova"), "{browse_error}");
 }
 
 #[test]
@@ -450,8 +446,7 @@ fn help_bundles_check_arity_before_running_actions() {
         (&["-h="], "--help"),
         (&["-h-"], "--help"),
     ] {
-        let error =
-            parse_args(["find-torrent"].into_iter().chain(words.iter().copied())).unwrap_err();
+        let error = parse_args(["trova"].into_iter().chain(words.iter().copied())).unwrap_err();
         assert_eq!(error.exit_code(), 2, "{words:?}: {error}");
         assert!(error.use_stderr(), "{words:?}: {error}");
         assert!(error.to_string().contains(diagnostic), "{words:?}: {error}");
@@ -468,8 +463,7 @@ fn help_bundles_check_arity_before_running_actions() {
         &["--help", "-hi"],
         &["--help", "-hb=2"],
     ] {
-        let help =
-            parse_args(["find-torrent"].into_iter().chain(words.iter().copied())).unwrap_err();
+        let help = parse_args(["trova"].into_iter().chain(words.iter().copied())).unwrap_err();
         assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{words:?}: {help}");
     }
     assert_eq!(
@@ -516,7 +510,7 @@ fn help_and_version_without_settings() {
             .env_clear()
             .env("HOME", "")
             .env("XDG_CONFIG_HOME", root)
-            .env("FIND_TORRENT_ARGS_CHILD", "1")
+            .env("TROVA_ARGS_CHILD", "1")
             .env("CLICOLOR_FORCE", "1")
             .output()
             .unwrap();
@@ -527,7 +521,7 @@ fn help_and_version_without_settings() {
         );
     }
     for flag in ["-h", "--help", "--version"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+        let output = Command::new(env!("CARGO_BIN_EXE_trova"))
             .arg(flag)
             .env_clear()
             .env("HOME", fixture.path())
@@ -541,27 +535,24 @@ fn help_and_version_without_settings() {
         assert!(output.stderr.is_empty(), "{flag}: {output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         if flag == "--version" {
-            assert_eq!(
-                stdout,
-                concat!("find-torrent ", env!("CARGO_PKG_VERSION"), "\n")
-            );
+            assert_eq!(stdout, concat!("trova ", env!("CARGO_PKG_VERSION"), "\n"));
         } else {
-            assert!(stdout.contains("Usage: find-torrent"), "{flag}: {stdout}");
+            assert!(stdout.contains("Usage: trova"), "{flag}: {stdout}");
         }
     }
 }
 
 #[test]
 fn help_and_version_child() {
-    if std::env::var_os("FIND_TORRENT_ARGS_CHILD").is_none() {
+    if std::env::var_os("TROVA_ARGS_CHILD").is_none() {
         return;
     }
     let xdg = std::env::var_os("XDG_CONFIG_HOME").unwrap();
     let xdg = Path::new(&xdg);
     let expected = if xdg.is_absolute() {
-        xdg.join("find-torrent/config.toml")
+        xdg.join("trova/config.toml")
     } else {
-        "~/.config/find-torrent/config.toml".into()
+        "~/.config/trova/config.toml".into()
     };
     for flag in ["-h", "--help"] {
         let error = parse([flag]).unwrap_err();
@@ -579,7 +570,7 @@ fn help_and_version_child() {
     assert!(!version.use_stderr());
     assert_eq!(
         version.to_string(),
-        concat!("find-torrent ", env!("CARGO_PKG_VERSION"), "\n")
+        concat!("trova ", env!("CARGO_PKG_VERSION"), "\n")
     );
     assert_eq!(parse(["film"]).unwrap().query, "film");
 }
@@ -646,8 +637,7 @@ fn onboarding_flags_preserve_search_terms_and_reject_conflicts() {
             "--doctor cannot be combined",
         ),
     ] {
-        let error =
-            parse_args(["find-torrent"].into_iter().chain(args.iter().copied())).unwrap_err();
+        let error = parse_args(["trova"].into_iter().chain(args.iter().copied())).unwrap_err();
         assert_eq!(error.exit_code(), 2, "{args:?}");
         assert!(error.use_stderr(), "{args:?}");
         assert!(error.to_string().contains(diagnostic), "{args:?}: {error}");

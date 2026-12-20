@@ -31,7 +31,7 @@ use ratatui::{
 use std::{ops::Range, path::Path, time::Duration};
 use time::UtcDateTime;
 
-const APP_NAME: &str = "find-torrent";
+const APP_NAME: &str = "trova";
 
 pub(super) fn row_position(cursor: usize, total: usize, visible: Range<usize>) -> Option<String> {
     (!visible.is_empty()).then(|| {
@@ -57,7 +57,7 @@ pub(super) fn header_line(
     row_position: Option<String>,
     up_next_ready: Option<usize>,
 ) -> Line<'static> {
-    // The splash already has the FT wordmark beside the logo.
+    // The splash already has the wordmark beside the logo.
     let mut header = if splash {
         Line::default()
     } else {
@@ -854,23 +854,23 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
 
 pub(super) fn splash_logo(width: usize, spare_rows: usize) -> Vec<Line<'static>> {
     const TAGLINE: &str = "search prowlarr · pick releases · hand them back";
-    const MIDDLE: &str = "█████      ██      ";
-    const COMPACT: &str = "█▀▀ ▀█▀  ";
+    const MIDDLE: &str = "        ██           ";
+    const COMPACT: &str = "█▀ ▀█▀ ▀█  ";
     let accent = |text: &'static str| Span::styled(text, ACCENT);
     let name = Span::styled(APP_NAME, BOLD);
     if spare_rows >= 6 && width >= cell_len(MIDDLE) + cell_len(TAGLINE) {
         vec![
-            Line::from(accent("██████   ██████")),
-            Line::from(vec![accent("██         ██      "), name]),
+            Line::from(accent("████          ████")),
+            Line::from(vec![accent("██    ██████    ██   "), name]),
             Line::from(vec![accent(MIDDLE), Span::styled(TAGLINE, MUTED)]),
-            Line::from(accent("██         ██")),
-            Line::from(accent("██         ██")),
+            Line::from(accent("██      ██      ██")),
+            Line::from(accent("████          ████")),
             Line::default(),
         ]
     } else if spare_rows >= 3 && width >= cell_len(COMPACT) + APP_NAME.len() {
         vec![
             Line::from(vec![accent(COMPACT), name]),
-            Line::from(accent("█▀   █")),
+            Line::from(accent("█▄  █  ▄█")),
             Line::default(),
         ]
     } else {

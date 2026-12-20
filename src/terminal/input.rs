@@ -1,6 +1,6 @@
 //! Line input for the selection and confirmation prompts.
 //!
-//! On a terminal, a [`LineEditor`] edits the line. The `find-torrent`
+//! On a terminal, a [`LineEditor`] edits the line. The `trova`
 //! program installs one backed by GNU Readline (emacs keys, arrows, session
 //! history, bracketed paste, redrawing on resize); the library itself
 //! carries no editor, so it neither links Readline nor touches signal

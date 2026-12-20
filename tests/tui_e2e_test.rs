@@ -340,7 +340,7 @@ async fn partial_failure_is_safe_and_gzip_overflow_only_discards_its_indexer() {
             if gzip {
                 state.search_payloads.insert(
                     "1".into(),
-                    json!([{"ignored": "a".repeat(find_torrent::client::MAX_JSON_RESPONSE_BYTES)}]),
+                    json!([{"ignored": "a".repeat(trova::client::MAX_JSON_RESPONSE_BYTES)}]),
                 );
                 state.gzip_searches.extend(["1".into(), "2".into()]);
                 state
@@ -387,7 +387,7 @@ async fn malformed_wire_rows_warn_without_losing_a_valid_grab_target() {
         .query("movie")
         .limit(7)
         .show(1)
-        .sort(find_torrent::models::SortOrder::Prowlarr)
+        .sort(trova::models::SortOrder::Prowlarr)
         .size(150, 40)
         .build();
     let screen = landed(&mut driver, "skipped 2 invalid release rows").await;

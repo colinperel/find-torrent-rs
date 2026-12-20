@@ -155,7 +155,7 @@ mod tests {
     use nix::sys::signal::Signal;
     use std::path::PathBuf;
 
-    const REPORT: &str = "FIND_TORRENT_OPENER_MASK_REPORT";
+    const REPORT: &str = "TROVA_OPENER_MASK_REPORT";
 
     /// Run by [`launchers_get_the_given_mask`] as a stand-in launcher.
     #[test]

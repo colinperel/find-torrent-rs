@@ -1,5 +1,5 @@
 //! Product witnesses for the fullscreen binary, not a TestBackend harness.
-//! An optional FIND_TORRENT_TUI_PTY_BIN selects a separately built binary.
+//! An optional TROVA_TUI_PTY_BIN selects a separately built binary.
 #![cfg(all(unix, feature = "readline"))]
 
 #[path = "support/server.rs"]
@@ -46,8 +46,8 @@ const NO_WAIT: Timespec = Timespec {
 const LEAVE_ALT: &str = "\x1b[?1049l";
 /// Normal pointer tracking in SGR form.
 const POINTER_ON: &str = "\x1b[?1000h\x1b[?1006h";
-const CHILD_BIN: &str = "FIND_TORRENT_PTY_CHILD_BIN";
-const CHILD_QUERY: &str = "FIND_TORRENT_PTY_CHILD_QUERY";
+const CHILD_BIN: &str = "TROVA_PTY_CHILD_BIN";
+const CHILD_QUERY: &str = "TROVA_PTY_CHILD_QUERY";
 const TITLE: &str = "Witness.Film.2024.1080p.WEB-DL";
 const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 const GUID: &str = "witness-target";
@@ -70,7 +70,7 @@ fn pty_child() {
     if let Some(query) = std::env::var_os(CHILD_QUERY) {
         command.arg(query);
     }
-    panic!("exec find-torrent: {}", command.exec());
+    panic!("exec trova: {}", command.exec());
 }
 
 struct Pty {
@@ -91,15 +91,15 @@ impl Pty {
     fn start_with_config(url: &str, query: Option<&str>, toml: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
-        fs::create_dir_all(config.join("find-torrent")).unwrap();
-        fs::write(config.join("find-torrent/config.toml"), toml).unwrap();
+        fs::create_dir_all(config.join("trova")).unwrap();
+        fs::write(config.join("trova/config.toml"), toml).unwrap();
         let media = root.path().join("media");
         let movies = media.join("Movies");
         let tv = media.join("TV Shows");
         fs::create_dir_all(&movies).unwrap();
         fs::create_dir_all(&tv).unwrap();
-        let binary = std::env::var_os("FIND_TORRENT_TUI_PTY_BIN")
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_find-torrent").into());
+        let binary = std::env::var_os("TROVA_TUI_PTY_BIN")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_trova").into());
         let binary = std::path::absolute(binary).unwrap();
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -110,9 +110,9 @@ impl Pty {
             .env("XDG_STATE_HOME", root.path().join("state"))
             .env("XDG_CACHE_HOME", root.path().join("cache"))
             .env("XDG_DATA_HOME", root.path().join("data"))
-            .env("FIND_TORRENT_MOVIES_DIR", movies)
-            .env("FIND_TORRENT_TV_DIR", tv)
-            .env("FIND_TORRENT_TVMAZE_URL", url)
+            .env("TROVA_MOVIES_DIR", movies)
+            .env("TROVA_TV_DIR", tv)
+            .env("TROVA_TVMAZE_URL", url)
             .env("PROWLARR_URL", url)
             .env("PROWLARR_API_KEY", "fixture-key")
             .env("TERM", "xterm-256color")
@@ -565,7 +565,7 @@ async fn quit_with_history_locked_elsewhere_restores_then_warns() {
     let mut tui = Pty::start_with_config(&server.url, None, "airdates = false\nhistory = true\n");
     tui.until("idle splash", |screen| screen.contains("prowlarr ok"));
     // Another session holds the history lock for the rest of this test.
-    let state = tui.root.path().join("state/find-torrent");
+    let state = tui.root.path().join("state/trova");
     fs::create_dir_all(&state).unwrap();
     let snapshot = br#"["older"]"#;
     fs::write(state.join("history"), snapshot).unwrap();

@@ -40,8 +40,8 @@ the **same credential**; set it only for a trusted endpoint.
 
 ## Example
 
-The file is `$XDG_CONFIG_HOME/find-torrent/config.toml`, by default
-`~/.config/find-torrent/config.toml`. All settings are optional. Unknown
+The file is `$XDG_CONFIG_HOME/trova/config.toml`, by default
+`~/.config/trova/config.toml`. All settings are optional. Unknown
 keys are errors. Put top-level keys before the tables.
 
 ```toml
@@ -116,7 +116,7 @@ titles with a whole YTS or YIFY token, before seeder count.
 
 ## Library and privacy
 
-`FIND_TORRENT_MOVIES_DIR` and `FIND_TORRENT_TV_DIR` override the
+`TROVA_MOVIES_DIR` and `TROVA_TV_DIR` override the
 corresponding directories, including an empty value to disable one.
 Point them at paths visible to **this client**, not necessarily the paths on
 the server. Movies match immediate `Title (Year)` folders. TV uses series
@@ -149,8 +149,8 @@ that history may not have been saved.
 Up Next caches confirmed schedule lookups in `tvmaze-cache.json` for 18
 hours. If reading the cache takes longer than two seconds, the refresh
 can still show results but skips writing them to avoid overwriting existing
-entries. Both the cache and history live under `$XDG_STATE_HOME/find-torrent/` (default
-`~/.local/state/find-torrent/`). Set `history = false` to keep query
+entries. Both the cache and history live under `$XDG_STATE_HOME/trova/` (default
+`~/.local/state/trova/`). Set `history = false` to keep query
 recall in memory only. Disabling a feature does not erase prior files.
 To clear state, close all sessions and remove the corresponding file.
 Clipboard links may contain tracker passkeys; keep them private.

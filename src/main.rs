@@ -1,5 +1,5 @@
-use find_torrent::{cli, config::HostDefaults};
 use std::process::ExitCode;
+use trova::{cli, config::HostDefaults};
 
 fn main() -> ExitCode {
     // A prompt child serves its prompt and exits here, before anything
@@ -32,14 +32,14 @@ fn main() -> ExitCode {
     code.into()
 }
 
-/// Run `program` as the fullscreen find-torrent program, which owns
+/// Run `program` as the fullscreen trova program, which owns
 /// SIGTSTP and SIGINT while fullscreen. Called on the original thread
-/// before any other starts, as [`find_torrent::tui::fullscreen::standalone`]
+/// before any other starts, as [`trova::tui::fullscreen::standalone`]
 /// requires.
 #[cfg(unix)]
 fn fullscreen<T>(program: impl FnOnce() -> T) -> T {
-    use find_torrent::tui::fullscreen::{SignalQueries, standalone};
     use readline_ffi::signals::{is_ignored, is_pending};
+    use trova::tui::fullscreen::{SignalQueries, standalone};
 
     let queries = SignalQueries {
         pending: is_pending,
@@ -48,13 +48,13 @@ fn fullscreen<T>(program: impl FnOnce() -> T) -> T {
     standalone(queries, program)
 }
 
-/// Run `program` as the find-torrent program, which owns its signal
+/// Run `program` as the trova program, which owns its signal
 /// handling and edits prompts with GNU Readline in a child of its own
 /// binary. Called on the original thread before any other starts, as
 /// [`readline_ffi::standalone`] requires.
 #[cfg(unix)]
 fn with_readline<T: Send>(program: impl FnOnce() -> T + Send) -> std::io::Result<T> {
-    use find_torrent::terminal::{Terminal, install_line_editor};
+    use trova::terminal::{Terminal, install_line_editor};
 
     let Ok(executable) = std::env::current_exe() else {
         return Ok(program());

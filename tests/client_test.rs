@@ -13,14 +13,14 @@ use axum::extract::{Path, RawQuery};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use find_torrent::client::*;
-use find_torrent::models::{IndexerRef, Release, nonnegative_int, plan_grabs};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
+use trova::client::*;
+use trova::models::{IndexerRef, Release, nonnegative_int, plan_grabs};
 use url::Url;
 
 const KEY: &str = "fake-test-key";
@@ -918,7 +918,7 @@ async fn tvmaze_accepts_a_schedule_that_keeps_making_progress() {
     .await;
     let schedule = tokio::time::timeout(
         PROMPT,
-        find_torrent::airdates::fetch_schedule(url.as_str(), "Fixture Show", false),
+        trova::airdates::fetch_schedule(url.as_str(), "Fixture Show", false),
     )
     .await
     .expect("trickling schedule never completed")
@@ -1460,7 +1460,7 @@ async fn a_host_reuses_only_twenty_idle_connections() {
     .expect("idle-pool eviction and reuse did not complete before idle expiry");
 }
 
-const PROXY_CHILD: &str = "FIND_TORRENT_TEST_PROXY_CHILD";
+const PROXY_CHILD: &str = "TROVA_TEST_PROXY_CHILD";
 
 /// Environment proxies would carry the API key to a third party.
 #[tokio::test(flavor = "multi_thread")]

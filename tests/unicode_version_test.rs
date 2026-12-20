@@ -3,9 +3,9 @@
 //! environment.
 use std::process::Command;
 
-use find_torrent::formatting::{cell_len, ellipsize};
+use trova::formatting::{cell_len, ellipsize};
 
-const EXPECTED: &str = "FIND_TORRENT_TEST_EXPECTED_ELLIPSIS";
+const EXPECTED: &str = "TROVA_TEST_EXPECTED_ELLIPSIS";
 
 #[test]
 #[ignore = "run by unicode_version_selects_rich_tables in a child process"]

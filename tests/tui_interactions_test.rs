@@ -2,9 +2,9 @@ mod tui_harness;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use crossterm::event::KeyCode;
-use find_torrent::{titles::KindFilter, tui::LinkSession};
 use serde_json::json;
 use std::{fs, time::Duration};
+use trova::{titles::KindFilter, tui::LinkSession};
 use tui_harness::{
     TuiDriver, fixtures,
     server::{FakeProwlarr, Gate},

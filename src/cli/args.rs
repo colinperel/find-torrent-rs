@@ -185,12 +185,12 @@ fn kind_parser() -> impl TypedValueParser<Value = KindFilter> {
 }
 
 const HELP_EPILOG: &str = "Examples:
-  find-torrent big buck bunny --list-only
-  find-torrent ubuntu server --include-suspect --list-only
-  find-torrent big buck bunny --grab 1
-  find-torrent arch linux --categories apps --json | jq
-  find-torrent --browse -c movies
-  find-torrent --browse -c tv -s 50 --list-only
+  trova big buck bunny --list-only
+  trova ubuntu server --include-suspect --list-only
+  trova big buck bunny --grab 1
+  trova arch linux --categories apps --json | jq
+  trova --browse -c movies
+  trova --browse -c tv -s 50 --list-only
 
 Exit codes:
   0  success (results shown, or every requested grab succeeded)
@@ -201,7 +201,7 @@ Exit codes:
 
 fn command() -> Command {
     let config_path = default_config_path().map_or_else(
-        |_| "~/.config/find-torrent/config.toml".to_owned(),
+        |_| "~/.config/trova/config.toml".to_owned(),
         |path| {
             path.to_string_lossy()
                 .chars()

@@ -1,12 +1,12 @@
 [package]
-name = "find-torrent"
-version = "0.1.0"
+name = "trova"
+version = "0.2.0"
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 publish = false
 description = "Search Prowlarr and select releases from the terminal"
-repository = "https://github.com/colinperel/find-torrent-rs"
+repository = "https://github.com/colinperel/trova"
 readme = "README.md"
 keywords = ["prowlarr", "torrent", "usenet", "cli", "tui"]
 categories = ["command-line-utilities"]
@@ -49,7 +49,7 @@ termina = { version = "=0.3.3", default-features = false, optional = true }
 
 [features]
 default = ["readline"]
-# Line editing in the find-torrent program with the system's GNU Readline
+# Line editing in the trova program with the system's GNU Readline
 # (GPL-3.0-or-later; see crates/readline-ffi/README.md). The
 # library never uses it, so a program depending on the library alone can
 # turn default features off and neither build nor link Readline.
@@ -65,7 +65,7 @@ name = "measure_rows"
 required-features = ["terminal"]
 
 [[bin]]
-name = "find-torrent"
+name = "trova"
 path = "src/main.rs"
 required-features = ["readline"]
 

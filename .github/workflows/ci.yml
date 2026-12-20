@@ -43,16 +43,16 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo build --locked --release
       - name: Exercise release CLI on loopback
-        run: FIND_TORRENT_BIN=target/release/find-torrent bash tests/cli_blackbox.sh
+        run: TROVA_BIN=target/release/trova bash tests/cli_blackbox.sh
       - name: Install into an empty prefix and exercise the installed executable
         shell: bash
         run: |
           prefix=$(mktemp -d)
           cargo install --locked --path . --root "$prefix"
-          bin="$prefix/bin/find-torrent"
+          bin="$prefix/bin/trova"
           "$bin" --version
           env -i HOME="$prefix" XDG_CONFIG_HOME="$prefix/config" "$bin" --init-config
-          FIND_TORRENT_TUI_PTY_BIN="$bin" cargo test --locked --test tui_pty_test
+          TROVA_TUI_PTY_BIN="$bin" cargo test --locked --test tui_pty_test
 
   dependencies:
     runs-on: ubuntu-latest

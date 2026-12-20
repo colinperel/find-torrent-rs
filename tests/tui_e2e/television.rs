@@ -1,8 +1,8 @@
 use super::*;
 use crossterm::event::KeyCode::Down;
-use find_torrent::airdates::local_today;
 use std::{fs, path::Path};
 use tempfile::TempDir;
+use trova::airdates::local_today;
 use tui_harness::fixtures::{make_library, visionquest_releases, visionquest_show};
 
 fn episodes(root: &Path, name: &str, owned: &[&str]) {

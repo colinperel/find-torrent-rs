@@ -36,14 +36,14 @@ const TICK: Timespec = Timespec {
     tv_sec: 0,
     tv_nsec: 20_000_000,
 };
-const SHELL: &str = "FIND_TORRENT_TERMINAL_SHELL";
+const SHELL: &str = "TROVA_TERMINAL_SHELL";
 /// Another build of the binary to run, such as the release build.
-const BINARY: &str = "FIND_TORRENT_TUI_BIN";
-const REPORT: &str = "FIND_TORRENT_TERMINAL_REPORT";
+const BINARY: &str = "TROVA_TUI_BIN";
+const REPORT: &str = "TROVA_TERMINAL_REPORT";
 /// Which of the binary's streams is on a second terminal (see [`Split`]).
-const SPLIT: &str = "FIND_TORRENT_TERMINAL_SPLIT";
+const SPLIT: &str = "TROVA_TERMINAL_SPLIT";
 /// The second terminal's path.
-const OTHER: &str = "FIND_TORRENT_TERMINAL_OTHER";
+const OTHER: &str = "TROVA_TERMINAL_OTHER";
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
 const CTRL_Q: &str = "\x11";
@@ -89,8 +89,7 @@ fn shell() {
     };
     rustix::process::setsid().unwrap();
     let background = mode.starts_with("background");
-    let binary =
-        std::env::var_os(BINARY).unwrap_or_else(|| env!("CARGO_BIN_EXE_find-torrent").into());
+    let binary = std::env::var_os(BINARY).unwrap_or_else(|| env!("CARGO_BIN_EXE_trova").into());
     let mut binary = if mode == "background" {
         // Only a shell can ignore a signal for the program without `unsafe`.
         let mut sh = Command::new("/bin/sh");
@@ -134,7 +133,7 @@ fn shell() {
         SigSet::from(NixSignal::SIGTSTP).thread_block().unwrap();
     }
     if mode.starts_with("borrowed") {
-        panic!("exec find-torrent: {}", binary.exec());
+        panic!("exec trova: {}", binary.exec());
     }
     let stdin = std::io::stdin();
     rustix::process::ioctl_tiocsctty(&stdin).unwrap();
@@ -294,9 +293,9 @@ impl Session {
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config");
-        fs::create_dir_all(config.join("find-torrent")).unwrap();
+        fs::create_dir_all(config.join("trova")).unwrap();
         fs::write(
-            config.join("find-torrent/config.toml"),
+            config.join("trova/config.toml"),
             "airdates = false\nhistory = false\n",
         )
         .unwrap();
@@ -313,8 +312,8 @@ impl Session {
             .env("XDG_STATE_HOME", root.path().join("state"))
             .env("XDG_CACHE_HOME", root.path().join("cache"))
             .env("XDG_DATA_HOME", root.path().join("data"))
-            .env("FIND_TORRENT_MOVIES_DIR", media.join("Movies"))
-            .env("FIND_TORRENT_TV_DIR", media.join("TV Shows"))
+            .env("TROVA_MOVIES_DIR", media.join("Movies"))
+            .env("TROVA_TV_DIR", media.join("TV Shows"))
             // Nothing listens on the discard port: the indexer probe fails.
             .env("PROWLARR_URL", "http://127.0.0.1:9/")
             .env("PROWLARR_API_KEY", "fixture-key")
@@ -1301,7 +1300,10 @@ fn a_resize_during_a_hard_stop_after_a_frame_waits_for_the_foreground() {
                 let mut buf = [0; 65536];
                 let n = session.master.read(&mut buf).unwrap();
                 frame.extend_from_slice(&buf[..n]);
-                let help = frame.windows(18).any(|w| w == b"Keyboard shortcuts");
+                // Match the suffix of "Keyboard shortcuts": ratatui's cell diff
+                // can skip an earlier letter if the splash wordmark behind the
+                // dialog already has the same styled glyph in that cell.
+                let help = frame.windows(9).any(|w| w == b"shortcuts");
                 if help && frame.ends_with(HIDE) {
                     break;
                 }
@@ -1781,12 +1783,12 @@ fn a_withdrawn_stop_leaves_input_after_a_paste_to_the_program() {
     assert!(session.wait().success());
 }
 
-/// The page opener starts with the signal mask find-torrent was started
+/// The page opener starts with the signal mask trova was started
 /// with, not the one it runs the interface under. Linux: the stand-in
 /// `xdg-open` reads its mask from `/proc`.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_page_opens_with_the_signal_mask_find_torrent_started_with() {
+fn a_page_opens_with_the_signal_mask_trova_started_with() {
     use axum::{Json, Router, routing::get};
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;

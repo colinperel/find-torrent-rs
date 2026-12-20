@@ -36,9 +36,9 @@ jobs:
           (
             cd "$RUNNER_TEMP/candidates"
             shasum -a 256 -c SHA256SUMS
-            tar -xzf find-torrent-*.tar.gz candidate/find-torrent
+            tar -xzf trova-*.tar.gz candidate/trova
           )
-          FIND_TORRENT_TUI_PTY_BIN="$RUNNER_TEMP/candidates/candidate/find-torrent" \
+          TROVA_TUI_PTY_BIN="$RUNNER_TEMP/candidates/candidate/trova" \
             cargo test --locked --test tui_pty_test
       - name: Keep private review files for three days
         if: github.event.repository.private

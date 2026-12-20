@@ -2,8 +2,8 @@
 mod tui_harness;
 
 use crossterm::event::KeyCode::{Down, Enter, Esc, Tab, Up};
-use find_torrent::{models::ProtocolFilter, titles::KindFilter};
 use std::{fs, time::Duration};
+use trova::{models::ProtocolFilter, titles::KindFilter};
 use tui_harness::{
     TuiDriver, fixtures,
     server::{FakeProwlarr, Gate},
@@ -46,9 +46,7 @@ async fn heading_distinguishes_title_preference_from_explicit_quality() {
     assert_shows(&screen, &["s title match + quality"]);
     assert!(screen.find("Movie.2012").unwrap() < screen.find("Flagged.Film").unwrap());
     assert_eq!(fake.search_queries(), ["Movie (2012)"]);
-    let mut explicit = setup()
-        .sort(find_torrent::models::SortOrder::Quality)
-        .build();
+    let mut explicit = setup().sort(trova::models::SortOrder::Quality).build();
     let screen = explicit.wait_loaded().await;
     assert_shows(&screen, &["s quality"]);
     assert!(screen.find("Flagged.Film").unwrap() < screen.find("Movie.2012").unwrap());
@@ -395,7 +393,7 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
     driver.press_char('q');
     drop(driver);
     assert_eq!(
-        find_torrent::tui::QueryHistory::load(&path)
+        trova::tui::QueryHistory::load(&path)
             .unwrap()
             .entries()
             .last()
@@ -410,11 +408,11 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
 
 #[tokio::test]
 async fn simultaneous_sessions_sharing_state_both_persist_in_recency_order() {
-    use find_torrent::tui::QueryHistory;
+    use trova::tui::QueryHistory;
 
     let fake = FakeProwlarr::start().await;
     let state = tempfile::tempdir().unwrap();
-    let path = state.path().join("find-torrent/history");
+    let path = state.path().join("trova/history");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, br#"["older"]"#).unwrap();
     let mut a = TuiDriver::builder(&fake.url).history(path.clone()).build();
@@ -787,11 +785,11 @@ async fn kind_and_resolution_prefs_belong_to_the_mode_and_survive_new_queries() 
 
 #[tokio::test]
 async fn config_defaults_and_cli_overrides_reach_the_launch_filters_and_rows() {
-    use find_torrent::config::{HostDefaults, load_settings_with_env};
+    use trova::config::{HostDefaults, load_settings_with_env};
 
     let fake = FakeProwlarr::start().await;
     let temp = tempfile::tempdir().unwrap();
-    let config = temp.path().join("find-torrent");
+    let config = temp.path().join("trova");
     fs::create_dir(&config).unwrap();
     let path = config.join("config.toml");
     let env = [
@@ -1001,7 +999,7 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
 
 #[tokio::test]
 async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
-    use find_torrent::tui::QueryHistory;
+    use trova::tui::QueryHistory;
 
     let fake = FakeProwlarr::start().await;
     let temp = tempfile::tempdir().unwrap();
@@ -1044,7 +1042,7 @@ async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
 
 #[tokio::test]
 async fn compact_results_and_filters_advertise_the_current_focus() {
-    use find_torrent::tui::LinkSession;
+    use trova::tui::LinkSession;
 
     let fake = FakeProwlarr::start().await;
     for no_color in [false, true] {

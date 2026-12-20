@@ -1,9 +1,9 @@
 #[path = "domain/ranking.rs"]
 mod ranking;
 
-use find_torrent::client::{parse_indexer_payload, parse_search_payload};
-use find_torrent::{datetime::parse_date, formatting::*, models::*};
 use serde_json::{Value, json};
+use trova::client::{parse_indexer_payload, parse_search_payload};
+use trova::{datetime::parse_date, formatting::*, models::*};
 
 fn release(v: Value) -> Release {
     Release::from_payload(&v).unwrap()

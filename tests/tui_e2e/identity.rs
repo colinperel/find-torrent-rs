@@ -1,5 +1,5 @@
 use super::*;
-use find_torrent::models::SortOrder;
+use trova::models::SortOrder;
 
 fn film(indexer: u64, title: &str, guid: &str, hash: Option<&str>, seeders: u64) -> Value {
     json!({"title":title,"indexerId":indexer,"protocol":"torrent","guid":guid,"infoHash":hash,"seeders":seeders})

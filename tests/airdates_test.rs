@@ -10,11 +10,11 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use find_torrent::airdates::{AirdatesError, Episode, fetch_optional_schedule, fetch_schedule};
-use find_torrent::library::{EpisodeIndex, LibraryScan, episode_progress};
 use serde_json::{Value, json};
 use server::Server;
 use time::Date;
+use trova::airdates::{AirdatesError, Episode, fetch_optional_schedule, fetch_schedule};
+use trova::library::{EpisodeIndex, LibraryScan, episode_progress};
 
 async fn fixture(f: impl Fn(Request) -> Response + Clone + Send + Sync + 'static) -> Server {
     let serve = move |r: Request| std::future::ready(f(r));
@@ -271,7 +271,7 @@ async fn wide_schedule_orders_progress_and_does_not_expand_title_or_file_markers
     );
 
     let library = Arc::new(LibraryScan::new(None, Some(index)));
-    let mut cache = find_torrent::formatting::StatusCache::default();
+    let mut cache = trova::formatting::StatusCache::default();
     let status = cache.render(&library, Some(&schedule), today, 240).unwrap();
     assert_eq!(
         &*status,

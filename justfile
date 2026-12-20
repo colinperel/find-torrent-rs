@@ -25,4 +25,4 @@ cli:
     bash tests/cli_blackbox.sh
 
 cli-release: build
-    FIND_TORRENT_BIN=target/release/find-torrent bash tests/cli_blackbox.sh
+    TROVA_BIN=target/release/trova bash tests/cli_blackbox.sh

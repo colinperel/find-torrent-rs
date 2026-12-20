@@ -5,12 +5,15 @@ mod quality_labels;
 mod title_cuts;
 mod tui_harness;
 
-use find_torrent::client::{GrabError, GrabOutcome};
-use find_torrent::tui::{
+use ratatui::{style::Style, text::Line};
+use serde_json::json;
+use std::{fs, sync::mpsc, time::Duration};
+use trova::client::{GrabError, GrabOutcome};
+use trova::tui::{
     ColumnLayout, GrabBatch, LayoutInputs, ResultRow, RowModel, SearchOutcome, SearchRequest,
     TuiWidth, compute_layout, grab_report_lines, grab_result_line, hanging_indent,
 };
-use find_torrent::{
+use trova::{
     formatting::cell_len,
     models::{ProtocolFilter, Release, SortOrder},
     titles::KindFilter,
@@ -19,9 +22,6 @@ use find_torrent::{
         TuiFilters, copy_link, cycle_next, fit, info_link, shared_title_prefix, title_cell,
     },
 };
-use ratatui::{style::Style, text::Line};
-use serde_json::json;
-use std::{fs, sync::mpsc, time::Duration};
 
 fn plain(line: Line<'_>) -> String {
     line.spans
@@ -695,7 +695,7 @@ fn batch_snapshots_keep_sending_separate_from_sent_and_dropped() {
 async fn link_actions_emit_exact_osc52_in_local_ssh_and_tmux_sessions() {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use crossterm::event::KeyCode::Enter;
-    use find_torrent::tui::LinkSession;
+    use trova::tui::LinkSession;
     use tui_harness::{TuiDriver, server::FakeProwlarr};
 
     fn expected_osc(link: &str, wrapped: bool) -> Vec<u8> {

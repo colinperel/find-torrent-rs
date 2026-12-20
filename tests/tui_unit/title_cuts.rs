@@ -468,8 +468,8 @@ fn title_cuts_keep_logical_tokens_whole() {
 
 #[test]
 fn title_cut_invariants_hold_at_every_width_in_both_quality_modes() {
-    use find_torrent::titles::release_token_spans;
-    use find_torrent::tui::TuiWidth;
+    use trova::titles::release_token_spans;
+    use trova::tui::TuiWidth;
 
     fn words(text: &str) -> impl Iterator<Item = &str> {
         text.split(|c: char| c.is_whitespace() || "._…()[]{}-".contains(c))
@@ -604,7 +604,7 @@ fn removing_quality_keeps_film_decimals_and_release_groups_without_orphans() {
 }
 
 fn assert_cut(title: &str, width: usize, quality: bool, expected: &str) {
-    use find_torrent::tui::TuiWidth;
+    use trova::tui::TuiWidth;
     let shown = plain(title_cell(
         title,
         "",

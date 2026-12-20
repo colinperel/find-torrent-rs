@@ -71,9 +71,9 @@ def build(source, work, binary, sysroot):
     stage = work / "stage"
     run("make", "install", f"DESTDIR={stage}", "SHLIB_LIBS=-lcurses", cwd=lib,
         stdout=subprocess.DEVNULL)
-    mappings = [f"{work}=build", f"{source}=find-torrent", f"{sysroot}=toolchain"]
+    mappings = [f"{work}=build", f"{source}=trova", f"{sysroot}=toolchain"]
     env = dict(os.environ, CARGO_HOME=str(work / "empty-cargo"),
-               FIND_TORRENT_READLINE_PREFIX=str(stage) + prefix,
+               TROVA_READLINE_PREFIX=str(stage) + prefix,
                CARGO_ENCODED_RUSTFLAGS="\x1f".join(f"--remap-path-prefix={m}" for m in mappings),
                CFLAGS=" ".join(f"-ffile-prefix-map={m}" for m in mappings))
     # Direct toolchain binaries bypass rustup. Restore its library search path
@@ -82,12 +82,12 @@ def build(source, work, binary, sysroot):
     target = work / "target"
     run("cargo", "build", "--quiet", "--release", "--frozen", "--target-dir", target,
         cwd=source, env=env)
-    shutil.copy(target / "release/find-torrent", binary)
+    shutil.copy(target / "release/trova", binary)
 
 
 def privacy(data, *roots):
     markers = (b"/Users/", b"/home/", b"/var/folders/", b"/private/tmp/", b"/.cargo/registry/",
-               b"/tmp/ft-candidate-", *(os.fsencode(p) + b"/" for p in roots))
+               b"/tmp/trova-candidate-", *(os.fsencode(p) + b"/" for p in roots))
     if any(marker in data for marker in markers):
         sys.exit("Private path in final candidate; inspect locally, do not distribute")
 
@@ -119,7 +119,7 @@ def libraries(binary):
 
 
 def smoke(binary, source, version):
-    if output(binary, "--version") != f"find-torrent {version}":
+    if output(binary, "--version") != f"trova {version}":
         sys.exit("Unexpected packaged version")
     log = Path(os.environ["HOME"]) / "requests"
     log.write_text("")
@@ -129,7 +129,7 @@ def smoke(binary, source, version):
         try:
             url = f"http://127.0.0.1:{int(server.stdout.readline())}"
             env = dict(os.environ, PROWLARR_URL=url, PROWLARR_API_KEY="synthetic",
-                       FIND_TORRENT_TVMAZE_URL=f"{url}/tvmaze")
+                       TROVA_TVMAZE_URL=f"{url}/tvmaze")
             run(binary, "usable-duplicate", "--grab", "all", "--yes", env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=30)
             if log.read_text().count("POSTVAL") != 2:
@@ -177,7 +177,7 @@ def inventory(source, target):
     rows = ["crate\tversion\tnormal/build\tdeclared\tchosen\tnotices (under source/vendor)"]
     for package in metadata["packages"]:
         name, version = package["name"], package["version"]
-        if name == "find-torrent":
+        if name == "trova":
             app_version = version
         if package["source"] is None:
             continue
@@ -231,7 +231,7 @@ def package(work, destination, sysroot, home):
     shutil.copy(source / "LICENSE", bundle)
     shutil.copy(source / "docs/binaries.md", bundle / "README.md")
     shutil.copy(sysroot / "share/doc/rust/COPYRIGHT-library.html", bundle)
-    binary = bundle / "find-torrent"
+    binary = bundle / "trova"
     build(source, work, binary, sysroot)
     privacy(binary.read_bytes(), ROOT, work, home, sysroot)
     provenance = dict(commit=commit, version=version, target=target, rustc=output("rustc", "-vV"),
@@ -241,7 +241,7 @@ def package(work, destination, sysroot, home):
     report = json.dumps(provenance, indent=2) + "\n"
     privacy(report.encode(), ROOT, work, home)
     (bundle / "provenance.json").write_text(report)
-    name = f"find-torrent-{version}-{target}-{commit[:12]}"
+    name = f"trova-{version}-{target}-{commit[:12]}"
     path = work / f"{name}.tar.gz"
     archive(bundle, path, timestamp)
     extracted = work / "test"
@@ -276,7 +276,7 @@ def main():
     sysroot = Path(output("rustc", "--print", "sysroot"))
     if output("rustc", "--version").split()[1] != RUST:
         sys.exit(f"Select official Rust {RUST}")
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ft-candidate-") as directory:
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="trova-candidate-") as directory:
         work = Path(directory).resolve()
         path = f"{sysroot}/bin:{os.environ['PATH']}"
         limits = {k: os.environ[k] for k in ("CARGO_BUILD_JOBS", "RUST_TEST_THREADS") if k in os.environ}

@@ -1,6 +1,6 @@
 # readline-ffi
 
-A binding to the installed GNU Readline 8 for find-torrent's
+A binding to the installed GNU Readline 8 for trova's
 selection and confirmation prompts. It is the only crate in the workspace
 that uses `unsafe`; the application crate forbids it. The design and safety
 rules are at the top of `src/lib.rs`. Its `signals` module also answers two
@@ -98,7 +98,7 @@ child; the program's state is untouched.
   when it calls `standalone`) keeps its stop pending until it unblocks
   it, and one that ignores SIGTSTP is not stopped. The program's threads
   must not unblock SIGTSTP, and a process they start inherits it blocked
-  (find-torrent starts none but the prompt child, which unblocks every
+  (trova starts none but the prompt child, which unblocks every
   signal). Only Linux and macOS are supported. The
   child ignores these signals unless the
   program relays them, so a keyboard signal, which reaches both
@@ -157,19 +157,19 @@ From libc: process, signal, terminal, and stream calls (`poll`, `read`,
 
 ## Building
 
-The crate is an optional dependency of find-torrent, behind the default
-`readline` feature, and only the `find-torrent` binary uses it. A program
-using the find-torrent library never links Readline. With default
+The crate is an optional dependency of trova, behind the default
+`readline` feature, and only the `trova` binary uses it. A program
+using the trova library never links Readline. With default
 features it still builds this crate, so it needs Readline's headers to
 build; `default-features = false` drops the crate entirely. A terminal
 prompt then needs a line editor installed through
-`find_torrent::terminal::install_line_editor`, or it fails with
+`trova::terminal::install_line_editor`, or it fails with
 `Unsupported`; prompts off a terminal need none.
 
 The build script links the system's GNU Readline dynamically. It looks, in
 order, at:
 
-1. `FIND_TORRENT_READLINE_PREFIX`, a prefix holding
+1. `TROVA_READLINE_PREFIX`, a prefix holding
    `include/readline/readline.h` and `lib/libreadline.*`;
 2. `pkg-config readline` (or the program in `PKG_CONFIG`);
 3. the Homebrew keg (`/opt/homebrew/opt/readline`, then
@@ -185,7 +185,7 @@ stay installed where the binary runs. Check with `otool -L` (macOS) or
 ## License
 
 GNU Readline is licensed under the GNU General Public License, version 3
-or later. This binding and the original find-torrent code are licensed
+or later. This binding and the original trova code are licensed
 under [GPL-3.0-or-later](../../LICENSE). Before distributing linked
 binaries, see the [corresponding source checklist](../../docs/release-readiness.md).
 The crate is not published to a registry (`publish = false`).

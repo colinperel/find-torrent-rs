@@ -5,7 +5,7 @@ edition = "2024"
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "GNU Readline 8 line editing for find-torrent's prompts, one child process per prompt"
+description = "GNU Readline 8 line editing for trova's prompts, one child process per prompt"
 links = "readline"
 build = "build.rs"
 

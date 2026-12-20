@@ -1,8 +1,8 @@
 mod tui_harness;
 
 use crossterm::event::KeyCode;
-use find_torrent::{formatting::cell_len, models::ProtocolFilter, titles::KindFilter};
 use ratatui::style::{Color, Modifier};
+use trova::{formatting::cell_len, models::ProtocolFilter, titles::KindFilter};
 use tui_harness::{
     TuiDriver, fixtures,
     server::{FakeProwlarr, Gate},

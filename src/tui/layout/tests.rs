@@ -28,7 +28,7 @@ fn view<'a>(body: Body<'a>, hints: &'a [Hint<'a>]) -> View<'a> {
         dropdown: None,
         focus: Focus::Results,
         body,
-        header: Line::raw("find-torrent"),
+        header: Line::raw("trova"),
         chips: Line::default(),
         show_status: Line::default(),
         summary: Line::default(),
@@ -229,15 +229,14 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
     .unwrap();
     assert!(row(term.backend().buffer(), 1).contains("/  Search indexers — Enter runs it"));
     let splash = term.backend().buffer();
-    assert_eq!(row(splash, 3).trim(), "██████   ██████");
-    assert_eq!(row(splash, 4).trim(), "██         ██      find-torrent");
+    assert_eq!(row(splash, 3).trim(), "████          ████");
+    assert_eq!(row(splash, 4).trim(), "██    ██████    ██   trova");
     assert_eq!(
         row(splash, 5).trim(),
-        "█████      ██      search prowlarr · pick releases · hand them back"
+        "██           search prowlarr · pick releases · hand them back"
     );
-    for y in [6, 7] {
-        assert_eq!(row(splash, y).trim(), "██         ██");
-    }
+    assert_eq!(row(splash, 6).trim(), "██      ██      ██");
+    assert_eq!(row(splash, 7).trim(), "████          ████");
     assert_eq!(
         row(splash, 9).trim(),
         "✓ prowlarr ok · 2 indexers · library scanning…"

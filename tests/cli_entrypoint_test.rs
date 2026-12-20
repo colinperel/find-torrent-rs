@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 fn run(root: &TempDir, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+    Command::new(env!("CARGO_BIN_EXE_trova"))
         .env_clear()
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("percent%config"))
@@ -27,15 +27,15 @@ fn help_and_version_keep_their_layout_and_never_read_settings() {
     assert!(help.status.success());
     assert!(help.stderr.is_empty());
     let help = String::from_utf8(help.stdout).unwrap();
-    let config = root.path().join("percent%config/find-torrent/config.toml");
+    let config = root.path().join("percent%config/trova/config.toml");
     assert!(help.contains(config.to_str().unwrap()));
-    assert!(help.contains("Examples:\n  find-torrent big buck bunny --list-only"));
+    assert!(help.contains("Examples:\n  trova big buck bunny --list-only"));
     assert!(help.contains("Exit codes:\n  0  success"));
     let version = run(&root, &["--version"]);
     assert!(version.status.success() && version.stderr.is_empty());
     assert_eq!(
         version.stdout,
-        format!("find-torrent {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+        format!("trova {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
     );
 }
 
@@ -122,13 +122,13 @@ async fn server_with_releases(releases: Value) -> server::Server {
 }
 
 fn search_command(root: &TempDir, fake: &server::Server) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_find-torrent"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_trova"));
     cmd.env_clear()
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))
         .env("PROWLARR_API_KEY", "fixture-key")
         .env("PROWLARR_URL", &fake.url)
-        .env("FIND_TORRENT_TVMAZE_URL", &fake.url)
+        .env("TROVA_TVMAZE_URL", &fake.url)
         .arg("--no-color")
         .stdin(Stdio::null());
     cmd
@@ -297,7 +297,7 @@ async fn displayed_bounds_and_missing_or_disabled_airdates_are_not_lookup_failur
     );
     for enabled in [true, false] {
         if !enabled {
-            let dir = root.path().join("config/find-torrent");
+            let dir = root.path().join("config/trova");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("config.toml"), "airdates = false\n").unwrap();
         }
@@ -325,7 +325,7 @@ async fn search_and_scan_warnings_reach_the_terminal_before_the_first_result() {
     let stream = std::fs::File::create(&merged).unwrap();
     let mut cmd = search_command(&root, &fake);
     cmd.args(["example", "--list-only"])
-        .env("FIND_TORRENT_MOVIES_DIR", root.path().join("missing"))
+        .env("TROVA_MOVIES_DIR", root.path().join("missing"))
         .stdout(stream.try_clone().unwrap())
         .stderr(stream);
     let status = tokio::task::spawn_blocking(move || cmd.status())
@@ -414,11 +414,11 @@ fn init_config_creates_private_starter_and_refuses_overwrite() {
     assert!(first.status.success(), "{first:?}");
     assert!(first.stderr.is_empty());
     let stdout = String::from_utf8(first.stdout).unwrap();
-    let config = root.path().join("percent%config/find-torrent/config.toml");
+    let config = root.path().join("percent%config/trova/config.toml");
     assert!(stdout.contains(config.to_str().unwrap()), "{stdout}");
     assert!(stdout.contains("PROWLARR_API_KEY"), "{stdout}");
     assert!(stdout.contains("PROWLARR_CONFIG_XML"), "{stdout}");
-    assert!(stdout.contains("find-torrent --doctor"), "{stdout}");
+    assert!(stdout.contains("trova --doctor"), "{stdout}");
     assert!(config.is_file());
     let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
@@ -474,8 +474,8 @@ async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvm
 
     let mut cmd = search_command(&root, &fake);
     cmd.args(["--doctor"])
-        .env("FIND_TORRENT_MOVIES_DIR", &movies)
-        .env("FIND_TORRENT_TV_DIR", &missing_tv);
+        .env("TROVA_MOVIES_DIR", &movies)
+        .env("TROVA_TV_DIR", &missing_tv);
     let output = tokio::task::spawn_blocking(move || cmd.output())
         .await
         .unwrap()
@@ -519,7 +519,7 @@ async fn doctor_checks_connectivity_library_and_terminal_without_search_grab_tvm
 #[test]
 fn doctor_transport_failure_omits_origin_on_both_stdout_and_stderr() {
     let root = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+    let output = Command::new(env!("CARGO_BIN_EXE_trova"))
         .env_clear()
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))
@@ -550,7 +550,7 @@ fn doctor_config_errors_never_echo_private_paths_urls_or_keys() {
     let bad_url = "https://private-prowlarr.example.invalid/secret-path?token=abc";
     let bad_key = "secret\tkey-value";
 
-    let xml_err = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+    let xml_err = Command::new(env!("CARGO_BIN_EXE_trova"))
         .env_clear()
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))
@@ -572,7 +572,7 @@ fn doctor_config_errors_never_echo_private_paths_urls_or_keys() {
         "{xml_text}"
     );
 
-    let url_err = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+    let url_err = Command::new(env!("CARGO_BIN_EXE_trova"))
         .env_clear()
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))
@@ -596,7 +596,7 @@ fn doctor_config_errors_never_echo_private_paths_urls_or_keys() {
     );
     assert!(!url_text.contains("secret-path"), "{url_text}");
 
-    let key_err = Command::new(env!("CARGO_BIN_EXE_find-torrent"))
+    let key_err = Command::new(env!("CARGO_BIN_EXE_trova"))
         .env_clear()
         .env("HOME", root.path())
         .env("XDG_CONFIG_HOME", root.path().join("config"))

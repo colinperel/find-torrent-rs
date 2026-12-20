@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# find-torrent, exercised as a black box against a FAKE Prowlarr.
+# trova, exercised as a black box against a FAKE Prowlarr.
 #
 # The script is tested end-to-end over real HTTP rather than by importing its
 # functions: the parts that break in practice are the request shape, the JSON
@@ -17,11 +17,11 @@ set -uo pipefail
 if [[ $# -eq 0 ]]; then
   exec env -i PATH="${PATH}" LC_ALL=C.UTF-8 \
     bash --noprofile --norc "${BASH_SOURCE[0]}" --isolated \
-    "${FIND_TORRENT_BIN:-}" "${CARGO_HOME:-${HOME:-/nonexistent}/.cargo}" \
+    "${TROVA_BIN:-}" "${CARGO_HOME:-${HOME:-/nonexistent}/.cargo}" \
     "${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}"
 fi
 if [[ $# -ne 4 || $1 != --isolated ]]; then
-  printf 'Run with bash tests/cli_blackbox.sh; override via FIND_TORRENT_BIN.\n' >&2
+  printf 'Run with bash tests/cli_blackbox.sh; override via TROVA_BIN.\n' >&2
   exit 1
 fi
 
@@ -49,12 +49,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-WORK="$(mktemp -d /tmp/find-torrent.XXXXXXXX)" || exit 1
+WORK="$(mktemp -d /tmp/trova.XXXXXXXX)" || exit 1
 
 # Native dependencies can embed the target-dir spelling in the binary.
 # Keep that spelling for Cargo's layout, but follow executable symlinks and
 # fall back to the resolved path if a directory alias hides the layout.
-SCRIPT="$(python3 - "${2:-${REPO_ROOT}/target/debug/find-torrent}" <<'PY'
+SCRIPT="$(python3 - "${2:-${REPO_ROOT}/target/debug/trova}" <<'PY'
 import sys
 from pathlib import Path
 
@@ -64,7 +64,7 @@ print(resolved if supplied.is_symlink() or supplied.parts[-2:] != resolved.parts
 PY
 )" || exit 1
 if [[ ! -f ${SCRIPT} || ! -x ${SCRIPT} ]]; then
-  printf 'Not an executable find-torrent binary: %s\n' "${SCRIPT}" >&2
+  printf 'Not an executable trova binary: %s\n' "${SCRIPT}" >&2
   exit 1
 fi
 
@@ -73,9 +73,9 @@ fi
 # dependency source paths in the binary, so relocating it changes the bytes.
 export HOME="${WORK}/home" XDG_CONFIG_HOME="${WORK}/xdg" XDG_STATE_HOME="${WORK}/state"
 export XDG_DATA_HOME="${WORK}/data" XDG_CACHE_HOME="${WORK}/cache" TMPDIR="${WORK}/tmp"
-export FIND_TORRENT_MOVIES_DIR="${WORK}/hermetic-library" FIND_TORRENT_TV_DIR="${WORK}/hermetic-tv"
+export TROVA_MOVIES_DIR="${WORK}/hermetic-library" TROVA_TV_DIR="${WORK}/hermetic-tv"
 mkdir -p "${HOME}" "${XDG_CONFIG_HOME}" "${XDG_STATE_HOME}" "${XDG_DATA_HOME}" \
-  "${XDG_CACHE_HOME}" "${TMPDIR}" "${FIND_TORRENT_MOVIES_DIR}" "${FIND_TORRENT_TV_DIR}" || exit 1
+  "${XDG_CACHE_HOME}" "${TMPDIR}" "${TROVA_MOVIES_DIR}" "${TROVA_TV_DIR}" || exit 1
 CARGO_CACHE="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).absolute())' "$3")" || exit 1
 RUST_TOOLCHAINS="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).absolute())' "$4")" || exit 1
 REQLOG="${WORK}/requests.log"
@@ -129,7 +129,7 @@ start_fake() {
     if curl -q --noproxy '*' -fs -m 2 -o /dev/null "http://127.0.0.1:${PORT}/api/v1/search?query=probe"; then
       # Even a misconfigured invocation can only reach the fake services.
       export PROWLARR_URL="http://127.0.0.1:${PORT}"
-      export FIND_TORRENT_TVMAZE_URL="${PROWLARR_URL}/tvmaze"
+      export TROVA_TVMAZE_URL="${PROWLARR_URL}/tvmaze"
       # Clear the log after readiness: the probe is a real request and would
       # otherwise be the first entry in a log the assertions treat as pristine.
       : > "${REQLOG}"
@@ -143,7 +143,7 @@ start_fake() {
 
 run_ft() {
   PROWLARR_URL="http://127.0.0.1:${PORT}${TEST_SERVER_BASE:-}" PROWLARR_API_KEY="testkey123" \
-    FIND_TORRENT_TVMAZE_URL="http://127.0.0.1:${PORT}/tvmaze" \
+    TROVA_TVMAZE_URL="http://127.0.0.1:${PORT}/tvmaze" \
     "${SCRIPT}" "$@" > "${WORK}/out" 2> "${WORK}/err"
 }
 
@@ -166,7 +166,7 @@ from pathlib import Path
 metadata = json.loads(Path(sys.argv[1]).read_text())
 root = Path(sys.argv[2])
 (package,) = [p for p in metadata["packages"]
-              if Path(p["manifest_path"]) == root / "Cargo.toml" and p["name"] == "find-torrent"]
+              if Path(p["manifest_path"]) == root / "Cargo.toml" and p["name"] == "trova"]
 assert Path(metadata["workspace_root"]) == root
 assert any(t["kind"] == ["lib"] and Path(t["src_path"]) == root / "src/lib.rs" for t in package["targets"])
 print(package["version"])
@@ -183,8 +183,8 @@ verify_cargo_origin() {
   # as distinct from a standalone copy placed in a similarly named directory.
   if [[ -f ${SCRIPT}.d ]]; then
     case ${SCRIPT} in
-      */debug/find-torrent) artifact_root="${SCRIPT%/debug/find-torrent}" ;;
-      */release/find-torrent) artifact_root="${SCRIPT%/release/find-torrent}"; profiles=(release dev) ;;
+      */debug/trova) artifact_root="${SCRIPT%/debug/trova}" ;;
+      */release/trova) artifact_root="${SCRIPT%/release/trova}"; profiles=(release dev) ;;
     esac
   fi
   # Preserve the supplied bytes before Cargo potentially replaces a stale
@@ -193,8 +193,8 @@ verify_cargo_origin() {
   for profile in "${profiles[@]}"; do
     directory="${profile}"
     if [[ ${profile} == dev ]]; then directory=debug; fi
-    [[ -x ${artifact_root}/${directory}/find-torrent ]] || continue
-    run_cargo build --package find-torrent --bin find-torrent --profile "${profile}" \
+    [[ -x ${artifact_root}/${directory}/trova ]] || continue
+    run_cargo build --package trova --bin trova --profile "${profile}" \
       --target-dir "${artifact_root}" --message-format=json > "${WORK}/artifacts" || continue
     artifact="$(python3 - "${WORK}/artifacts" "${PACKAGE_ID}" "${REPO_ROOT}/src/main.rs" <<'PY'
 import json
@@ -215,7 +215,7 @@ PY
 
 run_cargo_test() {
   local target="$1" name="$2"
-  run_cargo test --package find-torrent --color never "${target}" "${name}" -- --exact \
+  run_cargo test --package trova --color never "${target}" "${name}" -- --exact \
     > "${WORK}/cargo-test" 2>&1 &&
     grep -Fxq "test ${name} ... ok" "${WORK}/cargo-test" &&
     grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;' "${WORK}/cargo-test"
@@ -646,10 +646,10 @@ assert "no tty and no --yes: grabs NOTHING" bash -c "! grep -q '^POST	' '${REQLO
 
 # ── Config errors: exit 2, and never read a world-readable key ───────────
 # XDG_CONFIG_HOME is honoured by the script, so these run against a throwaway
-# config dir and never touch the real ~/.config/find-torrent.
+# config dir and never touch the real ~/.config/trova.
 FAKEHOME="${WORK}/xdg"
-mkdir -p "${FAKEHOME}/find-torrent"
-CFG="${FAKEHOME}/find-torrent/config.toml"
+mkdir -p "${FAKEHOME}/trova"
+CFG="${FAKEHOME}/trova/config.toml"
 
 # History is a strict TOML boolean, accepted by both front ends without
 # changing non-TUI searches. Strings and integers must not coerce to booleans.
@@ -914,9 +914,9 @@ assert "--tui refuses --grab" bash -c "[[ ${rc} -eq 2 ]]"
 # ── --version ────────────────────────────────────────────────────────────
 run_ft --version </dev/null; rc=$?
 assert "--version exits 0 and names the tool" \
-  bash -c "[[ ${rc} -eq 0 ]] && grep -q 'find-torrent' '${WORK}/out'"
+  bash -c "[[ ${rc} -eq 0 ]] && grep -q 'trova' '${WORK}/out'"
 assert "--version reports the Cargo package version" \
-  bash -c "[[ ${rc} -eq 0 ]] && grep -Fxq 'find-torrent ${EXPECTED_VERSION}' '${WORK}/out'"
+  bash -c "[[ ${rc} -eq 0 ]] && grep -Fxq 'trova ${EXPECTED_VERSION}' '${WORK}/out'"
 
 # ── NO_COLOR spec: only a NON-EMPTY value disables color ─────────────────
 # Needs a pty plus a color-capable TERM: piped output is colorless anyway,
@@ -1095,7 +1095,7 @@ mkdir -p "${LIBFIX}/Movie (2012)" "${LIBFIX}/Unrelated Film (1999)" \
 touch "${LIBFIX}/Stray File (2012)"
 
 start_fake
-FIND_TORRENT_MOVIES_DIR="${LIBFIX}" run_ft "movie" --show 10 </dev/null; rc=$?
+TROVA_MOVIES_DIR="${LIBFIX}" run_ft "movie" --show 10 </dev/null; rc=$?
 assert "library: a flagged listing still exits 0" bash -c "[[ ${rc} -eq 0 ]]"
 assert "library: the In lib column appears" grep -q "In lib" "${WORK}/out"
 assert "library: the summary counts the matches" \
@@ -1103,7 +1103,7 @@ assert "library: the summary counts the matches" \
 assert "library: 2 films indexed (plain file and yearless folder excluded)" \
   bash -c "grep -q 'library 2 films' '${WORK}/out'"
 
-FIND_TORRENT_MOVIES_DIR="${LIBFIX}" run_ft "movie" --json --show 10 </dev/null
+TROVA_MOVIES_DIR="${LIBFIX}" run_ft "movie" --json --show 10 </dev/null
 assert "library: --json flags a matching release with its folder name" \
   bash -c "python3 -c \"
 import json, sys
@@ -1120,14 +1120,14 @@ sys.exit(0 if not row['inLibrary'] and row['libraryMatch'] is None else 1)\" '${
 # Shared TOML config applies only when the matching environment variable or
 # CLI flag is absent. Give this fixture its own XDG root, with no API key.
 DEFAULTS_XDG="${WORK}/shared-config"
-mkdir -p "${DEFAULTS_XDG}/find-torrent"
-DEFAULTS_CFG="${DEFAULTS_XDG}/find-torrent/config.toml"
+mkdir -p "${DEFAULTS_XDG}/trova"
+DEFAULTS_CFG="${DEFAULTS_XDG}/trova/config.toml"
 printf '%s\n' '[library]' "movies_dir = \"${LIBFIX}\"" "tv_dir = \"${WORK}/absent-tv\"" \
   '[defaults]' 'min_seeders = 90' 'max_size = "2G"' 'resolution = ["720p"]' \
   'categories = ["movies"]' > "${DEFAULTS_CFG}"
 chmod 644 "${DEFAULTS_CFG}"
 : > "${REQLOG}"
-env -u FIND_TORRENT_MOVIES_DIR -u FIND_TORRENT_TV_DIR \
+env -u TROVA_MOVIES_DIR -u TROVA_TV_DIR \
   XDG_CONFIG_HOME="${DEFAULTS_XDG}" \
   PROWLARR_URL="http://127.0.0.1:${PORT}" PROWLARR_API_KEY="testkey123" \
   "${SCRIPT}" movie --json > "${WORK}/out" 2> "${WORK}/err" </dev/null
@@ -1138,7 +1138,7 @@ assert "config: CLI sends TOML categories and warns on a missing TOML root" \
 
 : > "${REQLOG}"
 XDG_CONFIG_HOME="${DEFAULTS_XDG}" \
-  FIND_TORRENT_MOVIES_DIR="${WORK}/hermetic-library" FIND_TORRENT_TV_DIR="" \
+  TROVA_MOVIES_DIR="${WORK}/hermetic-library" TROVA_TV_DIR="" \
   run_ft movie --json -s 0 -S 4G --resolution 1080p -c tv </dev/null
 assert "config: CLI flags override TOML filters, and env overrides the TOML movie root" \
   python3 -c 'import json,sys; rows={r["title"]: r for r in json.load(open(sys.argv[1]))}; assert rows["Movie.2012.1080p.GOOD"]["libraryMatch"] is None; assert "Movie.2012.720p.SECOND" not in rows' "${WORK}/out"
@@ -1158,14 +1158,14 @@ assert "config: invalid defaults fail closed with exit 2 even if a CLI flag woul
 for fixture in "Mov (2012)" "Movie (2019)" "GOOD (2012)"; do
   rm -rf "${WORK}/library-neg"
   mkdir -p "${WORK}/library-neg/${fixture}"
-  FIND_TORRENT_MOVIES_DIR="${WORK}/library-neg" run_ft "movie" --show 10 </dev/null
+  TROVA_MOVIES_DIR="${WORK}/library-neg" run_ft "movie" --show 10 </dev/null
   assert "library: '${fixture}' does not falsely flag Movie.2012.*" \
     bash -c "! grep -q 'already in library' '${WORK}/out'"
 done
 
 # An EXPLICITLY configured missing dir warns (a typo'd path must not silently
 # disable the check), but stays non-fatal — the search is the job.
-FIND_TORRENT_MOVIES_DIR="${WORK}/absent-library" run_ft "movie" --show 5 </dev/null; rc=$?
+TROVA_MOVIES_DIR="${WORK}/absent-library" run_ft "movie" --show 5 </dev/null; rc=$?
 assert "library: an explicitly configured missing dir warns" \
   bash -c "grep -q 'library check skipped' '${WORK}/err'"
 assert "library: a missing dir is non-fatal and unflagged" \
@@ -1176,7 +1176,7 @@ assert "library: a missing dir is non-fatal and unflagged" \
 # shared "library …" segment — leaving the TV root pointed at its (existing,
 # empty) fixture would still print "library 0 episodes" and the grep below
 # would be asserting the wrong thing.
-FIND_TORRENT_MOVIES_DIR="" FIND_TORRENT_TV_DIR="" run_ft "movie" --show 5 </dev/null; rc=$?
+TROVA_MOVIES_DIR="" TROVA_TV_DIR="" run_ft "movie" --show 5 </dev/null; rc=$?
 assert "library: empty library env vars disable the checks silently" \
   bash -c "[[ ${rc} -eq 0 ]] && ! grep -q 'library' '${WORK}/out' \
     && [[ ! -s '${WORK}/err' ]]"
@@ -1187,7 +1187,7 @@ assert "library: empty library env vars disable the checks silently" \
 # match its release.
 LIBNFD="${WORK}/library-nfd"
 mkdir -p "${LIBNFD}/$(printf 'Ame\xcc\x81lie (2012)')"
-FIND_TORRENT_MOVIES_DIR="${LIBNFD}" run_ft "movie" --json --show 10 </dev/null
+TROVA_MOVIES_DIR="${LIBNFD}" run_ft "movie" --json --show 10 </dev/null
 assert "library: an NFD folder matches its NFC release title" \
   bash -c "python3 -c \"
 import json, sys
@@ -1198,18 +1198,18 @@ sys.exit(0 if row['inLibrary'] else 1)\" '${WORK}/out'"
 # An unresolvable ~user must exit 2 under the documented configuration-error
 # contract, not escape Path.expanduser() as a RuntimeError traceback —
 # FindTorrentError subclasses RuntimeError, but not the other way around.
-FIND_TORRENT_MOVIES_DIR="~no-such-user-xyz/movies" run_ft "movie" --show 5 </dev/null; rc=$?
+TROVA_MOVIES_DIR="~no-such-user-xyz/movies" run_ft "movie" --show 5 </dev/null; rc=$?
 assert "library: an unresolvable ~user exits 2 (config-error contract)" \
   bash -c "[[ ${rc} -eq 2 ]]"
 assert "library: the ~user failure names the knob, no traceback" \
-  bash -c "grep -q 'FIND_TORRENT_MOVIES_DIR' '${WORK}/err' \
+  bash -c "grep -q 'TROVA_MOVIES_DIR' '${WORK}/err' \
     && ! grep -q 'Traceback' '${WORK}/err'"
 
 # The confirmation screen is where the warning earns its keep: the user must
 # see WHICH library folder matched before approving — and the flag must not
 # block the grab, since re-grabbing a quality upgrade is legitimate.
 : > "${REQLOG}"
-FIND_TORRENT_MOVIES_DIR="${LIBFIX}" run_ft "movie" --grab 1 --yes </dev/null; rc=$?
+TROVA_MOVIES_DIR="${LIBFIX}" run_ft "movie" --grab 1 --yes </dev/null; rc=$?
 assert "library: the confirmation names the matching library folder" \
   bash -c "grep -q 'in library: Movie (2012)' '${WORK}/out'"
 assert "library: the flag warns without blocking the grab" \
@@ -1257,7 +1257,7 @@ touch "${WORK}/real-video.mkv"
 ln -s "${WORK}/real-video.mkv" "${LINKFIX}/Fixture Show/Fixture Show S01E01.mkv"
 ln -s "${WORK}/missing-video.mkv" "${LINKFIX}/Fixture Show/Fixture Show S01E09.mkv"
 mkfifo "${LINKFIX}/Fixture Show/Fixture Show S01E05.mkv"
-FIND_TORRENT_TV_DIR="${LINKFIX}" run_ft tvfixture --json --show 30 </dev/null
+TROVA_TV_DIR="${LINKFIX}" run_ft tvfixture --json --show 30 </dev/null
 assert "tv: only existing regular videos count as owned, including valid symlinks" \
   python3 -c 'import json,sys; rows=json.load(open(sys.argv[1])); owned={r["libraryMatch"] for r in rows if r["inLibrary"]}; assert owned == {"Fixture Show - S01E01"}' "${WORK}/out"
 
@@ -1265,7 +1265,7 @@ assert "tv: only existing regular videos count as owned, including valid symlink
 # exactly the TV one. Left enabled it reads "library 0 films + 7 episodes" —
 # the suite-wide hermetic movie fixture exists and is empty — and the count
 # assertion below would be matching a substring of a two-part segment.
-FIND_TORRENT_MOVIES_DIR="" FIND_TORRENT_TV_DIR="${TVFIX}" \
+TROVA_MOVIES_DIR="" TROVA_TV_DIR="${TVFIX}" \
   run_ft "tvfixture" --show 30 </dev/null; rc=$?
 assert "tv: a flagged episode listing still exits 0" bash -c "[[ ${rc} -eq 0 ]]"
 assert "tv: the In lib column appears for episodes" grep -q "In lib" "${WORK}/out"
@@ -1279,7 +1279,7 @@ assert "tv: the In lib column appears for episodes" grep -q "In lib" "${WORK}/ou
 assert "tv: 7 episodes indexed (non-video and marker-less files excluded)" \
   bash -c "grep -q 'library 7 episodes' '${WORK}/out'"
 
-FIND_TORRENT_TV_DIR="${TVFIX}" run_ft "tvfixture" --json --show 30 </dev/null
+TROVA_TV_DIR="${TVFIX}" run_ft "tvfixture" --json --show 30 </dev/null
 assert "tv: --json flags an owned episode with its library label" \
   bash -c "python3 -c \"
 import json, sys
@@ -1427,7 +1427,7 @@ sys.exit(0 if row['inLibrary'] else 1)\" '${WORK}/out'"
 # Use a separate movie fixture to preserve the shared LIBFIX counts.
 MOVFIX_TV="${WORK}/movies-for-tv"
 mkdir -p "${MOVFIX_TV}/Fixture Show (2024)"
-FIND_TORRENT_MOVIES_DIR="${MOVFIX_TV}" FIND_TORRENT_TV_DIR="${TVFIX}" \
+TROVA_MOVIES_DIR="${MOVFIX_TV}" TROVA_TV_DIR="${TVFIX}" \
   run_ft "tvfixture" --json --show 30 </dev/null
 assert "tv: an episode-shaped release never falls back to a same-named film" \
   bash -c "python3 -c \"
@@ -1437,7 +1437,7 @@ row = [r for r in rows if 'Fixture Show 2024 S01E09' in r['title']][0]
 sys.exit(0 if not row['inLibrary'] else 1)\" '${WORK}/out'"
 # The same film fixture still flags a genuine FILM release, so the guard above
 # suppresses only the episode-shaped path rather than the movie overlay itself.
-FIND_TORRENT_MOVIES_DIR="${LIBFIX}" FIND_TORRENT_TV_DIR="${TVFIX}" \
+TROVA_MOVIES_DIR="${LIBFIX}" TROVA_TV_DIR="${TVFIX}" \
   run_ft movie --json --show 10 </dev/null
 assert "tv: the movie overlay still works for a non-episode release" \
   python3 -c '
@@ -1447,28 +1447,28 @@ row = [r for r in rows if "GOOD" in r["title"]][0]
 sys.exit(0 if row["libraryMatch"] == "Movie (2012)" else 1)' "${WORK}/out"
 
 # Both overlays active at once: one shared filters segment reports each.
-FIND_TORRENT_MOVIES_DIR="${LIBFIX}" FIND_TORRENT_TV_DIR="${TVFIX}" \
+TROVA_MOVIES_DIR="${LIBFIX}" TROVA_TV_DIR="${TVFIX}" \
   run_ft "tvfixture" --show 30 </dev/null
 assert "tv: the filters line reports both overlays together" \
   bash -c "grep -q 'library 2 films + 7 episodes' '${WORK}/out'"
 
 # Same contract as the movie root: an explicit missing path warns and names the
 # TV side specifically, but never aborts the search.
-FIND_TORRENT_TV_DIR="${WORK}/absent-tv" run_ft "tvfixture" --show 5 </dev/null; rc=$?
+TROVA_TV_DIR="${WORK}/absent-tv" run_ft "tvfixture" --show 5 </dev/null; rc=$?
 assert "tv: an explicitly configured missing dir warns and names TV" \
   bash -c "grep -q 'TV library check skipped' '${WORK}/err'"
 assert "tv: a missing dir is non-fatal and unflagged" \
   bash -c "[[ ${rc} -eq 0 ]] && ! grep -q 'In lib' '${WORK}/out'"
 
-FIND_TORRENT_TV_DIR="" run_ft "tvfixture" --show 5 </dev/null; rc=$?
-assert "tv: an empty FIND_TORRENT_TV_DIR disables the episode check silently" \
+TROVA_TV_DIR="" run_ft "tvfixture" --show 5 </dev/null; rc=$?
+assert "tv: an empty TROVA_TV_DIR disables the episode check silently" \
   bash -c "[[ ${rc} -eq 0 ]] && ! grep -q 'episodes' '${WORK}/out' \
     && [[ ! -s '${WORK}/err' ]]"
 
 # The confirmation is where the flag earns its keep — the user must see WHICH
 # episode matched before approving, and it must not block the grab.
 : > "${REQLOG}"
-FIND_TORRENT_TV_DIR="${TVFIX}" run_ft "tvfixture" --grab 1 --yes </dev/null; rc=$?
+TROVA_TV_DIR="${TVFIX}" run_ft "tvfixture" --grab 1 --yes </dev/null; rc=$?
 assert "tv: the confirmation names the matching episode" \
   bash -c "grep -q 'in library: Fixture Show - S01E01' '${WORK}/out'"
 assert "tv: the episode flag warns without blocking the grab" \
@@ -1615,8 +1615,8 @@ assert "suspect: a TVmaze failure warns that the air-date check was skipped" \
 
 # airdates = false in config.toml sends nothing to TVmaze; the archive-token
 # check still flags, and the 2999 episode is no longer called unaired.
-mkdir -p "${WORK}/airdates-off/find-torrent"
-printf 'airdates = false\n' > "${WORK}/airdates-off/find-torrent/config.toml"
+mkdir -p "${WORK}/airdates-off/trova"
+printf 'airdates = false\n' > "${WORK}/airdates-off/trova/config.toml"
 : > "${REQLOG}"
 XDG_CONFIG_HOME="${WORK}/airdates-off" run_ft "VisionQuest S01E05" --json --show 30 </dev/null; rc=$?
 assert "suspect: airdates = false skips TVmaze but keeps the archive check" \
@@ -1636,16 +1636,16 @@ assert "suspect: a film query sends nothing to TVmaze" \
 # changing the JSON schema. Only S01E04 has aired in this synthetic schedule.
 mkdir -p "${WORK}/coverage-tv/VisionQuest"
 touch "${WORK}/coverage-tv/VisionQuest/VisionQuest S01E04.mkv"
-FIND_TORRENT_TV_DIR="${WORK}/coverage-tv" run_ft VisionQuest --list-only --show 30 </dev/null
+TROVA_TV_DIR="${WORK}/coverage-tv" run_ft VisionQuest --list-only --show 30 </dev/null
 assert "coverage: list distinguishes known aired, unknown dates, and next episode" \
   grep -q '^VisionQuest · 1 of 1 known aired · other dates unknown · next S01E05 2999-10-27' "${WORK}/out"
-FIND_TORRENT_TV_DIR="${WORK}/coverage-tv" run_ft VisionQuest --json --show 30 </dev/null
+TROVA_TV_DIR="${WORK}/coverage-tv" run_ft VisionQuest --json --show 30 </dev/null
 assert "coverage: JSON leaves mid-season packs unflagged with existing keys" \
   python3 -c 'import json,sys; rows={r["infoHash"]:r for r in json.load(open(sys.argv[1]))}; assert not rows["VQPK"]["inLibrary"] and rows["VQPK"]["libraryMatch"] is None' "${WORK}/out"
-FIND_TORRENT_TV_DIR="${WORK}/coverage-tv" XDG_CONFIG_HOME="${WORK}/airdates-off" run_ft VisionQuest --json --show 30 </dev/null
+TROVA_TV_DIR="${WORK}/coverage-tv" XDG_CONFIG_HOME="${WORK}/airdates-off" run_ft VisionQuest --json --show 30 </dev/null
 assert "coverage: disabling airdates leaves packs unflagged" \
   python3 -c 'import json,sys; rows={r["infoHash"]:r for r in json.load(open(sys.argv[1]))}; assert not rows["VQPK"]["inLibrary"] and rows["VQPK"]["libraryMatch"] is None' "${WORK}/out"
-FIND_TORRENT_TV_DIR="" run_ft VisionQuest --list-only --show 30 </dev/null
+TROVA_TV_DIR="" run_ft VisionQuest --list-only --show 30 </dev/null
 assert "coverage: no TV library means no show status" \
   bash -c "! grep -Eq 'library complete:|not in library ·|missing [0-9]:' '${WORK}/out'"
 

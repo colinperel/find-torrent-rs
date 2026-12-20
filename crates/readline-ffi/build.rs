@@ -1,6 +1,6 @@
 //! Find the installed GNU Readline 8 and link it dynamically.
 //!
-//! Search order: `FIND_TORRENT_READLINE_PREFIX` (a prefix holding
+//! Search order: `TROVA_READLINE_PREFIX` (a prefix holding
 //! `include/readline/readline.h` and `lib/`), then `pkg-config readline`,
 //! then the Homebrew keg on macOS or `/usr` elsewhere. The chosen header
 //! must be GNU Readline's (it declares `rl_gnu_readline_p`) with
@@ -14,7 +14,7 @@ use std::process::Command;
 
 /// GNU Readline 8.1 up to, not including, 9.0.
 const VERSIONS: std::ops::Range<u32> = 0x0801..0x0900;
-const PREFIX_VAR: &str = "FIND_TORRENT_READLINE_PREFIX";
+const PREFIX_VAR: &str = "TROVA_READLINE_PREFIX";
 
 struct Install {
     include: PathBuf,

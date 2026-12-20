@@ -1,8 +1,8 @@
-use find_torrent::models::*;
-use find_torrent::results::*;
-use find_torrent::titles::{KindFilter, TITLE_PARSE_CHARS};
 use serde_json::json;
 use time::Date;
+use trova::models::*;
+use trova::results::*;
+use trova::titles::{KindFilter, TITLE_PARSE_CHARS};
 fn row(title: &str) -> Release {
     Release::from_payload(&json!({"title":title,"seeders":50,"size":1_000_000_000u64,"indexer":"YTS","indexerId":2,"infoHash":title,"guid":format!("magnet:?xt=urn:btih:{title}")})).unwrap()
 }
@@ -275,7 +275,7 @@ fn language_and_suspect_filters_apply_before_display_limit() {
 
 #[test]
 fn unaired_grace_does_not_claim_ownership_or_override_archive_evidence() {
-    use find_torrent::airdates::{Episode, ShowSchedule};
+    use trova::airdates::{Episode, ShowSchedule};
     let today = time::macros::date!(2026 - 10 - 29);
     let single = row("MobLand S02E07 Ace of Spades 1080p AMZN WEB-DL");
     let batch = [

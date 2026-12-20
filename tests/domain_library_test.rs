@@ -3,15 +3,15 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Arc;
 
-use find_torrent::airdates::{Episode, ShowSchedule, lookup_show};
-use find_torrent::formatting::{self, StatusCache, cell_len, library_counts};
-use find_torrent::library::{
-    EpisodeIndex, LibraryIndex, LibraryRoots, LibraryScan, episode_progress, scan_libraries,
-};
-use find_torrent::models::Release;
 use serde_json::json;
 use tempfile::tempdir;
 use time::Date;
+use trova::airdates::{Episode, ShowSchedule, lookup_show};
+use trova::formatting::{self, StatusCache, cell_len, library_counts};
+use trova::library::{
+    EpisodeIndex, LibraryIndex, LibraryRoots, LibraryScan, episode_progress, scan_libraries,
+};
+use trova::models::Release;
 
 fn date(year: i32, month: u8, day: u8) -> Date {
     Date::from_calendar_date(year, month.try_into().unwrap(), day).unwrap()

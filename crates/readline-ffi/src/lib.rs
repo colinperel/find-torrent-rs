@@ -1,9 +1,9 @@
 //! Line editing with the installed GNU Readline 8, one prompt per child
 //! process.
 //!
-//! This crate is the only place in find-torrent that uses `unsafe`. GNU
+//! This crate is the only place in trova that uses `unsafe`. GNU
 //! Readline is GPL-3.0-or-later; see this crate's `README.md`. Only the
-//! `find-torrent` binary uses it: the library crate defines a line-editor
+//! `trova` binary uses it: the library crate defines a line-editor
 //! interface the binary fills with [`Editor`], so programs that use the
 //! library alone never link Readline (and, without the default `readline`
 //! feature, do not build it).
@@ -97,7 +97,7 @@ pub mod signals {
 }
 
 /// The argument that starts this binary as a prompt child.
-const CHILD_ARGUMENT: &str = "--find-torrent-readline-prompt-child";
+const CHILD_ARGUMENT: &str = "--trova-readline-prompt-child";
 
 /// When this process was started as a prompt child, serve the prompt and
 /// exit; otherwise return at once.

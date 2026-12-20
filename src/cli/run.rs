@@ -195,10 +195,10 @@ fn run_init_config(ui: &TerminalUi) -> u8 {
             let message = format!(
                 "Created starter config at {safe_path} (mode 0600).\n\n\
                  Next steps (choose one credential source):\n\
-                 1. Environment variable: export PROWLARR_API_KEY=... (and optional PROWLARR_URL, FIND_TORRENT_MOVIES_DIR, FIND_TORRENT_TV_DIR)\n\
+                 1. Environment variable: export PROWLARR_API_KEY=... (and optional PROWLARR_URL, TROVA_MOVIES_DIR, TROVA_TV_DIR)\n\
                  2. Prowlarr XML: export PROWLARR_CONFIG_XML=/path/to/Prowlarr/config.xml\n\
                  3. TOML config: edit {safe_path} to set api_key (keep chmod 600), optional remote_url (HTTPS with --remote), [library], and [defaults]\n\n\
-                 Run `find-torrent --doctor` to verify your setup."
+                 Run `trova --doctor` to verify your setup."
             );
             if ui.message(&message).is_err() {
                 return 1;

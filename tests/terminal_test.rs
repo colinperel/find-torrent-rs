@@ -6,18 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use find_torrent::library::LibraryScan;
-use find_torrent::models::{
+use time::{SignedDuration, UtcDateTime};
+use trova::library::LibraryScan;
+use trova::models::{
     ConfigDefaults, GrabSummary, IndexerRef, ProtocolFilter, Release, ReleaseProtocol,
 };
-use find_torrent::results::{
+use trova::results::{
     ExclusionReason, FilteredResults, LaunchFilters, Overlays, Suspicion, filter_results,
 };
-use find_torrent::terminal::{
-    Activity, ColumnsProbe, DisplayRow, Listing, TerminalEnv, TerminalUi,
-};
-use find_torrent::titles::KindFilter;
-use time::{SignedDuration, UtcDateTime};
+use trova::terminal::{Activity, ColumnsProbe, DisplayRow, Listing, TerminalEnv, TerminalUi};
+use trova::titles::KindFilter;
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);

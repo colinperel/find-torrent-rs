@@ -4,7 +4,7 @@
 //! thread exists, then answers prompts inside a multithreaded Tokio
 //! runtime, as the CLI does, so signals can land on any thread. Like the
 //! program, the child edits with GNU Readline in prompt children of the
-//! `find-torrent` binary. It records answers in a report file, which
+//! `trova` binary. It records answers in a report file, which
 //! survives the terminal closing. Readiness is the prompt appearing:
 //! Readline draws it only after taking the terminal, so keys are sent
 //! without delays.
@@ -24,34 +24,34 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use find_torrent::cli::parse_selection;
-use find_torrent::terminal::{ConfirmationAction, Terminal, TerminalUi, install_line_editor};
 use nix::pty::{Winsize, openpty};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{FdFlags, fcntl_setfd, retry_on_intr};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::termios::{LocalModes, Termios, tcgetattr, tcsetwinsize};
+use trova::cli::parse_selection;
+use trova::terminal::{ConfirmationAction, Terminal, TerminalUi, install_line_editor};
 
-const CHILD: &str = "FIND_TORRENT_PROMPT_CHILD";
-const REPORT: &str = "FIND_TORRENT_PROMPT_REPORT";
-const CTTY: &str = "FIND_TORRENT_PROMPT_CTTY";
-const ASKS: &str = "FIND_TORRENT_PROMPT_ASKS";
-const NO_COLOR_FLAG: &str = "FIND_TORRENT_PROMPT_NO_COLOR_FLAG";
+const CHILD: &str = "TROVA_PROMPT_CHILD";
+const REPORT: &str = "TROVA_PROMPT_REPORT";
+const CTTY: &str = "TROVA_PROMPT_CTTY";
+const ASKS: &str = "TROVA_PROMPT_ASKS";
+const NO_COLOR_FLAG: &str = "TROVA_PROMPT_NO_COLOR_FLAG";
 /// Signal numbers, comma-separated, blocked on every thread.
-const BLOCK_ALL: &str = "FIND_TORRENT_PROMPT_BLOCK_ALL";
+const BLOCK_ALL: &str = "TROVA_PROMPT_BLOCK_ALL";
 /// Signal numbers blocked on the prompt's thread alone.
-const BLOCK_PROMPT: &str = "FIND_TORRENT_PROMPT_BLOCK_PROMPT";
+const BLOCK_PROMPT: &str = "TROVA_PROMPT_BLOCK_PROMPT";
 /// After `grab`, read one line from the terminal as the next program would.
-const THEN_READ: &str = "FIND_TORRENT_PROMPT_THEN_READ";
+const THEN_READ: &str = "TROVA_PROMPT_THEN_READ";
 /// The mode the `job` fixture runs as its job; `session` if unset.
-const JOB_MODE: &str = "FIND_TORRENT_PROMPT_JOB_MODE";
+const JOB_MODE: &str = "TROVA_PROMPT_JOB_MODE";
 /// Set to `catch`: the program catches SIGCONT with a handler that notes
 /// it ran (reported as `CONT CAUGHT`).
-const CONT: &str = "FIND_TORRENT_PROMPT_CONT";
+const CONT: &str = "TROVA_PROMPT_CONT";
 /// Once the program is done, report whether the signals `BLOCK_ALL` lists
 /// are still blocked on the original thread (`MASK kept`), then unblock
 /// them, as a caller that blocked a stop takes it afterwards.
-const UNBLOCK_AFTER: &str = "FIND_TORRENT_PROMPT_UNBLOCK_AFTER";
+const UNBLOCK_AFTER: &str = "TROVA_PROMPT_UNBLOCK_AFTER";
 
 const SELECT: &str = "Select releases to grab";
 const PROCEED: &str = "Proceed?";
@@ -90,7 +90,7 @@ fn fixture(mode: &str) -> ! {
     }
     if mode == "late-start" {
         let result = std::thread::spawn(|| {
-            readline_ffi::standalone(env!("CARGO_BIN_EXE_find-torrent"), |_| {
+            readline_ffi::standalone(env!("CARGO_BIN_EXE_trova"), |_| {
                 panic!("program ran despite late startup")
             })
         })
@@ -103,7 +103,7 @@ fn fixture(mode: &str) -> ! {
     block_signals(BLOCK_ALL);
     let caught = cont_disposition();
     let mode = mode.to_owned();
-    readline_ffi::standalone(env!("CARGO_BIN_EXE_find-torrent"), move |editor| {
+    readline_ffi::standalone(env!("CARGO_BIN_EXE_trova"), move |editor| {
         if let Some(editor) = editor {
             install_readline(editor);
         }

@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn history_round_trip_is_private_and_file_type_checked_as_a_whole() {
         let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("state/find-torrent/history");
+        let p = d.path().join("state/trova/history");
         let mut h = QueryHistory::load(&p).unwrap();
         for i in 0..205 {
             h.remember(&i.to_string());
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn simultaneous_sessions_keep_each_others_queries_in_recency_order() {
         let state = tempfile::tempdir().unwrap();
-        let path = state.path().join("find-torrent/history");
+        let path = state.path().join("trova/history");
         merge(&path, &["older".into()]).unwrap();
         // Both sessions start from the same snapshot before either writes.
         let (_, a) = session(&path);
@@ -375,7 +375,7 @@ mod tests {
     #[test]
     fn a_stale_session_cannot_revive_entries_another_session_evicted() {
         let state = tempfile::tempdir().unwrap();
-        let path = state.path().join("find-torrent/history");
+        let path = state.path().join("trova/history");
         merge(&path, &["evicted".into(), "kept".into()]).unwrap();
         let (stale, a) = session(&path);
         assert_eq!(stale.entries(), ["evicted", "kept"]);
@@ -398,7 +398,7 @@ mod tests {
     #[test]
     fn concurrent_writers_lose_no_queries() {
         let state = tempfile::tempdir().unwrap();
-        let path = state.path().join("find-torrent/history");
+        let path = state.path().join("trova/history");
         let writers: Vec<_> = (0..8)
             .map(|w| {
                 let path = path.clone();

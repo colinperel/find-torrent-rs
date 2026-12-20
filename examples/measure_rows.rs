@@ -3,7 +3,8 @@
 //! separately. No scheduling, network, library lookups or terminal I/O.
 use std::time::Instant;
 
-use find_torrent::{
+use serde_json::json;
+use trova::{
     client::IndexerAnswer,
     models::{IndexerRef, ProtocolFilter, Release, SortOrder},
     tui::{
@@ -11,7 +12,6 @@ use find_torrent::{
         StreamedSearch, TableRow, TableView, TuiFilters,
     },
 };
-use serde_json::json;
 
 fn main() {
     let mut rows = RowModel::new(500, false);

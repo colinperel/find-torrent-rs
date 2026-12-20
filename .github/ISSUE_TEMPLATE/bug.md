@@ -7,7 +7,7 @@ For a possible security issue, follow SECURITY.md instead. Do not include
 credentials, real queries, URLs, paths, release identifiers, or raw logs.
 
 **Version and environment**
-Include `find-torrent --version`, OS, installation method, and terminal if relevant.
+Include `trova --version`, OS, installation method, and terminal if relevant.
 
 **Steps to reproduce**
 Use invented titles and describe any relevant settings without posting your config.

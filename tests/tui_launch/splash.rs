@@ -71,7 +71,7 @@ async fn recent_queries_show_newest_first_bounded_sanitized_and_only_with_histor
         app.mount(Rect::new(0, 0, 80, 24)).unwrap();
         let painted = settle(&mut app, &mut screen, ready).await;
         let lines: Vec<_> = painted.lines().collect();
-        assert_eq!(painted.matches("find-torrent").count(), 1, "{painted}");
+        assert_eq!(painted.matches("trova").count(), 1, "{painted}");
         assert_eq!(painted.contains("Ctrl+R history"), enabled, "{painted}");
         if !enabled {
             assert!(!painted.contains("Recent searches"), "{painted}");
@@ -248,10 +248,10 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
             assert_eq!(painted.contains("? help"), failed, "{case}");
             assert!(painted.contains("Up Next off"), "{case}");
             if height >= 24 {
-                assert!(painted.contains("██████   ██████"), "{case}");
+                assert!(painted.contains("████          ████"), "{case}");
                 assert!(painted.contains("hand them back"), "{case}");
             } else if height == 16 {
-                assert!(painted.contains("█▀▀ ▀█▀"), "{case}");
+                assert!(painted.contains("█▀ ▀█▀ ▀█"), "{case}");
                 assert!(painted.contains("alpha"), "{case}");
             } else {
                 assert!(!painted.contains('█'), "{case}");

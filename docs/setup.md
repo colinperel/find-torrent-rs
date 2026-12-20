@@ -1,6 +1,6 @@
 # First-time setup
 
-`find-torrent` is a terminal client for [Prowlarr](https://prowlarr.com/).
+`trova` is a terminal client for [Prowlarr](https://prowlarr.com/).
 Start with a running Prowlarr instance and at least one enabled indexer. You
 don't need a media library or a download client to list results; grabbing
 releases requires an enabled download client configured in Prowlarr.
@@ -8,8 +8,8 @@ releases requires an enabled download client configured in Prowlarr.
 ## 1. Review privacy defaults
 
 Before your first search, note two defaults that can be turned off in
-`config.toml` (`$XDG_CONFIG_HOME/find-torrent/config.toml`, default
-`~/.config/find-torrent/config.toml`):
+`config.toml` (`$XDG_CONFIG_HOME/trova/config.toml`, default
+`~/.config/trova/config.toml`):
 
 - `history = true` saves up to 200 recent fullscreen queries locally.
 - `airdates = true` allows TV show names to be sent to TVmaze for unaired
@@ -17,7 +17,7 @@ Before your first search, note two defaults that can be turned off in
 
 Set either to `false` in `config.toml` to opt out, even if you supply your
 Prowlarr API key via an environment variable or `config.xml` (create
-`config.toml` with `find-torrent --init-config` or by hand if it does not
+`config.toml` with `trova --init-config` or by hand if it does not
 exist yet). Disabling air dates also disables unaired-episode checks and Up
 Next. See [configuration and privacy](configuration.md) for full details.
 
@@ -27,7 +27,7 @@ If you already supply credentials through `PROWLARR_API_KEY` or
 `PROWLARR_CONFIG_XML`, skip to step 3. Otherwise, create a starter file:
 
 ```sh
-find-torrent --init-config
+trova --init-config
 ```
 
 On Unix this prints the file location and creates a private file (mode `0600`)
@@ -44,7 +44,7 @@ other than `http://127.0.0.1:9696/`, see [configuration](configuration.md).
 ## 3. Check connectivity
 
 ```sh
-find-torrent --doctor
+trova --doctor
 ```
 
 Look for `prowlarr: ok` and a count of usable indexers. If discovery fails,
@@ -59,14 +59,14 @@ your media, search for releases, submit grabs or contact TVmaze.
 ## 4. List releases without grabbing
 
 ```sh
-find-torrent "Big Buck Bunny" --list-only
+trova "Big Buck Bunny" --list-only
 ```
 
 This sends the query to Prowlarr and prints matching releases without a
 selection prompt. If you see no matches, check your indexers and
 [filter defaults](configuration.md#example). Looking for Linux installation
 images? The default suspect filter hides `.iso` files. To list them without
-grabbing, try `find-torrent ubuntu server --include-suspect --list-only`.
+grabbing, try `trova ubuntu server --include-suspect --list-only`.
 
-Use the leading dashes for setup commands. `find-torrent doctor` and
-`find-torrent config init` are ordinary searches.
+Use the leading dashes for setup commands. `trova doctor` and
+`trova config init` are ordinary searches.

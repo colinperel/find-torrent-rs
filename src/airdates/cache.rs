@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn schedule_cache_round_trips_wide_coordinates_negative_hits_and_ttl() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state/find-torrent/tvmaze-cache.json");
+        let path = dir.path().join("state/trova/tvmaze-cache.json");
         let now = UtcDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         let ttl = Duration::from_secs(12 * 3600);
         let url = "https://api.tvmaze.com";

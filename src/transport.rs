@@ -57,7 +57,7 @@ pub(crate) fn safe_http_client(read_timeout: Option<Duration>) -> Result<Client,
         .pool_max_idle_per_host(MAX_IDLE_CONNECTIONS)
         .pool_idle_timeout(IDLE_CONNECTION_TIMEOUT)
         .default_headers(headers)
-        .user_agent(concat!("find-torrent/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("trova/", env!("CARGO_PKG_VERSION")));
     let builder = match read_timeout {
         Some(timeout) => builder
             .read_timeout(timeout)

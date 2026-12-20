@@ -3,20 +3,20 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use find_torrent::config::{
+use tempfile::{TempDir, tempdir};
+use trova::config::{
     HostDefaults, init_config_file_with_env, load_settings_with_env, tvmaze_base_url,
 };
-use find_torrent::library::scan_libraries;
-use find_torrent::models::{ConfigDefaults, ProtocolFilter, Settings, SortOrder};
-use tempfile::{TempDir, tempdir};
+use trova::library::scan_libraries;
+use trova::models::{ConfigDefaults, ProtocolFilter, Settings, SortOrder};
 
 const ENV_KEY: &str = "synthetic-environment-key";
 const TOML_KEY: &str = "synthetic-toml-key";
 const XML_KEY: &str = "synthetic-xml-key";
 const SECRET: &str = "fixture-private-value";
-const TVMAZE: &str = "FIND_TORRENT_TVMAZE_URL";
-const MOVIES: &str = "FIND_TORRENT_MOVIES_DIR";
-const TV: &str = "FIND_TORRENT_TV_DIR";
+const TVMAZE: &str = "TROVA_TVMAZE_URL";
+const MOVIES: &str = "TROVA_MOVIES_DIR";
+const TV: &str = "TROVA_TV_DIR";
 
 struct Fixture {
     dir: TempDir,
@@ -29,7 +29,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempdir().unwrap();
         let xdg = dir.path().join("xdg");
-        let toml_dir = xdg.join("find-torrent");
+        let toml_dir = xdg.join("trova");
         fs::create_dir_all(&toml_dir).unwrap();
         Self {
             toml: toml_dir.join("config.toml"),
@@ -626,7 +626,7 @@ fn config_fifos_are_rejected_without_waiting_for_a_writer() {
 fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
     let mut f = Fixture::new();
     let home = f.dir.path().join("home");
-    let fallback = home.join(".config/find-torrent");
+    let fallback = home.join(".config/trova");
     fs::create_dir_all(&fallback).unwrap();
     fs::write(fallback.join("config.toml"), "[defaults]\nmin_seeders = 57").unwrap();
     for relative in [None, Some(""), Some("ignored/profile")] {
@@ -641,7 +641,7 @@ fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
         assert_eq!(s.defaults.min_seeders, Some(57.into()));
         assert_eq!(
             s.history_path,
-            Some(home.join(".local/state/find-torrent/history"))
+            Some(home.join(".local/state/trova/history"))
         );
     }
     for (home, expected) in [
@@ -663,11 +663,11 @@ fn config_and_history_resolve_only_absolute_xdg_roots_and_supplied_home() {
     f.env("XDG_STATE_HOME", state_root.to_str().unwrap());
     assert_eq!(
         f.load(false).history_path,
-        Some(state_root.join("find-torrent/history"))
+        Some(state_root.join("trova/history"))
     );
     assert_eq!(
         f.load(false).tvmaze_cache_path,
-        Some(state_root.join("find-torrent/tvmaze-cache.json"))
+        Some(state_root.join("trova/tvmaze-cache.json"))
     );
     for home in ["", "relative/home", "/bad\0home"] {
         f.env("HOME", home);
@@ -713,9 +713,9 @@ fn explicit_library_roots_override_host_and_only_explicit_missing_roots_warn() {
     f.env(TV, "");
     assert!(scan_libraries(&f.load(false).library_roots()).1.is_empty());
     f.env(TV, "~no-such-user-xyz/tv");
-    f.error(false, "FIND_TORRENT_TV_DIR: cannot expand home directory");
+    f.error(false, "TROVA_TV_DIR: cannot expand home directory");
     f.env(TV, "/synthetic/invalid\0tv");
-    f.error(false, "FIND_TORRENT_TV_DIR: path cannot contain a NUL byte");
+    f.error(false, "TROVA_TV_DIR: path cannot contain a NUL byte");
 }
 
 #[test]
@@ -840,8 +840,8 @@ fn all_27_oracle_invalid_toml_cases_fail_closed_with_field_names() {
 
 #[test]
 fn ranking_preferences_change_search_order_without_removing_rows() {
-    use find_torrent::models::Release;
-    use find_torrent::results::{LaunchFilters, Overlays, filter_results};
+    use trova::models::Release;
+    use trova::results::{LaunchFilters, Overlays, filter_results};
     let f = Fixture::new();
     f.write(
         r#"[ranking]
@@ -962,7 +962,7 @@ fn toml_integer_defaults_keep_exact_decimal_and_radix_values() {
 #[test]
 fn history_and_airdates_toggles_and_top_level_schema_are_strict() {
     let mut f = Fixture::new();
-    let history = f.dir.path().join("home/.local/state/find-torrent/history");
+    let history = f.dir.path().join("home/.local/state/trova/history");
     fs::create_dir_all(history.parent().unwrap()).unwrap();
     fs::write(&history, "untouched").unwrap();
     assert!(f.load(false).history);
@@ -1214,9 +1214,9 @@ fn process_environment_fixture() {
             .as_encoded_bytes()
             .starts_with(b".tmp")
     );
-    let path = find_torrent::config::default_config_path().unwrap();
-    assert_eq!(path, xdg.join("find-torrent/config.toml"));
-    let settings = find_torrent::config::load_settings(false, &HostDefaults::default()).unwrap();
+    let path = trova::config::default_config_path().unwrap();
+    assert_eq!(path, xdg.join("trova/config.toml"));
+    let settings = trova::config::load_settings(false, &HostDefaults::default()).unwrap();
     assert_eq!(settings.api_key, ENV_KEY);
     assert_eq!(settings.defaults.min_seeders, Some(13.into()));
     assert!(!settings.history);
@@ -1231,7 +1231,7 @@ fn process_loader_accepts_native_paths_and_skips_inactive_text_and_home() {
     let f = Fixture::new();
     let root = f.dir.path().canonicalize().unwrap();
     let (xdg, xml) = native_fixture_files(&root);
-    let config = xdg.join("find-torrent");
+    let config = xdg.join("trova");
     fs::create_dir_all(&config).unwrap();
     fs::write(config.join("config.toml"), "airdates = false").unwrap();
     fs::write(&xml, format!("<Config><ApiKey>{XML_KEY}</ApiKey></Config>")).unwrap();
@@ -1299,16 +1299,13 @@ fn native_path_process_fixture() {
         home.join(OsStr::from_bytes(b"movies-\xfe"))
     });
     assert_eq!(
-        find_torrent::config::default_config_path().unwrap(),
-        xdg.join("find-torrent/config.toml")
+        trova::config::default_config_path().unwrap(),
+        xdg.join("trova/config.toml")
     );
-    let settings = find_torrent::config::load_settings(false, &HostDefaults::default()).unwrap();
+    let settings = trova::config::load_settings(false, &HostDefaults::default()).unwrap();
     assert_eq!(settings.api_key, XML_KEY);
     assert_eq!(settings.movies_dir, expected_movies);
-    assert_eq!(
-        settings.history_path,
-        Some(state.join("find-torrent/history"))
-    );
+    assert_eq!(settings.history_path, Some(state.join("trova/history")));
     assert!(settings.tvmaze_url.is_none());
 }
 
@@ -1340,7 +1337,7 @@ fn init_config_creates_private_starter_toml_without_overwriting() {
         ("XDG_CONFIG_HOME".into(), xdg.to_string_lossy().into_owned()),
     ]);
     let created = init_config_file_with_env(&env).unwrap();
-    assert_eq!(created, xdg.join("find-torrent/config.toml"));
+    assert_eq!(created, xdg.join("trova/config.toml"));
     let mode = fs::metadata(&created).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     let contents = fs::read_to_string(&created).unwrap();

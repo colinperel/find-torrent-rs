@@ -89,6 +89,7 @@ def compare(rust, oracle, root):
         "XDG_CONFIG_HOME": str(root / "config"), "XDG_STATE_HOME": str(root / "state"),
         "XDG_CACHE_HOME": str(root / "cache"), "XDG_DATA_HOME": str(root / "data"),
         "FIND_TORRENT_MOVIES_DIR": str(movies), "FIND_TORRENT_TV_DIR": str(tv),
+        "TROVA_MOVIES_DIR": str(movies), "TROVA_TV_DIR": str(tv),
     }
     fake = subprocess.Popen(
         [sys.executable, "-I", "-B", str(HERE / "support/cli_prowlarr.py")],
@@ -101,6 +102,7 @@ def compare(rust, oracle, root):
                 raise TimeoutError("fixture did not publish a port")
             base = f"http://127.0.0.1:{int(fake.stdout.readline())}"
         env.update(PROWLARR_URL=base, FIND_TORRENT_TVMAZE_URL=base + "/tvmaze",
+                   TROVA_TVMAZE_URL=base + "/tvmaze",
                    PROWLARR_API_KEY="fixture-parity")
         python = [oracle / ".venv/bin/python", "-I", "-B", "-c", ORACLE, oracle]
         seen = {}
@@ -198,8 +200,12 @@ def compare(rust, oracle, root):
             assert not any(kind.startswith("POST") for kind, *_ in actual_requests)
         print("Wide-ID POST matched; three unrenderable unattended grabs sent no POST in either CLI.")
 
-        path = root / "config/find-torrent/config.toml"
-        path.parent.mkdir(parents=True, exist_ok=True)
+        config_paths = [
+            root / "config/find-torrent/config.toml",
+            root / "config/trova/config.toml",
+        ]
+        for path in config_paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
         oversized = "0x" + "f" * 3600
         largest_decimal = 10**4300 - 1
         for floor, protocol, expected_status in [
@@ -208,7 +214,8 @@ def compare(rust, oracle, root):
             (hex(largest_decimal), "any", 0),
             (hex(largest_decimal + 1), "any", 1),
         ]:
-            path.write_text(f"[defaults]\nmin_seeders = {floor}\n")
+            for path in config_paths:
+                path.write_text(f"[defaults]\nmin_seeders = {floor}\n")
             args = ("radix-seed-floor", "--protocol", protocol, "--grab-top")
             reference, expected_requests = grab(python, args)
             actual, actual_requests = grab([rust], args)
@@ -222,7 +229,8 @@ def compare(rust, oracle, root):
                 assert not posts
             else:
                 assert posts == [json.dumps({"guid": "wide-id", "indexerId": 2**128 + 1}, sort_keys=True)]
-        path.write_text(f"[defaults]\ncategories = [{hex(largest_decimal)}]\n")
+        for path in config_paths:
+            path.write_text(f"[defaults]\ncategories = [{hex(largest_decimal)}]\n")
         args = ("wide-grab", "--grab-top")
         reference, expected_requests = grab(python, args)
         actual, actual_requests = grab([rust], args)
@@ -230,7 +238,8 @@ def compare(rust, oracle, root):
         assert actual_requests == expected_requests
         get_queries = [dict(item[2]) for item in actual_requests if item[0] == "GET"]
         assert get_queries and all(q["categories"] == [str(largest_decimal)] for q in get_queries)
-        path.write_text(f"[defaults]\ncategories = [{oversized}]\n")
+        for path in config_paths:
+            path.write_text(f"[defaults]\ncategories = [{oversized}]\n")
         reference, expected_requests = grab(python, args)
         actual, actual_requests = grab([rust], args)
         assert reference.returncode == 1 and b"Exceeds the limit" in reference.stderr
@@ -250,7 +259,7 @@ def compare(rust, oracle, root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--oracle", type=Path, required=True, help="read-only Python checkout with a synced .venv")
-    parser.add_argument("--rust", type=Path, default=HERE.parent / "target/release/find-torrent")
+    parser.add_argument("--rust", type=Path, default=HERE.parent / "target/release/trova")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="find-torrent-parity-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="trova-parity-") as tmp:
         compare(args.rust.resolve(strict=True), args.oracle.resolve(strict=True), Path(tmp))
