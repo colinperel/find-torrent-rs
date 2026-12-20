@@ -412,6 +412,11 @@ async fn fixture_with_held_grab(
                             .collect::<Vec<_>>(),
                     )
                     .into_response(),
+                    ("partial", _) => Json(json!([{
+                        "title": TITLE, "indexer": "Witness", "indexerId": 1,
+                        "guid": GUID, "protocol": "torrent", "seeders": 42,
+                    }, null]))
+                    .into_response(),
                     ("success" | "replacement", _) => Json(json!([{
                         "title": TITLE, "indexer": "Witness", "indexerId": 1,
                         "guid": GUID, "protocol": "torrent", "seeders": 42,
@@ -467,6 +472,26 @@ async fn splash_search_failure_and_quit_without_waiting_for_retry() {
     tui.quit();
     assert_eq!(*requests.searches.lock().unwrap(), ["failure", "failure"]);
     assert!(requests.grabs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_blocked_replacement_restores_the_partial_warning() {
+    let (server, requests) = fixture().await;
+    let mut tui = Pty::start(&server.url, Some("partial"));
+    let partial = |screen: &str| {
+        screen.contains("witness.film.2024")
+            && screen.contains("skipped 1 invalid release row")
+            && !screen.contains("cancel search")
+            && !screen.contains("searching")
+    };
+    tui.until("partial result", partial);
+    tui.send("/failure\r");
+    tui.until("blocked replacement", |screen| {
+        screen.contains("searching") && requests.searches.lock().unwrap().len() == 2
+    });
+    tui.send("\x07");
+    tui.until("restored result and warning", partial);
+    tui.quit();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

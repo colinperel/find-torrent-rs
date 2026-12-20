@@ -151,6 +151,7 @@ impl App {
     fn bottom(&self, picks: &Picks) -> Bottom {
         let search = self.session.searching();
         let running = self.workflows.grabs().running();
+        let warning = self.rows.outcome().and_then(lines::search_warnings);
         let news = running
             || search.is_some()
             || self.status.as_ref().is_some_and(|s| {
@@ -170,6 +171,7 @@ impl App {
             )
         };
         let separate = !news
+            && warning.is_none()
             && !self.jobs.rescanning
             && self.rows.library_warnings.is_empty()
             && picks.count > 0;
@@ -187,38 +189,39 @@ impl App {
             if picks.outside_batch > 0 {
                 append(&mut status, lines::picks_suffix(picks.outside_batch, true));
             }
-        } else {
-            if let Some(s) = search {
-                status = lines::search_progress(
-                    s,
-                    self.frame,
-                    Instant::now().saturating_duration_since(s.phase_started),
-                    self.comfortable(),
-                );
-                if !self.workflows.is_open()
-                    && matches!(
-                        self.controls.focus(),
-                        layout::Focus::Results | layout::Focus::Pane
-                    )
-                {
-                    status.push_span(format!(" · {BACK_KEYS} cancels"));
-                }
-            } else if news {
-                if let Some(s) = &self.status {
-                    status = s.line.clone();
-                }
-                if picks.count > 0 {
-                    append(&mut status, lines::picks_suffix(picks.count, false));
-                }
-            } else if picks.count > 0 {
-                status = picks.line.clone();
+        } else if let Some(s) = search {
+            status = lines::search_progress(
+                s,
+                self.frame,
+                Instant::now().saturating_duration_since(s.phase_started),
+                self.comfortable(),
+            );
+            if !self.workflows.is_open()
+                && matches!(
+                    self.controls.focus(),
+                    layout::Focus::Results | layout::Focus::Pane
+                )
+            {
+                status.push_span(format!(" · {BACK_KEYS} cancels"));
             }
-            if let Some(lib) = library {
-                if status.width() != 0 {
-                    status.push_span("\n");
-                }
-                append(&mut status, lib);
+        } else if news {
+            if let Some(s) = &self.status {
+                status = s.line.clone();
             }
+            if picks.count > 0 {
+                append(&mut status, lines::picks_suffix(picks.count, false));
+            }
+        } else if picks.count > 0 {
+            status = picks.line.clone();
+        }
+        for line in [warning, library.filter(|_| !running && !separate)]
+            .into_iter()
+            .flatten()
+        {
+            if status.width() != 0 {
+                status.push_span("\n");
+            }
+            append(&mut status, line);
         }
         if (!self.session.on_splash() || status.width() > 0)
             && let Some(w) = lines::narrow_warning(self.width())

@@ -15,6 +15,8 @@ Rust library internals are not stable automation interfaces.
 ## Unreleased
 
 - `--json` still writes the listing when stderr cannot receive a warning.
+- Fullscreen search warnings stay with the displayed results, including
+  after cancelling or dismissing a failed replacement search.
 
 ## 0.2.0 — 2026-12-20
 

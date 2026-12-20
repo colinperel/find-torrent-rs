@@ -71,7 +71,6 @@ enum StatusKind {
     BrowseCue,
     BrowsePrompt,
     NumericError,
-    PartialFailure,
 }
 struct Status {
     line: Line<'static>,
@@ -321,6 +320,7 @@ impl App {
     }
     fn restored(&mut self) {
         self.next_derive = None;
+        self.controls.reset_status_scroll();
         // Partial rows' picks and toggles go with the reverted search.
         let saved = self.saved_view.take().filter(|saved| {
             matches!(self.session.state(),
@@ -470,18 +470,7 @@ impl App {
                     if self.jobs.indexers.is_none() {
                         self.probe();
                     }
-                    if let Some(warning) = self
-                        .session
-                        .outcome()
-                        .as_ref()
-                        .and_then(super::lines::search_warnings)
-                    {
-                        if keep {
-                            self.notify(warning.to_string(), true, 5);
-                        } else {
-                            self.set_status(warning, StatusKind::PartialFailure);
-                        }
-                    }
+                    self.controls.reset_status_scroll();
                 }
                 self.derive(landed);
                 self.controls.land(!self.rows.is_empty());
@@ -613,12 +602,8 @@ impl App {
                     self.rows.reset_view();
                     self.cursor = 0;
                     self.scroll.reset();
-                    let warning = super::lines::search_warnings(&outcome);
                     self.session.show_cached(*outcome);
                     self.restored();
-                    if let Some(warning) = warning {
-                        self.set_status(warning, StatusKind::PartialFailure);
-                    }
                     self.controls.focus_results(!self.rows.is_empty());
                 }
             }

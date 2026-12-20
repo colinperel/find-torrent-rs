@@ -818,6 +818,11 @@ async fn protocol_toggle_notifies_when_automatic_sort_changes() {
 #[tokio::test]
 async fn reverting_a_replacement_search_restores_scroll_cursor_picks_and_details() {
     let server = FakeProwlarr::start().await;
+    server
+        .lock()
+        .search_payloads
+        .insert("2".into(), serde_json::json!([null]));
+    let warning = "skipped 1 invalid release row";
     let mut tui = TuiDriver::builder(&server.url)
         .query("big")
         .size(120, 30)
@@ -835,12 +840,15 @@ async fn reverting_a_replacement_search_restores_scroll_cursor_picks_and_details
             .collect()
     };
     let rank = |row: &str| row.split_whitespace().next().unwrap().to_owned();
+    assert!(tui.paint().contains(warning));
+    server.lock().search_payloads.clear();
     let applied = rows(&mut tui);
     let cursor = result_at_cursor(&mut tui);
     assert!(!applied.is_empty());
     assert!(!applied.iter().any(|row| rank(row) == "1"), "{applied:?}");
     let assert_restored = |tui: &mut TuiDriver, how: &str| {
         let screen = tui.paint();
+        assert!(screen.contains(warning), "{how}:\n{screen}");
         assert_eq!(rows(tui), applied, "{how}:\n{screen}");
         assert_eq!(result_at_cursor(tui), cursor, "{how}");
         assert!(screen.contains("1 picked"), "{how}:\n{screen}");
@@ -871,11 +879,15 @@ async fn reverting_a_replacement_search_restores_scroll_cursor_picks_and_details
         .await;
     tui.press(KeyCode::Esc);
     assert_restored(&mut tui, "dismissed failure after retry");
+    tui.tick_after(Duration::from_secs(10));
+    tui.resize(72, 24);
+    assert!(tui.paint().contains(warning));
 
     // A replacement that lands starts afresh.
     server.lock().failing_indexers.clear();
     submit(&mut tui, "grabbable");
     let landed = tui.wait_loaded().await;
+    assert!(!landed.contains(warning), "{landed}");
     assert!(!landed.contains("picked"), "{landed}");
     assert!(result_at_cursor(&mut tui).contains("GOOD"), "{landed}");
     assert!(!tui.footer().contains("close details"));

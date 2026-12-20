@@ -27,7 +27,7 @@ Use loopback services, synthetic data and temporary configuration and state.
   broken listing pipe in `src/cli/run.rs` and `src/terminal.rs`. A lost optional
   warning must not suppress the listing. Preserve early stdout closure behavior
   and the existing requested-grab safeguards, including exit 141.
-- [ ] **1B. Restore warnings with results.** In a PTY, load a partial result,
+- [x] **1B. Restore warnings with results.** In a PTY, load a partial result,
   start a blocked replacement search and cancel it. The row returned but its
   skipped-release warning disappeared. Derive persistent warnings from the
   displayed outcome in `src/tui/app.rs` and `src/tui/lines.rs`. Test cancellation
