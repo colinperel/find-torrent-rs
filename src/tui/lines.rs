@@ -243,7 +243,9 @@ pub(super) fn results_heading(
 }
 
 pub(super) fn sort_label(filters: &TuiFilters, request: &SearchRequest) -> String {
-    if filters.preferred_title(request).is_some() {
+    if filters.season_sort {
+        "season".into()
+    } else if filters.preferred_title(request).is_some() {
         "title match + quality".into()
     } else {
         filters.effective.sort_order.to_string()

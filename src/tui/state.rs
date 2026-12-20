@@ -21,11 +21,18 @@ use crate::titles::{
 };
 use crate::tui::presentation::AnalyzedTitle;
 
-pub const SORT_CYCLE: [SortOrder; 4] = [
-    SortOrder::Quality,
-    SortOrder::Seeders,
-    SortOrder::Newest,
-    SortOrder::Largest,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableSort {
+    Ranked(SortOrder),
+    Season,
+}
+
+pub const SORT_CYCLE: [TableSort; 5] = [
+    TableSort::Ranked(SortOrder::Quality),
+    TableSort::Ranked(SortOrder::Seeders),
+    TableSort::Ranked(SortOrder::Newest),
+    TableSort::Ranked(SortOrder::Largest),
+    TableSort::Season,
 ];
 /// Widen first: `p` from the default reaches `any` in one press, which is what
 /// the zero-results pane recommends and by far the commonest reason to press it.
@@ -58,6 +65,7 @@ pub struct TuiFilters {
     pub kind_explicit: bool,
     /// An explicit sort also disables automatic English-first ranking.
     pub sort_explicit: bool,
+    pub season_sort: bool,
 }
 
 impl TuiFilters {
@@ -83,6 +91,7 @@ impl TuiFilters {
             season_only: true,
             kind_explicit: false,
             sort_explicit: false,
+            season_sort: false,
         }
     }
 
@@ -93,6 +102,7 @@ impl TuiFilters {
             season_only: launch.season_only,
             kind_explicit,
             sort_explicit: launch.sort_explicit,
+            season_sort: false,
         }
     }
 
@@ -108,8 +118,27 @@ impl TuiFilters {
         TitleYear::query(&request.query)
     }
 
+    pub fn table_sort(&self) -> TableSort {
+        if self.season_sort {
+            TableSort::Season
+        } else {
+            TableSort::Ranked(self.effective.sort_order)
+        }
+    }
+
+    pub fn choose_sort(&mut self, sort: TableSort, browse: bool) {
+        match sort {
+            TableSort::Ranked(value) => self.set_sort(Some(value), browse),
+            TableSort::Season => {
+                self.set_sort(Some(SortOrder::Quality), browse);
+                self.season_sort = true;
+            }
+        }
+    }
+
     /// Choosing even the current sort overrides automatic ranking.
     pub fn set_sort(&mut self, chosen: Option<SortOrder>, browse: bool) {
+        self.season_sort = false;
         self.sort_explicit = chosen.is_some();
         self.effective.resolve_sort(chosen, browse);
     }
@@ -124,7 +153,7 @@ impl TuiFilters {
         } else {
             None
         };
-        self.set_sort(
+        self.effective.resolve_sort(
             self.sort_explicit.then_some(self.effective.sort_order),
             request.browse,
         );
@@ -175,6 +204,7 @@ impl ModeFilters {
         let (f, start) = (&live.effective, &initial.effective);
         live.season_only != initial.season_only
             || live.hide_in_library != initial.hide_in_library
+            || live.season_sort != initial.season_sort
             || live.sort_explicit != initial.sort_explicit
             || live.kind_explicit != initial.kind_explicit
             || (live.sort_explicit && f.sort_order != start.sort_order)
@@ -707,6 +737,8 @@ pub struct ResultRow {
     /// Why the release looks fake; only shown rows (`x`) can carry one.
     pub suspect: Option<Suspicion>,
     pub group: Option<EncodeIdentity>,
+    pub season: Option<crate::titles::SeasonKey>,
+    pub group_extras: bool,
     pub group_size: usize,
     /// 0 for the head or a standalone row.
     pub alternate_number: usize,
@@ -727,6 +759,8 @@ impl ResultRow {
             selected: false,
             suspect: None,
             group: None,
+            season: None,
+            group_extras: false,
             group_size: 1,
             alternate_number: 0,
             expanded: false,
@@ -762,12 +796,12 @@ mod tests {
             ProtocolFilter::Torrent
         );
         assert_eq!(
-            cycle_next(SortOrder::Title, &SORT_CYCLE),
-            SortOrder::Quality
+            cycle_next(TableSort::Ranked(SortOrder::Title), &SORT_CYCLE),
+            TableSort::Ranked(SortOrder::Quality)
         );
         assert_eq!(
-            cycle_next(SortOrder::Largest, &SORT_CYCLE),
-            SortOrder::Quality
+            cycle_next(TableSort::Ranked(SortOrder::Largest), &SORT_CYCLE),
+            TableSort::Season
         );
     }
 

@@ -10,7 +10,10 @@ use crate::{
     titles::{KindFilter, casefold},
     tui::{
         layout::ControlId,
-        state::{ModeFilters, PROTOCOL_CYCLE, SORT_CYCLE, SearchRequest, TuiFilters, cycle_next},
+        state::{
+            ModeFilters, PROTOCOL_CYCLE, SORT_CYCLE, SearchRequest, TableSort, TuiFilters,
+            cycle_next,
+        },
     },
 };
 use std::{
@@ -36,7 +39,7 @@ enum Choice {
     Category(String),
     Indexer(String),
     Protocol(ProtocolFilter),
-    Sort(SortOrder),
+    Sort(TableSort),
     HideLibrary(bool),
     English(bool),
     Kind(KindFilter),
@@ -76,7 +79,8 @@ impl Choice {
             Self::Indexer(name) if name.is_empty() => "all indexers".into(),
             Self::Indexer(name) => terminal_text(name),
             Self::Protocol(value) => value.to_string(),
-            Self::Sort(value) => value.to_string(),
+            Self::Sort(TableSort::Ranked(value)) => value.to_string(),
+            Self::Sort(TableSort::Season) => "season".into(),
             Self::Kind(value) => value.to_string(),
             Self::Resolution(value) => resolution_label(value),
             Self::HideLibrary(_) | Self::English(_) | Self::HideSuspect(_) => String::new(),
@@ -287,7 +291,7 @@ impl Controls {
         Some(match id {
             ControlId::Indexer => Choice::Indexer(self.indexer.clone()),
             ControlId::Protocol => Choice::Protocol(filters.effective.protocol_filter),
-            ControlId::Sort => Choice::Sort(filters.effective.sort_order),
+            ControlId::Sort => Choice::Sort(filters.table_sort()),
             ControlId::Kind => Choice::Kind(filters.effective.kind),
             ControlId::Resolution => Choice::Resolution(filters.effective.resolution.clone()),
             _ => return None,
@@ -317,7 +321,13 @@ impl Controls {
                 .copied()
                 .map(Choice::Protocol)
                 .collect(),
-            ControlId::Sort => SortOrder::ALL.iter().copied().map(Choice::Sort).collect(),
+            ControlId::Sort => SortOrder::ALL
+                .iter()
+                .copied()
+                .map(TableSort::Ranked)
+                .chain([TableSort::Season])
+                .map(Choice::Sort)
+                .collect(),
             ControlId::Kind => KINDS.into_iter().map(Choice::Kind).collect(),
             ControlId::Resolution => {
                 let mut options: Vec<_> = std::iter::once(BTreeSet::new())
@@ -380,7 +390,7 @@ impl Controls {
             Local::Protocol => {
                 Choice::Protocol(cycle_next(live.effective.protocol_filter, &PROTOCOL_CYCLE))
             }
-            Local::Sort => Choice::Sort(cycle_next(live.effective.sort_order, &SORT_CYCLE)),
+            Local::Sort => Choice::Sort(cycle_next(live.table_sort(), &SORT_CYCLE)),
             Local::HideLibrary => Choice::HideLibrary(!live.hide_in_library),
             Local::HideSuspect => Choice::HideSuspect(!live.effective.hide_suspect),
             Local::English => Choice::English(!live.effective.english_only),
@@ -443,7 +453,7 @@ impl Controls {
                     };
                 }
             }
-            Choice::Sort(value) => filters.set_sort(Some(value), request.browse),
+            Choice::Sort(value) => filters.choose_sort(value, request.browse),
             Choice::HideLibrary(value) => filters.hide_in_library = value,
             Choice::English(value) => filters.effective.english_only = value,
             Choice::Kind(value) => {

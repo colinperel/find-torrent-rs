@@ -275,7 +275,7 @@ fn ordinary_frames_keep_the_gutters_decision_lines_and_footer() {
         library_pending: false,
         settled: true,
         skeleton: false,
-        sort_order: SortOrder::Quality,
+        sort_order: Some(SortOrder::Quality),
     };
     let base = source.columns(160);
     let waiting = TableView {
@@ -405,7 +405,7 @@ fn full_width_numbers_fill_their_table_cells() {
     for width in [80, 110, 120, 140] {
         let source = TableView {
             rows: &rows,
-            sort_order: SortOrder::Seeders,
+            sort_order: Some(SortOrder::Seeders),
             show_protocol: false,
             show_library: false,
             library_pending: false,
@@ -715,7 +715,7 @@ fn cursor_row_preserves_semantic_foreground_colors_and_unifies_seeder_tiers() {
         library_pending: false,
         settled: true,
         skeleton: false,
-        sort_order: SortOrder::Seeders,
+        sort_order: Some(SortOrder::Seeders),
     }
     .prepare(80);
     let hints = [];

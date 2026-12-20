@@ -13,7 +13,7 @@ use crate::formatting::grouped;
 use crate::library::LibraryScan;
 use crate::models::{ContentKey, Magnitude, Release};
 use crate::results::{ExclusionReason, ListingFacts, Overlays, filter_with_facts, suspicion};
-use crate::titles::{EncodeIdentity, Kind, KindFilter, casefold};
+use crate::titles::{EncodeIdentity, Kind, KindFilter, SeasonKey, SeriesYears, casefold};
 use crate::tui::state::{
     Listing, ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key,
 };
@@ -102,6 +102,7 @@ impl MatchCache {
 /// including the empty projection used between searches.
 #[derive(Default)]
 struct DerivedRows {
+    years: SeriesYears,
     groups: Vec<Vec<ResultRow>>,
     prepared: Option<PreparedCounts>,
     has_packs_and_episodes: bool,
@@ -351,6 +352,10 @@ impl RowModel {
         self.library_hidden_title = rows.library_hidden_title;
         self.has_packs_and_episodes = rows.has_packs_and_episodes;
         self.prepared = rows.prepared;
+        self.view
+            .open_seasons
+            .retain(|key| !rows.years.ambiguous(&key.name) || self.view.years.ambiguous(&key.name));
+        self.view.years = rows.years;
         self.groups = rows.groups;
         self.project_rows();
     }
@@ -467,7 +472,28 @@ impl RowModel {
         if outcome.other_episodes > 0 {
             reasons.insert(0, (outcome.other_episodes, "not exact episode".into()));
         }
-        let groups = encode_groups(releases, &filtered.kept, &facts);
+        let years = if filters.season_sort || !self.view.open_seasons.is_empty() {
+            SeriesYears::collect(facts.iter().filter_map(|f| f.pack.as_ref()))
+        } else {
+            SeriesYears::default()
+        };
+        let mut groups = encode_groups(releases, &filtered.kept, &facts);
+        let mut keys = Vec::new();
+        if filters.season_sort {
+            keys.resize(facts.len(), None);
+            for (_, members) in &groups {
+                if let [i] = members.as_slice()
+                    && let Some(key) = facts[*i].pack.as_ref().and_then(|p| years.resolve(p))
+                {
+                    keys[*i] = Some(key);
+                }
+            }
+            groups.sort_by(|a, b| {
+                let ka = &keys[a.1[0]];
+                let kb = &keys[b.1[0]];
+                (ka.is_none(), ka).cmp(&(kb.is_none(), kb))
+            });
+        }
         let show = self.show_limit;
         // The cap applies to groups, but every other exclusion (and the
         // received total) counts releases, including alternate encodes.
@@ -499,6 +525,8 @@ impl RowModel {
                         selected: self.is_marked(releases[i]),
                         suspect: filtered.flags[i].clone(),
                         group: key.clone(),
+                        season: keys.get_mut(i).and_then(Option::take),
+                        group_extras: false,
                         group_size: members.len(),
                         alternate_number: member,
                         expanded: false,
@@ -514,6 +542,7 @@ impl RowModel {
             deduplicated_count: filtered.deduplicated_count,
         });
         DerivedRows {
+            years,
             groups,
             prepared,
             has_packs_and_episodes: packs && episodes,
@@ -531,12 +560,53 @@ impl RowModel {
         self.visible.clear();
         let is_browse = self.outcome.as_ref().is_some_and(|o| o.request.browse);
         let total: usize = self.groups.iter().map(Vec::len).sum();
-        for (g, group) in self.groups.iter_mut().enumerate() {
+        let mut g = 0;
+        while g < self.groups.len() {
+            // Season units are adjacent after ordering. Leave the capped
+            // groups intact for selection and submission.
+            if let Some(key) = self.groups[g][0].season.as_ref() {
+                let end = g + self.groups[g..]
+                    .iter()
+                    .take_while(|group| group[0].season.as_ref() == Some(key))
+                    .count();
+                let size = end - g;
+                let expanded = size > 1 && self.view.open_seasons.contains(key);
+                let extras = self.groups[g..end].iter().any(|unit| {
+                    unit[0]
+                        .analysis
+                        .facts
+                        .pack
+                        .as_ref()
+                        .is_some_and(|p| p.extras)
+                });
+                let picks = if expanded {
+                    0
+                } else {
+                    self.groups[g + 1..end]
+                        .iter()
+                        .filter(|unit| unit[0].selected)
+                        .count()
+                };
+                let head = self.visible.len() + 1;
+                for (i, unit) in self.groups[g..end].iter_mut().enumerate() {
+                    let row = &mut unit[0];
+                    row.group_size = size;
+                    row.alternate_number = i;
+                    row.group_extras = extras;
+                    row.expanded = expanded;
+                    row.folded_picks = if i == 0 { picks } else { 0 };
+                    row.position = head + if expanded { i } else { 0 };
+                    if expanded || i == 0 {
+                        self.visible.push((g + i, 0));
+                    }
+                }
+                g = end;
+                continue;
+            }
+            let group = &mut self.groups[g];
             let group_len = group.len();
             let default_expanded = !is_browse && group_len > 1 && group_len * 2 > total;
-            let Some((head, alternates)) = group.split_first_mut() else {
-                continue;
-            };
+            let (head, alternates) = group.split_first_mut().expect("nonempty encode group");
             head.expanded = head.group.as_ref().is_some_and(|key| {
                 self.view
                     .group_overrides
@@ -560,12 +630,27 @@ impl RowModel {
                     row.position = head.position;
                 }
             }
+            g += 1;
         }
     }
 
     /// `z` on a grouped row: expand or fold its encodes. False when the row
     /// is not in a group.
     pub fn toggle_group(&mut self, index: usize) -> bool {
+        if let Some(row) = self.row(index)
+            && let Some(key) = row.season.clone()
+        {
+            if row.group_size < 2 {
+                return false;
+            }
+            if row.expanded {
+                self.view.open_seasons.remove(&key);
+            } else {
+                self.view.open_seasons.insert(key);
+            }
+            self.project_rows();
+            return true;
+        }
         let Some((key, expanded)) = self
             .row(index)
             .and_then(|row| row.group.clone().map(|key| (key, row.expanded)))
@@ -645,35 +730,22 @@ impl RowModel {
             self.view.selected_keys.remove(key);
         }
         let mut refresh = Vec::new();
-        for (g, group) in self.groups.iter_mut().enumerate() {
-            let mut finished = Vec::new();
-            for (m, row) in group.iter_mut().enumerate() {
-                if row.listing_key().is_some_and(|key| keys.contains(&key)) {
-                    row.selected = false;
-                    finished.push((g, m));
-                }
-            }
-            if finished.is_empty() {
-                continue;
-            }
-            // A finished folded pick changes the head's badge, not its mark.
-            if group[0].expanded {
-                refresh.extend(finished);
-            } else {
-                refresh.push((g, 0));
+        for row in self.groups.iter_mut().flatten() {
+            if row.listing_key().is_some_and(|key| keys.contains(&key)) {
+                row.selected = false;
+                // Hidden rows share their visible head's position.
+                refresh.push(row.position - 1);
             }
         }
+        refresh.dedup();
         self.project_rows();
         refresh
-            .into_iter()
-            .filter_map(|cell| self.visible.iter().position(|&shown| shown == cell))
-            .collect()
     }
 
     /// A new search: picks and expansion belonged to the old results.
     pub fn reset_view(&mut self) {
         self.clear_marks();
-        self.view.group_overrides.clear();
+        self.view = ViewState::default();
     }
 
     /// Hand the current choices to a replacement's rollback point.
@@ -772,6 +844,8 @@ impl RowModel {
 #[derive(Clone, Default)]
 pub struct ViewState {
     selected_keys: HashSet<ListingKey>,
+    open_seasons: HashSet<SeasonKey>,
+    years: SeriesYears,
     group_overrides: HashMap<EncodeIdentity, bool>,
 }
 
@@ -858,6 +932,104 @@ mod tests {
             payload["infoHash"] = hash.into();
         }
         Release::from_payload(&payload).expect("valid fixture")
+    }
+
+    #[test]
+    fn season_projection_caps_before_folding_and_keeps_exact_picks() {
+        let names = [
+            "Harbor Lights S03 2160p WEB-DL-A",
+            "Harbor Lights S07 2160p WEB-DL-B",
+            "Harbor.Lights.(1997).Season.3.S03.1080p.BluRay-C",
+            "Harbor Lights S03 Part 1 1080p",
+            "Harbor Lights S03E01 1080p HDTV-E",
+            "Harbor Lights S07 1080p BluRay-F",
+            "Harbor Lights S03 720p WEB-DL-G",
+            "Harbor Lights S01-S03 720p",
+        ];
+        let snap = outcome(
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, t)| release(t, t, 100 - i as u64, None))
+                .collect(),
+            false,
+        );
+        let mut f = filters();
+        let mut m = model();
+        m.derive(Some(snap.clone()), &f);
+        assert_eq!(titles(&m), names);
+        // Fixed A-H rank isolates projection from quality weights.
+        f.season_sort = true;
+        m.derive(Some(snap.clone()), &f);
+        let check = |m: &RowModel, expected: &[usize], excluded: usize| {
+            assert_eq!(
+                titles(m),
+                expected.iter().map(|&i| names[i]).collect::<Vec<_>>()
+            );
+            assert_eq!(m.len() + m.folded_count() + excluded, 8);
+        };
+        check(&m, &[0, 1, 3, 4, 7], 0);
+        assert!(m.toggle_group(0));
+        check(&m, &[0, 2, 6, 1, 3, 4, 7], 0);
+        assert!(m.toggle_group(3));
+        check(&m, &[0, 2, 6, 1, 5, 3, 4, 7], 0);
+        m.set_selected(1, true);
+        assert!(m.toggle_group(1));
+        assert_eq!(m.row(0).unwrap().folded_picks, 1);
+        m.select_all();
+        assert_eq!(m.picked().len(), 7);
+        assert!(m.picked().iter().all(|r| r.release.title != names[6]));
+        f.effective.title_contains = "1997".into();
+        m.derive(Some(snap.clone()), &f);
+        check(&m, &[2], 7);
+        assert_eq!(m.row(0).unwrap().group_size, 1);
+        f.effective.title_contains.clear();
+        m.bump_show(-6);
+        m.derive(Some(snap.clone()), &f);
+        check(&m, &[0], 6);
+        assert_eq!(m.hidden_reasons, ["6 over row cap (+)"]);
+        m.bump_show(6);
+        m.derive(Some(snap), &f);
+        check(&m, &[0, 1, 5, 3, 4, 7], 0);
+    }
+
+    #[test]
+    fn season_order_is_numeric_and_hidden_remakes_split_undated_rows() {
+        use crate::tui::state::TableSort;
+        let mut f = filters();
+        f.choose_sort(TableSort::Season, false);
+        let mut m = model();
+        let names = [
+            "Harbor S10",
+            "Harbor S02",
+            "Harbor (1997) S01 1080p",
+            "Harbor S01 720p",
+            "Harbor (2020) S01",
+        ];
+        let snapshot = |n| {
+            outcome(
+                names[..n]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| release(t, t, 50 - i as u64, None))
+                    .collect(),
+                false,
+            )
+        };
+        m.derive(Some(snapshot(4)), &f);
+        assert_eq!(titles(&m), [names[2], names[1], names[0]]);
+        assert!(m.toggle_group(0));
+        f.set_sort(Some(SortOrder::Quality), false);
+        m.derive(Some(snapshot(4)), &f);
+        assert_eq!(m.len(), 4);
+        f.choose_sort(TableSort::Season, false);
+        m.derive(Some(snapshot(4)), &f);
+        assert!(m.row(0).unwrap().expanded);
+        f.effective.min_seeders = 47.into();
+        m.derive(Some(snapshot(5)), &f);
+        assert_eq!(m.len(), 4);
+        assert!(m.view.open_seasons.is_empty());
+        assert!(m.rows().all(|r| r.group_size == 1));
     }
 
     fn filters() -> TuiFilters {

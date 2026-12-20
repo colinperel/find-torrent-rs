@@ -72,7 +72,7 @@ pub struct TableView<'a> {
     pub settled: bool,
     /// Only while waiting for the first indexer (not during name resolution).
     pub skeleton: bool,
-    pub sort_order: SortOrder,
+    pub sort_order: Option<SortOrder>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,7 +251,7 @@ struct TableColumns {
     columns: Columns,
     protocol: bool,
     library: bool,
-    sort: SortOrder,
+    sort: Option<SortOrder>,
     title_width: usize,
     gutter: usize,
 }
@@ -261,7 +261,7 @@ impl TableColumns {
         let layout = self.columns.layout;
         let label = |text, key| {
             let mut line = Line::raw(text);
-            if let Some((col, glyph)) = sort_header(self.sort)
+            if let Some((col, glyph)) = self.sort.and_then(sort_header)
                 && key == col
             {
                 line.push_span(Span::styled(glyph, BOLD));
@@ -488,12 +488,10 @@ impl TableView<'_> {
             .iter()
             .map(|row| row_title(row, columns, gutter))
             .collect();
-        let measured = titles
-            .iter()
-            .map(line_width)
-            .max()
-            .unwrap_or_default()
-            .max(gutter + "Title".len() + usize::from(self.sort_order == SortOrder::Title));
+        let measured =
+            titles.iter().map(line_width).max().unwrap_or_default().max(
+                gutter + "Title".len() + usize::from(self.sort_order == Some(SortOrder::Title)),
+            );
         // Measure the entire prepared set, never just the viewport. Wide
         // streaming tables keep their fixed baseline until the final reply.
         let fit_title = !self.rows.is_empty() && (self.settled || width <= TuiWidth::QUALITY);

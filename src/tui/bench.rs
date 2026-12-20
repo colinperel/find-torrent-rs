@@ -49,6 +49,7 @@ fn measure_fixture(packs: bool) {
     };
     for (indexer, target) in (1u64..).zip(indexers) {
         let mut releases = Vec::new();
+        filters.set_sort(None, false);
         for i in 0..400 {
             let quality = ["2160p BluRay HEVC", "1080p WEB-DL x264", "720p HDTV"][i % 3];
             let title = if packs {
@@ -109,6 +110,10 @@ fn measure_fixture(packs: bool) {
             );
         };
         measure("derive", &filters);
+        if packs {
+            filters.choose_sort(super::state::TableSort::Season, false);
+            measure("season", &filters);
+        }
         filters.effective.title_contains = if packs { "harbor 1" } else { "film" }.into();
         measure("refine", &filters);
         filters.effective.title_contains.clear();
@@ -116,6 +121,10 @@ fn measure_fixture(packs: bool) {
         measure("sort", &filters);
         filters.set_sort(None, snapshot.request.browse);
         measure("restore", &filters);
+        if packs {
+            filters.choose_sort(super::state::TableSort::Season, false);
+            measure("season restore", &filters);
+        }
 
         let table_rows: Vec<_> = rows
             .rows()
@@ -138,7 +147,7 @@ fn measure_fixture(packs: bool) {
             library_pending: false,
             settled: true,
             skeleton: false,
-            sort_order: filters.effective.sort_order,
+            sort_order: (!filters.season_sort).then_some(filters.effective.sort_order),
         };
         for width in [80, 100, 120, 160] {
             let start = Instant::now();

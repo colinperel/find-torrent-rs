@@ -32,7 +32,7 @@ fn prepare(results: &[ResultRow], width: usize, settled: bool) -> PreparedTable 
         library_pending: false,
         settled,
         skeleton: false,
-        sort_order: SortOrder::Quality,
+        sort_order: Some(SortOrder::Quality),
     }
     .prepare(width)
 }

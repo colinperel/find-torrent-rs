@@ -322,7 +322,8 @@ impl App {
             library_pending: self.results.rows.library.is_none(),
             settled: s.is_none(),
             skeleton: s.is_some_and(|s| s.phase == SearchPhase::Searching),
-            sort_order: self.filters.live().effective.sort_order,
+            sort_order: (!self.filters.live().season_sort)
+                .then_some(self.filters.live().effective.sort_order),
         };
         self.results.table = Some(t.prepare(self.width()));
     }

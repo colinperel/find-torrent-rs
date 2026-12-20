@@ -291,7 +291,7 @@ pub struct SeasonKey {
 }
 
 /// Missing map entries mean undated; None means multiple explicit years.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SeriesYears(std::collections::HashMap<String, Option<u16>>);
 
 impl SeriesYears {

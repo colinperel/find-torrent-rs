@@ -132,29 +132,34 @@ adds 400 series-season keys across four synthetic indexers.
 
 ### 2. Order and fold the surviving rows
 
-- [ ] Add Season to the fullscreen [sort cycle](../src/tui/state.rs) and
+- [x] Add Season to the fullscreen [sort cycle](../src/tui/state.rs) and
   [filter choices](../src/tui/controls/choices.rs), not the shared CLI
   sort values. Track it as an explicit TUI choice with quality as the
   underlying sort. Follow existing explicit-sort and reset behavior.
   Show `s season` in the filter line, not a false Quality sort arrow.
-- [ ] In [RowModel](../src/tui/rows.rs), apply normal filters (including
+- [x] In [RowModel](../src/tui/rows.rs), apply normal filters (including
   title refinement), deduplication, explicit quality ranking and
   `encode_groups` first. In season order only, stably sort these units
   by resolved series name, year and numeric season. Within a season keep
   quality order; put everything without a key afterward in its existing
   relative order. No pairwise title scans or hash-map iteration order.
-- [ ] Apply the existing group cap **before** the extra season folds.
+- [x] Apply the existing group cap **before** the extra season folds.
   Only fold admitted singleton packs; never nest groups. Keep the first
   as the real head, even if it cannot be picked. A singleton has no badge.
   With `--show 2` the fixture admits A and C only: one shown, one folded,
   six excluded. No backfill. Test `+` and `-` on the pre-fold cap.
   Filtering down to C shows C alone; expansion never bypasses a filter.
-- [ ] Keep canonical capped groups for picks and counts. Project visible
+- [x] Keep canonical capped groups for picks and counts. Project visible
   rows by index. Use a distinct display key (resolved series, season),
   not a position, head ID or fake `EncodeIdentity`. Start season folds
   collapsed, without the existing dominant-encode auto-open heuristic.
   Keep manual choices for the same key across refinements and sort changes
   in this search. Clear stale choices on ambiguous splits.
+
+Evidence: `season_projection_caps_before_folding_and_keeps_exact_picks`
+(initial E0609, missing sort) exercises 8 → 5 → 7 → 8 and the two-unit cap.
+`season_order_is_numeric_and_hidden_remakes_split_undated_rows` covers
+1/2/10, sort restoration and a locally hidden second year.
 
 ### 3. Connect the table, controls and review
 
