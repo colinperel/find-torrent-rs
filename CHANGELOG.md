@@ -14,12 +14,33 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
-- **Privacy defaults:** Omitted `history` and `airdates` now default to
-  `false`, including in new starter files. Set `history = true` to keep
-  fullscreen queries across sessions. Set `airdates = true` to allow TVmaze
-  show-name lookups for Up Next and unaired-episode checks. Without those
-  checks, an unattended grab can select a previously hidden unaired release.
-  Existing settings and saved files are not changed.
+## 0.3.0 — 2026-12-20
+
+Source-only release. [Build and install from source](README.md#install-from-source).
+
+### Breaking change and migration from 0.2.0
+
+Fullscreen search history and TVmaze lookups are now opt-in. Omitted
+`history` and `airdates` settings default to `false` instead of `true`.
+New starter files set both to `false`. Explicit settings still apply,
+including `true` values in a 0.2.0 starter file. Upgrading does not rewrite
+your configuration or delete saved history or cached schedules.
+
+**Before running unattended TV grabs**, check `airdates`. When it is off,
+trova skips unaired-episode checks and disables Up Next. An unattended
+grab can select a previously hidden unaired release.
+
+To keep either former default, set the corresponding key at the top level
+of `$XDG_CONFIG_HOME/trova/config.toml` (normally `~/.config/trova/config.toml`),
+before any table headers:
+
+```toml
+history = true   # Save fullscreen queries across sessions.
+airdates = true  # Send show names to TVmaze for episode checks and Up Next.
+```
+
+### Other changes
+
 - JSON and human listings still reach stdout if stderr cannot receive a
   warning. Commands that can prompt for or submit a grab still stop.
 - Fullscreen search warnings stay with the displayed results, including
