@@ -1190,3 +1190,35 @@ async fn category_picker_and_checkboxes_work_end_to_end() {
     driver.press_char(' ');
     assert_shows(&driver.paint(), &["[ ] hide owned"]);
 }
+
+#[tokio::test]
+async fn empty_results_omit_owned_hint_without_library_and_use_singular_release_count() {
+    let fake = FakeProwlarr::start().await;
+    fake.lock().search_payloads.insert(
+        "1".into(),
+        serde_json::json!([{
+            "title": "Solo.Film.2024.1080p.WEB-DL.x264-GRP",
+            "seeders": 50,
+            "size": 1_000_000_000_u64,
+            "indexer": "Alpha",
+            "indexerId": 1,
+            "infoHash": "1111",
+            "guid": "magnet:?xt=urn:btih:1111",
+        }]),
+    );
+    fake.lock()
+        .search_payloads
+        .insert("2".into(), serde_json::json!([]));
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("solo")
+        .size(120, 30)
+        .build();
+    driver.wait_loaded().await;
+
+    // Cycle resolution to 2160p so the single 1080p release is hidden.
+    driver.press_char('v');
+    let empty = driver.paint();
+    assert_shows(&empty, &["1 release at other resolutions hidden"]);
+    assert!(!empty.contains("1 releases"), "{empty}");
+    assert!(!empty.contains("l   show owned"), "{empty}");
+}

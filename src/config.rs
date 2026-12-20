@@ -210,16 +210,18 @@ airdates = true
 # tv_dir = \"~/TV Shows\"
 
 [defaults]
+# Built-in defaults shown below; uncomment and edit to override.
+# protocol = \"torrent\"
 # min_seeders = 5
+# hide_suspect = true
+# hide_in_library = true
+# season_only = true
+# Optional overrides (unset by default; sort follows mode, english_only defaults on in --tui and off in CLI):
 # max_size = \"10GiB\"
 # resolution = [\"1080p\", \"720p\"]
 # categories = [\"movies\", \"tv\"]
-# protocol = \"torrent\"
 # sort = \"quality\"
 # english_only = false
-# hide_suspect = true
-# hide_in_library = false
-# season_only = false
 ";
 
 /// Resolve the TOML location for help text without opening it or reading credentials.

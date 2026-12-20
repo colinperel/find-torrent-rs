@@ -431,11 +431,16 @@ impl RowModel {
             "pack"
         };
         let suffix = if self.kind_hidden != 1 { "s" } else { "" };
-        let label = |reason: Reason| match reason {
+        let label = |reason: Reason, count: usize| match reason {
             Reason::Protocol => format!("non-{}", filters.protocol_filter.as_str()),
             Reason::Seeders => format!("under {} seeders", grouped(&filters.min_seeders)),
             Reason::Size => "over size / unknown".into(),
-            Reason::Duplicate => "duplicates".into(),
+            Reason::Duplicate => if count == 1 {
+                "duplicate"
+            } else {
+                "duplicates"
+            }
+            .into(),
             Reason::Title => "not title match".into(),
             Reason::Season => "other seasons".into(),
             Reason::Suspect => "suspect".into(),
@@ -448,7 +453,7 @@ impl RowModel {
             .hidden
             .iter()
             .filter(|&(_, &count)| count > 0)
-            .map(|(&reason, &count)| (count, label(reason)))
+            .map(|(&reason, &count)| (count, label(reason, count)))
             .collect();
         if outcome.other_episodes > 0 {
             reasons.insert(0, (outcome.other_episodes, "not exact episode".into()));
@@ -1511,5 +1516,22 @@ mod tests {
         assert!(model.library_hidden_dominant());
         // Neither Alpha nor Beta has >50% of the 2 actually-hidden releases.
         assert_eq!(model.library_hidden_title, None);
+    }
+
+    #[test]
+    fn duplicate_exclusion_label_uses_singular_for_one_duplicate() {
+        let shared = "a".repeat(40);
+        let mut model = model();
+        model.derive(
+            Some(outcome(
+                vec![
+                    release("Film.2024.1080p.WEB-DL-ONE", "g1", 80, Some(shared.clone())),
+                    release("Film.2024.1080p.WEB-DL-ONE", "g2", 40, Some(shared)),
+                ],
+                false,
+            )),
+            &filters(),
+        );
+        assert_eq!(model.hidden_reasons, vec!["1 duplicate"]);
     }
 }

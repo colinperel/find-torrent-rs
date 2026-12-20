@@ -100,8 +100,8 @@ pub struct Arguments {
     #[arg(long)]
     all_languages: bool,
 
-    /// Show and allow grabbing likely fakes, which are hidden by default.
-    /// JSON always includes them with a suspect reason.
+    /// Show and allow grabbing suspect releases (archives such as .iso and unaired episodes),
+    /// which are hidden by default. JSON always includes them with a suspect reason.
     #[arg(long, conflicts_with = "hide_suspect")]
     include_suspect: bool,
 

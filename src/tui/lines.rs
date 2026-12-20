@@ -914,18 +914,33 @@ pub fn zero_results_text(
                 }
             )
         } else if model.kind_hidden > 0 && model.unhidden_count() == 0 {
+            let noun = if model.kind_hidden == 1 {
+                "release"
+            } else {
+                "releases"
+            };
             format!(
-                "{} releases hidden by kind; m cycles packs → episodes → all",
+                "{} {noun} hidden by kind; m cycles packs → episodes → all",
                 grouped(model.kind_hidden)
             )
         } else if model.resolution_hidden > 0 && model.unhidden_count() == 0 {
+            let noun = if model.resolution_hidden == 1 {
+                "release"
+            } else {
+                "releases"
+            };
             format!(
-                "{} releases at other resolutions hidden; v changes resolution or use the res control for all",
+                "{} {noun} at other resolutions hidden; v changes resolution or use the res control for all",
                 grouped(model.resolution_hidden)
             )
         } else if model.foreign_hidden > 0 && model.unhidden_count() == 0 {
+            let noun = if model.foreign_hidden == 1 {
+                "release"
+            } else {
+                "releases"
+            };
             format!(
-                "{} foreign-language releases hidden; e reveals them",
+                "{} foreign-language {noun} hidden; e reveals them",
                 grouped(model.foreign_hidden)
             )
         } else if filters.hide_suspect && model.suspect_hidden > 0 && model.unhidden_count() == 0 {
@@ -969,7 +984,7 @@ pub fn zero_results_text(
         lines.push(Line::raw(format!("p   {verb} protocol (→ {next})")));
     }
     lines.push(Line::raw("f   raise max size · lower min seeders"));
-    if filters.hide_in_library {
+    if filters.hide_in_library && model.library_check_active() && model.library_hidden > 0 {
         lines.push(Line::raw("l   show owned"));
     }
     if filters.hide_suspect && model.suspect_hidden > 0 {

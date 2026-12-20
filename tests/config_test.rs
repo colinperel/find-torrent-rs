@@ -1348,6 +1348,8 @@ fn init_config_creates_private_starter_toml_without_overwriting() {
     assert!(contents.contains("airdates = true"));
     assert!(contents.contains("# api_key ="));
     assert!(contents.contains("prowlarr.example.invalid"));
+    assert!(contents.contains("# hide_in_library = true"));
+    assert!(contents.contains("# season_only = true"));
     assert!(!contents.contains(ENV_KEY));
 
     // Starter TOML loads cleanly when credentials come from env.
