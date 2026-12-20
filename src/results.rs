@@ -187,6 +187,8 @@ fn rank(
     }
 }
 
+/// Applied values for one result set. Draft text and the origin of a
+/// preference (automatic or explicit) aren't part of filtering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filters {
     pub ranking: titles::Ranking,
@@ -221,20 +223,14 @@ impl Default for Filters {
     }
 }
 
-/// The sort that ranks results: a chosen sort is never replaced; without one
-/// the sort follows the protocol and mode.
-pub(crate) fn effective_sort(
-    chosen: Option<SortOrder>,
-    protocol: ProtocolFilter,
-    browse: bool,
-) -> SortOrder {
-    chosen.unwrap_or_else(|| crate::models::default_sort_order(protocol, browse))
-}
-
-/// Whether ranking puts English-compatible audio first. Only search's
-/// automatic sort does; a chosen sort or browse ranks exactly by the sort.
-pub(crate) fn english_first(sort_explicit: bool, browse: bool) -> bool {
-    !(sort_explicit || browse)
+impl Filters {
+    /// A chosen sort is sticky. Only automatic search promotes English
+    /// audio, even if an explicit choice would yield the same sort order.
+    pub(crate) fn resolve_sort(&mut self, chosen: Option<SortOrder>, browse: bool) {
+        self.sort_order = chosen
+            .unwrap_or_else(|| crate::models::default_sort_order(self.protocol_filter, browse));
+        self.prefer_english = chosen.is_none() && !browse;
+    }
 }
 
 /// Resolve an explicit launch flag before its TOML default. Only a chosen
@@ -261,34 +257,34 @@ impl LaunchFilters {
             .or(config.protocol_filter)
             .unwrap_or(ProtocolFilter::Torrent);
         let sort = flags.sort_order.or(config.sort_order);
+        let mut filters = Filters {
+            protocol_filter,
+            ranking: config.ranking.clone(),
+            min_seeders: flags
+                .min_seeders
+                .as_ref()
+                .or(config.min_seeders.as_ref())
+                .cloned()
+                .unwrap_or_else(|| crate::models::DEFAULT_MIN_SEEDERS.into()),
+            max_size_bytes: flags
+                .max_size_bytes
+                .as_ref()
+                .or(config.max_size_bytes.as_ref())
+                .cloned(),
+            resolution: flags
+                .resolution
+                .as_ref()
+                .or(config.resolution.as_ref())
+                .cloned()
+                .unwrap_or_default(),
+            english_only: flags.english_only.or(config.english_only).unwrap_or(tui),
+            hide_suspect: flags.hide_suspect.or(config.hide_suspect).unwrap_or(true),
+            kind: kind.unwrap_or(KindFilter::All),
+            ..Filters::default()
+        };
+        filters.resolve_sort(sort, browse);
         Self {
-            filters: Filters {
-                protocol_filter,
-                sort_order: effective_sort(sort, protocol_filter, browse),
-                ranking: config.ranking.clone(),
-                prefer_english: english_first(sort.is_some(), browse),
-                min_seeders: flags
-                    .min_seeders
-                    .as_ref()
-                    .or(config.min_seeders.as_ref())
-                    .cloned()
-                    .unwrap_or_else(|| crate::models::DEFAULT_MIN_SEEDERS.into()),
-                max_size_bytes: flags
-                    .max_size_bytes
-                    .as_ref()
-                    .or(config.max_size_bytes.as_ref())
-                    .cloned(),
-                resolution: flags
-                    .resolution
-                    .as_ref()
-                    .or(config.resolution.as_ref())
-                    .cloned()
-                    .unwrap_or_default(),
-                english_only: flags.english_only.or(config.english_only).unwrap_or(tui),
-                hide_suspect: flags.hide_suspect.or(config.hide_suspect).unwrap_or(true),
-                kind: kind.unwrap_or(KindFilter::All),
-                ..Filters::default()
-            },
+            filters,
             categories: flags
                 .categories
                 .as_ref()

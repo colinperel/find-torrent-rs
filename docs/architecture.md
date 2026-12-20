@@ -12,6 +12,9 @@ same Prowlarr client and domain rules.
    explicitness, not a copy of the API key.
    [results](../src/results.rs) resolves launch filters. An implicit sort
    follows protocol and browse mode; an explicit choice stays selected.
+   Both interfaces pass the same `Filters` type to the exclusion pipeline.
+   Fullscreen keeps draft text in the controls and remembers which choices
+   were explicit separately from the values applied to cached results.
 2. The CLI and TUI share [search](../src/search.rs) for target discovery
    and fanout, including in builds without `terminal`. Both streamed and
    collected answers retain typed provider failures in target order. Even

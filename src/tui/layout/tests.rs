@@ -141,7 +141,7 @@ fn zero_result_screen_uses_singular_wording_for_single_hidden_match() {
     archive.title = "Fixture.Film.2024.1080p.WEB-DL.iso".into();
     let mut suspect_filters =
         TuiFilters::new(ProtocolFilter::Any, SortOrder::Quality, 0.into(), None);
-    suspect_filters.hide_suspect = true;
+    suspect_filters.effective.hide_suspect = true;
     rows.derive(
         Some(SearchOutcome::new(req.clone(), vec![archive], None)),
         &suspect_filters,
@@ -180,7 +180,7 @@ fn zero_result_screen_uses_singular_wording_for_single_hidden_match() {
     season_release.title = "Fixture.Show.S01E01.1080p.WEB-DL-GRP".into();
     let mut season_filters =
         TuiFilters::new(ProtocolFilter::Any, SortOrder::Quality, 0.into(), None);
-    season_filters.season_only = true;
+    season_filters.derive_automatic(&season_req);
     rows.derive(
         Some(SearchOutcome::new(
             season_req.clone(),

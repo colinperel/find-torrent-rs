@@ -92,14 +92,12 @@ fn main() {
             );
         };
         measure("derive", &filters);
-        filters.title_contains = "film".into();
+        filters.effective.title_contains = "film".into();
         measure("refine", &filters);
-        filters.title_contains.clear();
-        filters.sort_explicit = true;
-        filters.sort_order = SortOrder::Seeders;
+        filters.effective.title_contains.clear();
+        filters.set_sort(Some(SortOrder::Seeders), snapshot.request.browse);
         measure("sort", &filters);
-        filters.sort_explicit = false;
-        filters.sort_order = SortOrder::Quality;
+        filters.set_sort(None, snapshot.request.browse);
         measure("restore", &filters);
 
         let table_rows: Vec<_> = rows
@@ -123,7 +121,7 @@ fn main() {
             library_pending: false,
             settled: true,
             skeleton: false,
-            sort_order: filters.sort_order,
+            sort_order: filters.effective.sort_order,
         };
         for width in [80, 100, 160] {
             let start = Instant::now();

@@ -39,22 +39,22 @@ fn reset_restores_launch_filters_in_only_the_current_mode() {
         None,
     );
     let mut modes = ModeFilters::new(launch.clone(), false);
-    modes.live_mut().kind = KindFilter::Packs;
-    modes.live_mut().sort_order = SortOrder::Newest;
+    modes.live_mut().effective.kind = KindFilter::Packs;
+    modes.live_mut().effective.sort_order = SortOrder::Newest;
     assert!(!modes.is_modified());
-    modes.live_mut().min_seeders = 3u64.into();
+    modes.live_mut().effective.min_seeders = 3u64.into();
     assert!(modes.is_modified());
     assert!(modes.switch(true));
     assert_eq!(modes.live(), &launch);
-    modes.live_mut().sort_order = SortOrder::Title;
+    modes.live_mut().effective.sort_order = SortOrder::Title;
     modes.live_mut().sort_explicit = true;
-    modes.live_mut().hide_suspect = false;
+    modes.live_mut().effective.hide_suspect = false;
     modes.live_mut().season_only = false;
     assert!(modes.is_modified() && modes.reset());
     assert_eq!(modes.live(), &launch);
     assert!(!modes.is_modified() && !modes.reset());
     assert!(modes.switch(false));
-    assert_eq!(modes.live().min_seeders, 3u64.into());
+    assert_eq!(modes.live().effective.min_seeders, 3u64.into());
     assert!(modes.is_modified() && modes.reset());
     assert_eq!(modes.live(), &launch);
 }

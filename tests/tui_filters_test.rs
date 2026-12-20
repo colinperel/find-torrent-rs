@@ -53,6 +53,48 @@ async fn heading_distinguishes_title_preference_from_explicit_quality() {
 }
 
 #[tokio::test]
+async fn choosing_the_automatic_sort_explicitly_and_resetting_rerank_without_refetch() {
+    let fake = FakeProwlarr::start().await;
+    {
+        let mut state = fake.lock();
+        state.indexer_payload = Some(serde_json::json!([
+            {"id": 1, "name": "One", "enable": true}
+        ]));
+        state.search_payloads.insert(
+            "1".into(),
+            serde_json::json!([
+                {"title":"Alpha.2160p.FRENCH","protocol":"torrent","indexerId":1,"seeders":50},
+                {"title":"Beta.1080p","protocol":"torrent","indexerId":1,"seeders":6}
+            ]),
+        );
+    }
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("Film")
+        .english_only(false)
+        .no_color(true)
+        .build();
+    let automatic = driver.wait_loaded().await;
+    let before = fake.raw_search_calls();
+    assert_eq!(before.len(), 1);
+    let english_first = |screen: &str| {
+        assert_shows(screen, &["Beta", "Alpha"]);
+        screen.find("Beta").unwrap() < screen.find("Alpha").unwrap()
+    };
+    assert!(english_first(&automatic));
+    for _ in 0..4 {
+        driver.press_char('s');
+    }
+    let explicit = driver.paint();
+    assert_shows(&explicit, &["s quality"]);
+    assert!(!english_first(&explicit));
+    driver.press_char('0');
+    let reset = driver.wait_loaded().await;
+    assert_shows(&reset, &["s quality", "filters reset"]);
+    assert!(english_first(&reset));
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
 async fn default_and_launch_chips_track_live_protocol() {
     let fake = FakeProwlarr::start().await;
     let mut plain = TuiDriver::builder(&fake.url)

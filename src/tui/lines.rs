@@ -246,7 +246,7 @@ pub(super) fn sort_label(filters: &TuiFilters, request: &SearchRequest) -> Strin
     if filters.preferred_title(request).is_some() {
         "title match + quality".into()
     } else {
-        filters.sort_order.to_string()
+        filters.effective.sort_order.to_string()
     }
 }
 
@@ -267,7 +267,10 @@ pub(super) fn filters_line(
         chip.push_span(Span::styled(value, Color::Reset));
         chips.push(chip);
     };
-    add(Some(Local::Protocol), filters.protocol_filter.to_string());
+    add(
+        Some(Local::Protocol),
+        filters.effective.protocol_filter.to_string(),
+    );
     let sort = sort_label(filters, request);
     add(
         Some(Local::Sort),
@@ -277,12 +280,15 @@ pub(super) fn filters_line(
             format!("sort {sort}")
         },
     );
-    if filters.protocol_filter != ProtocolFilter::Usenet {
-        add(None, format!("seed ≥ {}", grouped(&filters.min_seeders)));
+    if filters.effective.protocol_filter != ProtocolFilter::Usenet {
+        add(
+            None,
+            format!("seed ≥ {}", grouped(&filters.effective.min_seeders)),
+        );
     }
     add(
         Some(Local::English),
-        if filters.english_only {
+        if filters.effective.english_only {
             "English only"
         } else {
             "showing foreign"
@@ -304,19 +310,19 @@ pub(super) fn filters_line(
             },
         );
     }
-    if filters.kind != KindFilter::All {
-        add(Some(Local::Kind), filters.kind.to_string());
+    if filters.effective.kind != KindFilter::All {
+        add(Some(Local::Kind), filters.effective.kind.to_string());
     }
-    if !filters.resolution.is_empty() {
+    if !filters.effective.resolution.is_empty() {
         add(
             Some(Local::Resolution),
-            resolution_label(&filters.resolution),
+            resolution_label(&filters.effective.resolution),
         );
     }
-    if let Some(size) = &filters.max_size_bytes {
+    if let Some(size) = &filters.effective.max_size_bytes {
         add(None, format!("size ≤ {}", human_size(Some(size))));
     }
-    let needle = filters.title_contains.trim();
+    let needle = filters.effective.title_contains.trim();
     if !needle.is_empty() {
         add(
             None,
@@ -328,7 +334,7 @@ pub(super) fn filters_line(
     }
     add(
         Some(Local::HideSuspect),
-        if filters.hide_suspect {
+        if filters.effective.hide_suspect {
             "hide suspect"
         } else {
             "showing suspect"
@@ -886,7 +892,7 @@ pub fn zero_results_text(
         Line::default(),
     ];
     let season = query_season(&request.query);
-    let needle = filters.title_contains.trim();
+    let needle = filters.effective.title_contains.trim();
     let reason = if let Some((prepared, outcome)) = model.prepared().zip(model.outcome()) {
         if prepared.received_count == 0 {
             let failed = outcome.status.indexers.failures.len();
@@ -944,7 +950,10 @@ pub fn zero_results_text(
                 "{} foreign-language {noun} hidden; e reveals them",
                 grouped(model.foreign_hidden)
             )
-        } else if filters.hide_suspect && model.suspect_hidden > 0 && model.unhidden_count() == 0 {
+        } else if filters.effective.hide_suspect
+            && model.suspect_hidden > 0
+            && model.unhidden_count() == 0
+        {
             if model.suspect_hidden == 1 {
                 "1 match; it looks fake (unaired or archive) and is hidden".to_owned()
             } else {
@@ -987,8 +996,8 @@ pub fn zero_results_text(
         "No rows to display under the current filters.".to_owned()
     };
     lines.extend([Line::styled(reason, MUTED), Line::default()]);
-    if filters.protocol_filter != ProtocolFilter::Any {
-        let next = cycle_next(filters.protocol_filter, &PROTOCOL_CYCLE);
+    if filters.effective.protocol_filter != ProtocolFilter::Any {
+        let next = cycle_next(filters.effective.protocol_filter, &PROTOCOL_CYCLE);
         let verb = if next == ProtocolFilter::Any {
             "widen"
         } else {
@@ -1000,10 +1009,10 @@ pub fn zero_results_text(
     if filters.hide_in_library && model.library_check_active() && model.library_hidden > 0 {
         lines.push(Line::raw("l   show owned"));
     }
-    if filters.hide_suspect && model.suspect_hidden > 0 {
+    if filters.effective.hide_suspect && model.suspect_hidden > 0 {
         lines.push(Line::raw("x   show suspect releases"));
     }
-    if filters.english_only && model.foreign_total > 0 {
+    if filters.effective.english_only && model.foreign_total > 0 {
         lines.push(Line::raw("e   show foreign-language releases"));
     }
     if filters.season_only && season.is_some() {

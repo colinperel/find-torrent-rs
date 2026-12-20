@@ -275,12 +275,12 @@ impl App {
         let t = TableView {
             rows: &rows,
             now: UtcDateTime::now(),
-            show_protocol: self.filters.live().protocol_filter == ProtocolFilter::Any,
+            show_protocol: self.filters.live().effective.protocol_filter == ProtocolFilter::Any,
             show_library: self.rows.library.is_none() || self.rows.library_check_active(),
             library_pending: self.rows.library.is_none(),
             settled: s.is_none(),
             skeleton: s.is_some_and(|s| s.phase == SearchPhase::Searching),
-            sort_order: self.filters.live().sort_order,
+            sort_order: self.filters.live().effective.sort_order,
         };
         self.table = Some(t.prepare(self.width()));
     }

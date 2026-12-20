@@ -1,7 +1,6 @@
 //! The keyboard UI's records: local filters, requests, outcomes, rows and the
 //! search session's state. No terminal, no network.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,9 +14,9 @@ use crate::models::{
     ReleaseProtocol, SortOrder, nonnegative_int, size_to_bytes_with,
 };
 use crate::python::python_strip;
-use crate::results::{LaunchFilters, Suspicion, effective_sort};
+use crate::results::{Filters, LaunchFilters, Suspicion};
 use crate::search::{ScheduleStatus, SearchIssues, SearchStatus};
-use crate::titles::{EncodeIdentity, EpisodeTarget, KindFilter, TitleYear, query_kind};
+use crate::titles::{EncodeIdentity, EpisodeTarget, TitleYear, query_kind, query_season};
 use crate::tui::presentation::AnalyzedTitle;
 
 pub const SORT_CYCLE: [SortOrder; 4] = [
@@ -44,34 +43,18 @@ pub fn cycle_next<T: Copy + PartialEq>(current: T, cycle: &[T]) -> T {
 
 // ── local filters ────────────────────────────────────────────────────
 
-/// The local filters: re-applied to the cached response, never a request.
+/// Applied filters and the preferences needed to resolve future requests.
+/// Editable drafts live in Controls; rows borrow only the applied values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiFilters {
-    pub ranking: crate::titles::Ranking,
-    pub protocol_filter: ProtocolFilter,
-    pub sort_order: SortOrder,
-    pub min_seeders: Magnitude,
-    pub max_size_bytes: Option<Magnitude>,
-    /// On by default: releases already in the library are rarely wanted
-    /// again; `l` shows them, and the summary counts what it hides.
+    pub effective: Filters,
     pub hide_in_library: bool,
-    /// On by default: likely fakes hide real releases; `x` shows them.
-    pub hide_suspect: bool,
-    pub english_only: bool,
-    pub kind: KindFilter,
-    pub kind_explicit: bool,
-    pub resolution: BTreeSet<String>,
-    pub title_contains: String,
-    /// On by default: `t` turns the query's-season filter off.
     pub season_only: bool,
-    /// True once the sort was chosen (`--sort`, `s`, the dropdown): an
-    /// explicit sort is never replaced by the mode's or protocol's default.
+    pub kind_explicit: bool,
     pub sort_explicit: bool,
 }
 
 impl TuiFilters {
-    /// The oracle's constructor defaults for everything but the four
-    /// positional fields.
     pub fn new(
         protocol_filter: ProtocolFilter,
         sort_order: SortOrder,
@@ -79,41 +62,28 @@ impl TuiFilters {
         max_size_bytes: Option<Magnitude>,
     ) -> Self {
         Self {
-            ranking: Default::default(),
-            protocol_filter,
-            sort_order,
-            min_seeders,
-            max_size_bytes,
+            effective: Filters {
+                protocol_filter,
+                sort_order,
+                min_seeders,
+                max_size_bytes,
+                english_only: true,
+                prefer_english: true,
+                ..Filters::default()
+            },
             hide_in_library: true,
-            hide_suspect: true,
-            english_only: true,
-            kind: KindFilter::All,
-            kind_explicit: false,
-            resolution: BTreeSet::new(),
-            title_contains: String::new(),
             season_only: true,
+            kind_explicit: false,
             sort_explicit: false,
         }
     }
 
-    /// The launch filters as the TUI starts them (`LaunchFilters::resolve`
-    /// with `tui = true` already defaults English-only on).
     pub fn from_launch(launch: &LaunchFilters, kind_explicit: bool) -> Self {
-        let f = &launch.filters;
         Self {
-            ranking: f.ranking.clone(),
-            protocol_filter: f.protocol_filter,
-            sort_order: f.sort_order,
-            min_seeders: f.min_seeders.clone(),
-            max_size_bytes: f.max_size_bytes.clone(),
+            effective: launch.filters.clone(),
             hide_in_library: launch.hide_in_library,
-            hide_suspect: f.hide_suspect,
-            english_only: f.english_only,
-            kind: f.kind,
-            kind_explicit,
-            resolution: f.resolution.clone(),
-            title_contains: f.title_contains.clone(),
             season_only: launch.season_only,
+            kind_explicit,
             sort_explicit: launch.sort_explicit,
         }
     }
@@ -121,7 +91,7 @@ impl TuiFilters {
     /// Only the fullscreen automatic quality sort prefers a matching title and year.
     pub(crate) fn preferred_title(&self, request: &SearchRequest) -> Option<TitleYear> {
         if self.sort_explicit
-            || self.sort_order != SortOrder::Quality
+            || self.effective.sort_order != SortOrder::Quality
             || request.browse
             || request.episode_target.is_some()
         {
@@ -130,14 +100,24 @@ impl TuiFilters {
         TitleYear::query(&request.query)
     }
 
+    /// Choosing even the current sort overrides automatic ranking.
+    pub fn set_sort(&mut self, chosen: Option<SortOrder>, browse: bool) {
+        self.sort_explicit = chosen.is_some();
+        self.effective.resolve_sort(chosen, browse);
+    }
+
     /// Update only defaults: explicit choices stay put across requests and protocols.
-    pub(crate) fn derive_automatic(&mut self, request: &SearchRequest) {
+    pub fn derive_automatic(&mut self, request: &SearchRequest) {
         if !self.kind_explicit {
-            self.kind = query_kind(&request.query);
+            self.effective.kind = query_kind(&request.query);
         }
-        self.sort_order = effective_sort(
-            self.sort_explicit.then_some(self.sort_order),
-            self.protocol_filter,
+        self.effective.season = if self.season_only {
+            query_season(&request.query)
+        } else {
+            None
+        };
+        self.set_sort(
+            self.sort_explicit.then_some(self.effective.sort_order),
             request.browse,
         );
     }
@@ -188,19 +168,20 @@ impl ModeFilters {
     /// Whether a local preference differs, ignoring automatic kind and sort.
     pub fn is_modified(&self) -> bool {
         let (live, initial) = (&self.live, &self.initial);
+        let (f, start) = (&live.effective, &initial.effective);
         live.season_only != initial.season_only
-            || live.protocol_filter != initial.protocol_filter
-            || (live.sort_explicit && live.sort_order != initial.sort_order)
-            || live.sort_explicit != initial.sort_explicit
-            || live.min_seeders != initial.min_seeders
-            || live.max_size_bytes != initial.max_size_bytes
             || live.hide_in_library != initial.hide_in_library
-            || live.hide_suspect != initial.hide_suspect
-            || live.english_only != initial.english_only
-            || (live.kind_explicit && live.kind != initial.kind)
+            || live.sort_explicit != initial.sort_explicit
             || live.kind_explicit != initial.kind_explicit
-            || live.resolution != initial.resolution
-            || live.title_contains != initial.title_contains
+            || (live.sort_explicit && f.sort_order != start.sort_order)
+            || (live.kind_explicit && f.kind != start.kind)
+            || f.protocol_filter != start.protocol_filter
+            || f.min_seeders != start.min_seeders
+            || f.max_size_bytes != start.max_size_bytes
+            || f.hide_suspect != start.hide_suspect
+            || f.english_only != start.english_only
+            || f.resolution != start.resolution
+            || f.title_contains != start.title_contains
     }
 
     /// Restore launch filters in this mode, leaving the other mode alone.
@@ -780,22 +761,22 @@ mod tests {
             None,
         );
         let mut modes = ModeFilters::new(launch.clone(), false);
-        modes.live_mut().kind = KindFilter::Packs; // automatic, not a preference
-        modes.live_mut().sort_order = SortOrder::Newest;
+        modes.live_mut().effective.kind = crate::titles::KindFilter::Packs; // automatic, not a preference
+        modes.live_mut().effective.sort_order = SortOrder::Newest;
         assert!(!modes.is_modified());
-        modes.live_mut().min_seeders = 3u64.into();
+        modes.live_mut().effective.min_seeders = 3u64.into();
         assert!(modes.is_modified());
         assert!(modes.switch(true));
         let live = modes.live_mut();
-        live.sort_order = SortOrder::Title;
+        live.effective.sort_order = SortOrder::Title;
         live.sort_explicit = true;
-        live.hide_suspect = false;
+        live.effective.hide_suspect = false;
         live.season_only = false;
         assert!(modes.is_modified() && modes.reset());
         assert_eq!(modes.live(), &launch);
         assert!(!modes.is_modified() && !modes.reset());
         assert!(modes.switch(false));
-        assert_eq!(modes.live().min_seeders, 3u64.into());
+        assert_eq!(modes.live().effective.min_seeders, 3u64.into());
         assert!(modes.is_modified());
         assert!(modes.reset() && modes.live() == &launch);
     }
@@ -810,12 +791,12 @@ mod tests {
         );
         let mut modes = ModeFilters::new(launch, false);
         modes.live_mut().season_only = false;
-        modes.live_mut().title_contains = "search".into();
+        modes.live_mut().effective.title_contains = "search".into();
         assert!(modes.switch(true) && !modes.switch(true));
-        assert!(!modes.live().season_only && modes.live().title_contains.is_empty());
-        modes.live_mut().title_contains = "browse".into();
+        assert!(!modes.live().season_only && modes.live().effective.title_contains.is_empty());
+        modes.live_mut().effective.title_contains = "browse".into();
         assert!(modes.switch(false));
-        assert_eq!(modes.live().title_contains, "search");
+        assert_eq!(modes.live().effective.title_contains, "search");
     }
 
     #[test]

@@ -179,9 +179,9 @@ impl Controls {
             filter_bar: false,
             query,
             categories: Edit::new(&category_text(request)),
-            min_seeders: Edit::new(&filters.min_seeders.to_string()),
-            max_size: Edit::new(&lossless_size(filters.max_size_bytes.as_ref())),
-            title: Edit::new(&filters.title_contains),
+            min_seeders: Edit::new(&filters.effective.min_seeders.to_string()),
+            max_size: Edit::new(&lossless_size(filters.effective.max_size_bytes.as_ref())),
+            title: Edit::new(&filters.effective.title_contains),
             seed_error: None,
             size_error: None,
             indexer,
@@ -232,11 +232,11 @@ impl Controls {
                 label: "hide owned",
             },
             ControlId::EnglishOnly => Control::Checkbox {
-                checked: filters.english_only,
+                checked: filters.effective.english_only,
                 label: "English",
             },
             ControlId::HideSuspect => Control::Checkbox {
-                checked: filters.hide_suspect,
+                checked: filters.effective.hide_suspect,
                 label: "hide suspect",
             },
             _ => Control::Select(self.select_label(id, filters).into()),
@@ -500,20 +500,22 @@ impl Controls {
         self.filter_bar = false;
         self.browse_draft = false;
         if self.seed_error.take().is_some() {
-            self.min_seeders.set(&filters.min_seeders.to_string());
+            self.min_seeders
+                .set(&filters.effective.min_seeders.to_string());
         }
         if self.size_error.take().is_some() {
             self.max_size
-                .set(&lossless_size(filters.max_size_bytes.as_ref()));
+                .set(&lossless_size(filters.effective.max_size_bytes.as_ref()));
         }
         self.focus_results(self.viewport.table);
     }
 
     fn sync_local_fields(&mut self, filters: &TuiFilters) {
-        self.min_seeders.set(&filters.min_seeders.to_string());
+        self.min_seeders
+            .set(&filters.effective.min_seeders.to_string());
         self.max_size
-            .set(&lossless_size(filters.max_size_bytes.as_ref()));
-        self.title.set(&filters.title_contains);
+            .set(&lossless_size(filters.effective.max_size_bytes.as_ref()));
+        self.title.set(&filters.effective.title_contains);
         self.seed_error = None;
         self.size_error = None;
     }
@@ -586,10 +588,10 @@ impl Controls {
             ControlId::MinSeeders => match parse_min_seeders_text(field.value()) {
                 Ok(value) => {
                     self.seed_error = None;
-                    if live.min_seeders == value {
+                    if live.effective.min_seeders == value {
                         return Action::Noop;
                     }
-                    live.min_seeders = value;
+                    live.effective.min_seeders = value;
                 }
                 Err(error) => {
                     self.seed_error = Some(format!("min seeders: {error}"));
@@ -599,17 +601,17 @@ impl Controls {
             ControlId::MaxSize => match parse_size_text(field.value()) {
                 Ok(value) => {
                     self.size_error = None;
-                    if live.max_size_bytes == value {
+                    if live.effective.max_size_bytes == value {
                         return Action::Noop;
                     }
-                    live.max_size_bytes = value;
+                    live.effective.max_size_bytes = value;
                 }
                 Err(error) => {
                     self.size_error = Some(format!("max size: {error}"));
                     return Action::Noop;
                 }
             },
-            ControlId::TitleContains => live.title_contains = field.value().to_owned(),
+            ControlId::TitleContains => live.effective.title_contains = field.value().to_owned(),
             _ => return Action::Noop,
         }
         Action::FiltersChanged

@@ -54,7 +54,9 @@ async fn partial_answers_keep_target_order_and_identify_each_missing_source() {
         state.search_payloads.insert(
             "2".into(),
             json!([
-                {"title":"First.Film","protocol":"torrent","indexerId":2,"seeders":10}, null
+                {"title":"First.Film","protocol":"torrent","indexerId":2,"seeders":5},
+                {"title":"Below.Floor","protocol":"torrent","indexerId":2,"seeders":4},
+                {"title":"Wrong.Protocol","protocol":"usenet","indexerId":2}, null
             ]),
         );
         state.search_payloads.insert(
@@ -64,12 +66,16 @@ async fn partial_answers_keep_target_order_and_identify_each_missing_source() {
             ]),
         );
     }
-    let (listing, warnings, screen) = listings(&fake, "Film", "2 of 2 shown").await;
+    let (listing, warnings, screen) = listings(&fake, "Film", "2 of 4 shown").await;
     assert!(
         listing.lines().any(|line| line.starts_with("2 shown ·")),
         "{listing}"
     );
     for rows in [&listing, &screen] {
+        assert!(
+            !rows.contains("Below.Floor") && !rows.contains("Wrong.Protocol"),
+            "{rows}"
+        );
         assert!(
             rows.split_once("First.Film")
                 .is_some_and(|(_, rest)| rest.contains("Last.Film")),

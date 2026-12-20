@@ -13,10 +13,9 @@ use crate::formatting::grouped;
 use crate::library::LibraryScan;
 use crate::models::{ContentKey, Magnitude, Release};
 use crate::results::{
-    ExclusionReason, Filters, ListingFacts, Overlays, Suspicion, english_first, filter_with_facts,
-    suspicion,
+    ExclusionReason, ListingFacts, Overlays, Suspicion, filter_with_facts, suspicion,
 };
-use crate::titles::{EncodeIdentity, Kind, KindFilter, casefold, query_season};
+use crate::titles::{EncodeIdentity, Kind, KindFilter, casefold};
 use crate::tui::state::{
     Listing, ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key,
 };
@@ -302,15 +301,9 @@ impl RowModel {
 
     // ── deriving ─────────────────────────────────────────────────────
 
-    /// The season the rows' own request names, when filtering is on.
-    pub fn query_season(&self, filters: &TuiFilters) -> Option<u32> {
-        if !filters.season_only {
-            return None;
-        }
-        query_season(&self.outcome.as_ref()?.request.query)
-    }
-
     /// Re-rank and re-narrow `outcome`: local, never a request.
+    /// Resolve the request's defaults with [`TuiFilters::derive_automatic`]
+    /// when entering or restoring a search, before deriving its rows.
     ///
     /// Without an explicit `--show` or `+`/`-` cap (`show_manual`), every
     /// filtered encode group up to `SHOW_CEILING` is kept and scrolled.
@@ -371,20 +364,7 @@ impl RowModel {
             let marked = |release: &Release| self.is_marked(release);
             filter_with_facts(
                 releases,
-                &Filters {
-                    protocol_filter: filters.protocol_filter,
-                    sort_order: filters.sort_order,
-                    min_seeders: filters.min_seeders.clone(),
-                    max_size_bytes: filters.max_size_bytes.clone(),
-                    ranking: filters.ranking.clone(),
-                    prefer_english: english_first(filters.sort_explicit, outcome.request.browse),
-                    title_contains: filters.title_contains.clone(),
-                    season: self.query_season(filters),
-                    hide_suspect: filters.hide_suspect,
-                    english_only: filters.english_only,
-                    kind: filters.kind,
-                    resolution: filters.resolution.clone(),
-                },
+                &filters.effective,
                 Overlays {
                     suspect: Some(&suspect),
                     in_library: hide.then_some(&in_library as &dyn Fn(&Release) -> bool),
@@ -425,21 +405,21 @@ impl RowModel {
                 self.library_hidden_title = Some(top);
             }
         }
-        let kind_label = if filters.kind == KindFilter::Packs {
+        let kind_label = if filters.effective.kind == KindFilter::Packs {
             "episode"
         } else {
             "pack"
         };
         let suffix = if self.kind_hidden != 1 { "s" } else { "" };
         let label = |reason: Reason, count: usize| match reason {
-            Reason::Protocol => format!("non-{}", filters.protocol_filter.as_str()),
+            Reason::Protocol => format!("non-{}", filters.effective.protocol_filter.as_str()),
             Reason::Seeders => {
-                let unit = if filters.min_seeders == Magnitude::from(1) {
+                let unit = if filters.effective.min_seeders == Magnitude::from(1) {
                     "seeder"
                 } else {
                     "seeders"
                 };
-                format!("under {} {unit}", grouped(&filters.min_seeders))
+                format!("under {} {unit}", grouped(&filters.effective.min_seeders))
             }
             Reason::Size => "over size / unknown".into(),
             Reason::Duplicate => if count == 1 {
@@ -877,7 +857,7 @@ mod tests {
     fn filters() -> TuiFilters {
         let mut filters =
             TuiFilters::new(ProtocolFilter::Any, SortOrder::Seeders, 0u64.into(), None);
-        filters.english_only = false;
+        filters.effective.english_only = false;
         filters
     }
 
@@ -967,7 +947,7 @@ mod tests {
             modes.switch(browse);
             let request = SearchRequest::new("", browse, None, None);
             modes.live_mut().derive_automatic(&request);
-            assert_eq!(modes.live().sort_order, cli.filters.sort_order);
+            assert_eq!(modes.live().effective, cli.filters);
             let mut view = model();
             let snapshot = SearchOutcome::new(request, releases.clone(), None);
             view.derive(Some(snapshot), modes.live());
@@ -1017,11 +997,11 @@ mod tests {
         assert_eq!(titles(&view), order([3, 4, 0, 1, 2, 5]));
         assert!(view.hidden_reasons.is_empty());
         assert!(view.set_selected(0, true));
-        filters.sort_explicit = true;
+        filters.set_sort(Some(SortOrder::Quality), snapshot.request.browse);
         view.derive(Some(snapshot.clone()), &filters);
         assert_eq!(titles(&view), order([5, 0, 1, 2, 3, 4]));
         assert!(view.row(4).unwrap().selected);
-        filters.sort_explicit = false;
+        filters.set_sort(None, snapshot.request.browse);
         snapshot.request.query = "From [2023]".into();
         view.derive(Some(snapshot.clone()), &filters);
         assert_eq!(titles(&view), order([2, 0, 1, 3, 4, 5]));
@@ -1042,7 +1022,7 @@ mod tests {
     #[test]
     fn a_year_shaped_title_word_does_not_override_quality() {
         let mut filters = filters();
-        filters.sort_order = SortOrder::Quality;
+        filters.effective.sort_order = SortOrder::Quality;
         let titles_by_quality = ["Blade.Runner.2049.2017.2160p", "Blade.Runner.2049.720p"];
         let mut view = model();
         let snapshot = SearchOutcome::new(
@@ -1061,7 +1041,7 @@ mod tests {
         let mut filters = filters();
         let mut request = SearchRequest::new("From (2022)", false, None, None);
         assert!(filters.preferred_title(&request).is_none()); // seeders
-        filters.sort_order = SortOrder::Quality;
+        filters.effective.sort_order = SortOrder::Quality;
         request.browse = true;
         assert!(filters.preferred_title(&request).is_none());
         request.browse = false;
@@ -1107,7 +1087,7 @@ mod tests {
     fn cached_quality_facts_follow_current_ranking() {
         let mut view = model();
         let mut filters = filters();
-        filters.sort_order = SortOrder::Quality;
+        filters.effective.sort_order = SortOrder::Quality;
         let snapshot = outcome(
             vec![
                 release("First (2024) 720p", "one", 5, None),
@@ -1117,7 +1097,7 @@ mod tests {
         );
         view.derive(Some(snapshot.clone()), &filters);
         assert_eq!(titles(&view)[0], "Second (2024) 2160p");
-        filters.ranking.resolution_order = vec!["720p"];
+        filters.effective.ranking.resolution_order = vec!["720p"];
         view.derive(Some(snapshot), &filters);
         assert_eq!(titles(&view)[0], "First (2024) 720p");
     }
@@ -1126,7 +1106,7 @@ mod tests {
     fn streamed_reordering_and_replacement_match_cold_derivation() {
         let mut view = model();
         let mut filters = filters();
-        filters.sort_order = SortOrder::Quality;
+        filters.effective.sort_order = SortOrder::Quality;
         let [first, both] = streamed([
             vec![release("Example (2024) 720p WEB-DL ENG", "one", 5, None)],
             vec![release("Other (2024) 2160p BluRay ENG", "two", 6, None)],
@@ -1140,7 +1120,7 @@ mod tests {
         );
         for snapshot in [first, both, replacement] {
             for english in [false, true] {
-                filters.english_only = english;
+                filters.effective.english_only = english;
                 view.derive(Some(snapshot.clone()), &filters);
                 let mut cold = model();
                 cold.derive(Some(snapshot.clone()), &filters);
@@ -1231,7 +1211,7 @@ mod tests {
             .map(|(i, title)| release(title, &format!("g{i}"), 10, None))
             .collect();
         let mut filters = filters();
-        filters.title_contains = "no match".into();
+        filters.effective.title_contains = "no match".into();
         let mut model = model();
         let full = SearchOutcome::new(
             SearchRequest::new("show", false, None, None),
@@ -1378,7 +1358,7 @@ mod tests {
             5u64.into(),
             None,
         );
-        filters.english_only = false;
+        filters.effective.english_only = false;
         let mut model = model();
         model.derive(Some(outcome(releases, false)), &filters);
         assert_eq!(
@@ -1554,9 +1534,9 @@ mod tests {
     fn single_item_exclusion_labels_use_singular_wording() {
         let mut model = model();
         let mut f = filters();
-        f.min_seeders = 1.into();
-        f.resolution = ["2160p".to_owned()].into_iter().collect();
-        f.season_only = true;
+        f.effective.min_seeders = 1.into();
+        f.effective.resolution = ["2160p".to_owned()].into_iter().collect();
+        f.kind_explicit = true;
         let outcome = SearchOutcome::new(
             SearchRequest::new("Fixture Show S01", false, None, None),
             vec![
@@ -1567,6 +1547,7 @@ mod tests {
             ],
             None,
         );
+        f.derive_automatic(&outcome.request);
         model.derive(Some(outcome), &f);
         assert_eq!(
             model.hidden_reasons,

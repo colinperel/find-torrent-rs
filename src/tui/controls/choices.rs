@@ -286,10 +286,10 @@ impl Controls {
     fn selected_choice(&self, id: ControlId, filters: &TuiFilters) -> Option<Choice> {
         Some(match id {
             ControlId::Indexer => Choice::Indexer(self.indexer.clone()),
-            ControlId::Protocol => Choice::Protocol(filters.protocol_filter),
-            ControlId::Sort => Choice::Sort(filters.sort_order),
-            ControlId::Kind => Choice::Kind(filters.kind),
-            ControlId::Resolution => Choice::Resolution(filters.resolution.clone()),
+            ControlId::Protocol => Choice::Protocol(filters.effective.protocol_filter),
+            ControlId::Sort => Choice::Sort(filters.effective.sort_order),
+            ControlId::Kind => Choice::Kind(filters.effective.kind),
+            ControlId::Resolution => Choice::Resolution(filters.effective.resolution.clone()),
             _ => return None,
         })
     }
@@ -377,17 +377,19 @@ impl Controls {
     ) -> Action {
         let live = filters.live();
         let choice = match local {
-            Local::Protocol => Choice::Protocol(cycle_next(live.protocol_filter, &PROTOCOL_CYCLE)),
-            Local::Sort => Choice::Sort(cycle_next(live.sort_order, &SORT_CYCLE)),
+            Local::Protocol => {
+                Choice::Protocol(cycle_next(live.effective.protocol_filter, &PROTOCOL_CYCLE))
+            }
+            Local::Sort => Choice::Sort(cycle_next(live.effective.sort_order, &SORT_CYCLE)),
             Local::HideLibrary => Choice::HideLibrary(!live.hide_in_library),
-            Local::HideSuspect => Choice::HideSuspect(!live.hide_suspect),
-            Local::English => Choice::English(!live.english_only),
-            Local::Kind => Choice::Kind(cycle_next(live.kind, &KINDS)),
+            Local::HideSuspect => Choice::HideSuspect(!live.effective.hide_suspect),
+            Local::English => Choice::English(!live.effective.english_only),
+            Local::Kind => Choice::Kind(cycle_next(live.effective.kind, &KINDS)),
             Local::Resolution => {
-                let next = if live.resolution.len() == 1 {
+                let next = if live.effective.resolution.len() == 1 {
                     RESOLUTIONS
                         .iter()
-                        .position(|r| live.resolution.contains(*r))
+                        .position(|r| live.effective.resolution.contains(*r))
                         .map_or(0, |i| i + 1)
                 } else {
                     0
@@ -402,6 +404,7 @@ impl Controls {
             }
             Local::Season => {
                 filters.live_mut().season_only = !live.season_only;
+                filters.live_mut().derive_automatic(request);
                 return Action::ToggleSeason;
             }
             Local::Reset => {
@@ -430,28 +433,25 @@ impl Controls {
                 return Action::Noop;
             }
             Choice::Protocol(value) => {
-                let old_sort = filters.sort_order;
-                filters.protocol_filter = value;
+                let old_sort = filters.effective.sort_order;
+                filters.effective.protocol_filter = value;
                 filters.derive_automatic(request);
-                if filters.sort_order != old_sort {
+                if filters.effective.sort_order != old_sort {
                     return Action::ProtocolSortChanged {
                         protocol: value,
-                        sort: filters.sort_order,
+                        sort: filters.effective.sort_order,
                     };
                 }
             }
-            Choice::Sort(value) => {
-                filters.sort_order = value;
-                filters.sort_explicit = true;
-            }
+            Choice::Sort(value) => filters.set_sort(Some(value), request.browse),
             Choice::HideLibrary(value) => filters.hide_in_library = value,
-            Choice::English(value) => filters.english_only = value,
+            Choice::English(value) => filters.effective.english_only = value,
             Choice::Kind(value) => {
-                filters.kind = value;
+                filters.effective.kind = value;
                 filters.kind_explicit = true;
             }
-            Choice::Resolution(value) => filters.resolution = value,
-            Choice::HideSuspect(value) => filters.hide_suspect = value,
+            Choice::Resolution(value) => filters.effective.resolution = value,
+            Choice::HideSuspect(value) => filters.effective.hide_suspect = value,
         }
         Action::FiltersChanged
     }

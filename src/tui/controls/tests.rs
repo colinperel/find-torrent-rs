@@ -266,7 +266,7 @@ fn numeric_drafts_keep_last_applied_values_and_clear_only_their_own_errors() {
     }
     assert_eq!(app.controls.focus(), Focus::Control(ControlId::MinSeeders));
     assert_eq!(app.paste("bad"), Action::Noop);
-    assert_eq!(app.filters.live().min_seeders, 5.into());
+    assert_eq!(app.filters.live().effective.min_seeders, 5.into());
     assert!(app.input(ControlId::MinSeeders).invalid);
     app.key(Tab);
     assert_eq!(app.paste("7notavalidunit"), Action::Noop);
@@ -276,12 +276,15 @@ fn numeric_drafts_keep_last_applied_values_and_clear_only_their_own_errors() {
             .unwrap()
             .starts_with("min seeders:")
     );
-    assert_eq!(app.filters.live().max_size_bytes, Some((2 << 30).into()));
+    assert_eq!(
+        app.filters.live().effective.max_size_bytes,
+        Some((2 << 30).into())
+    );
     assert!(app.input(ControlId::MaxSize).invalid);
     assert_eq!(app.key(Enter), Action::Noop);
     app.modified(Tab, KeyModifiers::SHIFT);
     assert_eq!(app.paste("7"), Action::FiltersChanged);
-    assert_eq!(app.filters.live().min_seeders, 7.into());
+    assert_eq!(app.filters.live().effective.min_seeders, 7.into());
     let error = app.controls.numeric_error().unwrap();
     assert!(error.starts_with("max size:"));
     assert!(!error.contains("notavalidunit"));
@@ -333,7 +336,10 @@ fn diagnostics_explain_invalid_drafts_without_echoing_them() {
     assert_eq!(app.paste("7m"), Action::FiltersChanged);
     assert_eq!(app.key(Char('i')), Action::Noop);
     assert!(app.controls.numeric_error().is_some());
-    assert_eq!(app.filters.live().max_size_bytes, Some((7 << 20).into()));
+    assert_eq!(
+        app.filters.live().effective.max_size_bytes,
+        Some((7 << 20).into())
+    );
     app.key(Char('b'));
     assert!(app.controls.numeric_error().is_none());
     for (draft, error) in [
@@ -355,7 +361,7 @@ fn diagnostics_explain_invalid_drafts_without_echoing_them() {
 #[test]
 fn browse_applies_only_with_categories_and_restores_mode_preferences_without_network() {
     let mut app = Main::new("Fixture S01");
-    assert_eq!(app.filters.live().kind, KindFilter::Packs);
+    assert_eq!(app.filters.live().effective.kind, KindFilter::Packs);
     app.controls.focus_results(true);
     assert_eq!(
         app.key(Char('p')),
@@ -364,12 +370,15 @@ fn browse_applies_only_with_categories_and_restores_mode_preferences_without_net
             sort: SortOrder::Newest,
         }
     );
-    assert_eq!(app.filters.live().protocol_filter, ProtocolFilter::Any);
-    assert_eq!(app.filters.live().sort_order, SortOrder::Newest);
+    assert_eq!(
+        app.filters.live().effective.protocol_filter,
+        ProtocolFilter::Any
+    );
+    assert_eq!(app.filters.live().effective.sort_order, SortOrder::Newest);
     assert_eq!(app.key(Char('s')), Action::FiltersChanged);
-    assert_eq!(app.filters.live().sort_order, SortOrder::Largest);
+    assert_eq!(app.filters.live().effective.sort_order, SortOrder::Largest);
     assert_eq!(app.key(Char('p')), Action::FiltersChanged);
-    assert_eq!(app.filters.live().sort_order, SortOrder::Largest);
+    assert_eq!(app.filters.live().effective.sort_order, SortOrder::Largest);
     app.key(Char('t'));
     let prior = app.request.clone();
     app.key(Char('b'));
@@ -389,23 +398,29 @@ fn browse_applies_only_with_categories_and_restores_mode_preferences_without_net
     };
     assert!(request.browse && request.query.is_empty());
     app.settle(request);
-    assert_eq!(app.filters.live().protocol_filter, ProtocolFilter::Torrent);
-    assert_eq!(app.filters.live().sort_order, SortOrder::Seeders);
-    assert_eq!(app.filters.live().kind, KindFilter::All);
+    assert_eq!(
+        app.filters.live().effective.protocol_filter,
+        ProtocolFilter::Torrent
+    );
+    assert_eq!(app.filters.live().effective.sort_order, SortOrder::Seeders);
+    assert_eq!(app.filters.live().effective.kind, KindFilter::All);
     assert!(!app.filters.live().season_only);
     app.controls
         .sync_request(&prior, &mut app.filters, &mut app.history);
     app.request = prior;
-    assert_eq!(app.filters.live().protocol_filter, ProtocolFilter::Usenet);
-    assert_eq!(app.filters.live().sort_order, SortOrder::Largest);
-    assert_eq!(app.filters.live().kind, KindFilter::Packs);
+    assert_eq!(
+        app.filters.live().effective.protocol_filter,
+        ProtocolFilter::Usenet
+    );
+    assert_eq!(app.filters.live().effective.sort_order, SortOrder::Largest);
+    assert_eq!(app.filters.live().effective.kind, KindFilter::Packs);
     assert_eq!(app.controls.query().value, "Fixture S01");
     assert!(!app.controls.network_dirty(&app.request));
     app.key(Char('f'));
     app.paste("books");
     app.key(Esc);
     assert_eq!(app.key(Char('0')), Action::ResetFilters);
-    assert_eq!(app.filters.live().kind, KindFilter::Packs);
+    assert_eq!(app.filters.live().effective.kind, KindFilter::Packs);
     assert!(app.filters.live().season_only);
     assert!(app.controls.network_dirty(&app.request));
     app.controls.enter_request(&app.request, &mut app.filters);
@@ -424,7 +439,7 @@ fn browse_applies_only_with_categories_and_restores_mode_preferences_without_net
 fn resolution_dropdown_preserves_launch_set_and_v_cycles_single_values() {
     let mut app = Main::new("fixture");
     let mut launch = app.filters.live().clone();
-    launch.resolution = ["2160p".into(), "1080p".into()].into();
+    launch.effective.resolution = ["2160p".into(), "1080p".into()].into();
     app.filters = ModeFilters::new(launch, false);
     app.controls.focus_results(true);
     app.key(Char('f'));
@@ -437,14 +452,17 @@ fn resolution_dropdown_preserves_launch_set_and_v_cycles_single_values() {
     assert_eq!(app.key(Enter), Action::Noop);
     app.key(Esc);
     assert_eq!(app.key(Char('v')), Action::FiltersChanged);
-    assert_eq!(app.filters.live().resolution, ["2160p".into()].into());
+    assert_eq!(
+        app.filters.live().effective.resolution,
+        ["2160p".into()].into()
+    );
     for _ in 0..4 {
         assert_eq!(app.key(Char('v')), Action::FiltersChanged);
     }
-    assert!(app.filters.live().resolution.is_empty());
+    assert!(app.filters.live().effective.resolution.is_empty());
     assert_eq!(app.key(Char('0')), Action::ResetFilters);
     assert_eq!(
-        app.filters.live().resolution,
+        app.filters.live().effective.resolution,
         ["2160p".into(), "1080p".into()].into()
     );
 }
@@ -490,7 +508,10 @@ fn body_actions_and_footer_follow_rows_details_and_back_order() {
             sort: SortOrder::Newest,
         }
     );
-    assert_eq!(app.filters.live().protocol_filter, ProtocolFilter::Usenet);
+    assert_eq!(
+        app.filters.live().effective.protocol_filter,
+        ProtocolFilter::Usenet
+    );
     assert_eq!(app.hint(footer::Action::Back, facts), Some("close filters"));
     app.controls.focus_results(true);
     let searching = |cx: &mut Context<'_>| {
@@ -1190,15 +1211,15 @@ fn boolean_filters_render_as_checkboxes_toggled_by_space_without_dropdown() {
 
     app.key(Tab);
     assert_eq!(app.controls.focus(), Focus::Control(ControlId::EnglishOnly));
-    let before_eng = app.filters.live().english_only;
+    let before_eng = app.filters.live().effective.english_only;
     assert_eq!(app.key(Enter), Action::FiltersChanged);
     assert!(app.controls.dropdown().is_none());
-    assert_eq!(app.filters.live().english_only, !before_eng);
+    assert_eq!(app.filters.live().effective.english_only, !before_eng);
 
     app.key(Tab);
     assert_eq!(app.controls.focus(), Focus::Control(ControlId::HideSuspect));
-    let before_sus = app.filters.live().hide_suspect;
+    let before_sus = app.filters.live().effective.hide_suspect;
     assert_eq!(app.key(Char(' ')), Action::FiltersChanged);
     assert!(app.controls.dropdown().is_none());
-    assert_eq!(app.filters.live().hide_suspect, !before_sus);
+    assert_eq!(app.filters.live().effective.hide_suspect, !before_sus);
 }

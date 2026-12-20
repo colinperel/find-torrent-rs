@@ -60,7 +60,7 @@ changes in the [changelog](../CHANGELOG.md) before release.
   errors through aggregation. Model schedule status and incomplete results once;
   frontends choose how to display them. Verify equivalent CLI and TUI searches
   agree on the results and reasons for incompleteness.
-- [ ] Use one effective filter representation across `src/results.rs`,
+- [x] Use one effective filter representation across `src/results.rs`,
   `src/tui/state.rs` and `src/tui/rows.rs`. Keep editable drafts and automatic
   versus explicit preferences separate. Test that local edits never refetch.
 - [ ] Separate immutable release facts from display spans in `src/results.rs`
