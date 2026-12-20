@@ -1,5 +1,5 @@
 use super::*;
-use crate::{models::Release, tui::SearchOutcome};
+use crate::{models::Release, tui::state::SearchOutcome};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::atomic::{AtomicBool, Ordering};
 

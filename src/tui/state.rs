@@ -169,10 +169,6 @@ impl ModeFilters {
         &mut self.live
     }
 
-    pub fn browse(&self) -> bool {
-        self.browse
-    }
-
     /// Whether a local preference differs, ignoring automatic kind and sort.
     pub fn is_modified(&self) -> bool {
         let (live, initial) = (&self.live, &self.initial);
@@ -417,12 +413,9 @@ impl SearchOutcome {
         self.batches.iter().flat_map(|batch| batch.iter())
     }
 
+    #[cfg(test)]
     pub fn releases(&self) -> impl Iterator<Item = &Release> + '_ {
         self.listings().map(|listing| &*listing.release)
-    }
-
-    pub fn batches(&self) -> &[Batch] {
-        &self.batches
     }
 
     pub fn len(&self) -> usize {
@@ -489,6 +482,7 @@ impl StreamedSearch {
         !self.batches.is_empty()
     }
 
+    #[cfg(test)]
     pub fn batches(&self) -> &Arc<[Batch]> {
         &self.batches
     }
@@ -723,6 +717,7 @@ pub struct ResultRow {
 
 impl ResultRow {
     /// A standalone row with a fresh identity.
+    #[cfg(test)]
     pub fn new(position: usize, release: Release) -> Self {
         Self {
             position,

@@ -556,7 +556,7 @@ impl App {
     }
 
     /// Render into a buffer. Only [`Self::paint`] enables a grab answer.
-    pub fn draw(&mut self, frame: &mut Frame<'_>) {
+    fn draw(&mut self, frame: &mut Frame<'_>) {
         self.resize(frame.area());
         self.prepare_table();
         let chrome = match self.chrome.take() {

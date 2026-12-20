@@ -1,7 +1,7 @@
 //! Exact decision-token labels from the reference TUI suite.
 use super::plain;
+use crate::tui::presentation::release_quality;
 use ratatui::style::Color;
-use trova::tui::release_quality;
 
 #[test]
 fn quality_reads_contextual_decision_tokens() {

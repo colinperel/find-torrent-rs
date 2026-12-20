@@ -5,7 +5,7 @@ use crate::{
     formatting::{cell_len, ellipsize, ellipsize_middle, terminal_text},
     titles::{
         QualityLabels, QualitySpans, QualityToken, kind_marker, leading_kind_token, parsed_title,
-        quality_labels, quality_tokens, spans_from_tokens,
+        quality_tokens, spans_from_tokens,
     },
 };
 use ratatui::{
@@ -46,8 +46,13 @@ pub struct AnalyzedTitle {
 }
 
 impl AnalyzedTitle {
+    #[cfg(test)]
     fn new(raw: &str) -> Self {
-        Self::from_spans(raw, QualitySpans::parse(raw), &quality_labels(raw))
+        Self::from_spans(
+            raw,
+            QualitySpans::parse(raw),
+            &crate::titles::quality_labels(raw),
+        )
     }
 
     pub(in crate::tui) fn from_spans(
@@ -70,58 +75,6 @@ impl AnalyzedTitle {
             balanced: balanced(raw),
             resolution,
         }
-    }
-}
-
-pub fn shared_title_prefix<'a>(titles: impl IntoIterator<Item = &'a str>) -> String {
-    let titles: Vec<_> = titles.into_iter().map(AnalyzedTitle::new).collect();
-    AnalyzedTitle::shared_prefix(&titles)
-}
-
-impl AnalyzedTitle {
-    fn shared_prefix<'a>(titles: impl IntoIterator<Item = &'a Self>) -> String {
-        let titles: Vec<_> = titles.into_iter().collect();
-        let [first, rest @ ..] = titles.as_slice() else {
-            return String::new();
-        };
-        if rest.is_empty() {
-            return String::new();
-        }
-        let mut shared = first.text.as_str();
-        for title in rest {
-            let count: usize = shared
-                .chars()
-                .zip(title.text.chars())
-                .take_while(|(a, b)| a == b)
-                .map(|(c, _)| c.len_utf8())
-                .sum();
-            shared = &shared[..count];
-            if shared.is_empty() {
-                return String::new();
-            }
-        }
-        // A quality token that straddles the shared prefix must remain whole.
-        let quality_start = titles
-            .iter()
-            .filter_map(|title| title.spans.first_match)
-            .min()
-            .unwrap_or(shared.len());
-        // The earliest pattern matched on another row can only cut inside the
-        // common prefix if it is also a UTF-8 boundary on the first row.
-        let head = &shared[..quality_start.min(shared.len())];
-        let Some(cut) = head.rfind(SEP) else {
-            return String::new();
-        };
-        let prefix = &shared[..cut + 1];
-        if cell_len(prefix.trim()) < 8
-            || titles.iter().any(|title| {
-                let rest = title.text[prefix.len()..].trim();
-                rest.is_empty() || shared.contains(rest)
-            })
-        {
-            return String::new();
-        }
-        prefix.to_owned()
     }
 }
 
@@ -489,6 +442,7 @@ fn display_title(
 
 /// `quality_limit` is present only when the aligned Quality column is shown.
 /// The caller accounts for the independent group badge and cell gap.
+#[cfg(test)]
 pub fn title_cell(
     title: &str,
     prefix: &str,
@@ -497,7 +451,7 @@ pub fn title_cell(
     quality_limit: Option<usize>,
     show_kind: bool,
 ) -> Line<'static> {
-    let labels = quality_labels(title);
+    let labels = crate::titles::quality_labels(title);
     let display = AnalyzedTitle::from_spans(title, QualitySpans::parse(title), &labels);
     display.cell(
         prefix,
@@ -560,8 +514,9 @@ impl AnalyzedTitle {
 
 #[cfg(test)]
 mod tests {
-    use super::{AnalyzedTitle, display_title, drop_unpaired, quality_labels, shared_title_prefix};
+    use super::{AnalyzedTitle, display_title, drop_unpaired};
     use crate::formatting::cell_len;
+    use crate::titles::quality_labels;
 
     #[test]
     fn cut_brackets_only_trim_a_separator_at_a_gap_without_text() {
@@ -576,11 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn analyzed_titles_keep_context_boundaries_and_use_display_offsets_for_cuts() {
-        // The contextual CAM match starts at the year, not at the CAM token.
-        let cam = AnalyzedTitle::new("Fixture.Movie.2024.CAM-A");
-        let hd = AnalyzedTitle::new("Fixture.Movie.2024.1080p-B");
-        assert_eq!(AnalyzedTitle::shared_prefix([&cam, &hd]), "Fixture.Movie.");
+    fn analyzed_titles_use_display_offsets_for_cuts() {
         // A removed leading control changes the byte offsets, and the raw
         // resolution must still drive the narrow column after normalization.
         let raw = "\u{200b}架空.2024.480p.WEB-DL-GRP";
@@ -669,11 +620,6 @@ mod tests {
                 "{title}"
             );
         }
-        let prefix = shared_title_prefix([
-            "架空架空架空.Show.2024.H.264-GRP",
-            "架空架空架空.Show.2024.H.265-ALT",
-        ]);
-        assert_eq!(prefix, "架空架空架空.Show.2024.");
         let long = "Movie.DV.".repeat(10_000);
         let fitted = display_title(&AnalyzedTitle::new(&long), "", 40, None);
         assert!(fitted.ends_with('…') && cell_len(&fitted) <= 40);

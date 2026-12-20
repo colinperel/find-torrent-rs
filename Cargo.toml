@@ -102,10 +102,6 @@ name = "tui_layout_test"
 required-features = ["terminal"]
 
 [[test]]
-name = "tui_unit_test"
-required-features = ["terminal"]
-
-[[test]]
 name = "terminal_prompt_test"
 required-features = ["readline"]
 # The prompt child must start from a real `main` with no other threads.

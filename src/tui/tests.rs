@@ -1,27 +1,29 @@
 //! Pure presentation, state and persistence contracts used by the TUI.
-#[path = "tui_unit/quality_labels.rs"]
 mod quality_labels;
-#[path = "tui_unit/title_cuts.rs"]
 mod title_cuts;
-mod tui_harness;
 
-use ratatui::{style::Style, text::Line};
-use serde_json::json;
-use std::{fs, sync::mpsc, time::Duration};
-use trova::client::{GrabError, GrabOutcome};
-use trova::tui::{
-    ColumnLayout, GrabBatch, LayoutInputs, ResultRow, RowModel, SearchOutcome, SearchRequest,
-    TuiWidth, compute_layout, grab_report_lines, grab_result_line, hanging_indent,
+use super::{
+    footer::{Action, Hint, fit},
+    grabbing::{GrabBatch, grab_report_lines, grab_result_line},
+    history::{HistoryWriter, LOAD_WARNING, QueryHistory},
+    layout::{LayoutInputs, compute_layout},
+    links::{copy_link, info_link},
+    presentation::{ColumnLayout, TuiWidth, hanging_indent, title_cell},
+    rows::RowModel,
+    state::{
+        ModeFilters, PROTOCOL_CYCLE, ResultRow, SearchOutcome, SearchRequest, TuiFilters,
+        cycle_next,
+    },
 };
-use trova::{
+use crate::client::{GrabError, GrabOutcome};
+use crate::{
     formatting::cell_len,
     models::{ProtocolFilter, Release, SortOrder},
     titles::KindFilter,
-    tui::{
-        Action, Hint, HistoryWriter, LOAD_WARNING, ModeFilters, PROTOCOL_CYCLE, QueryHistory,
-        TuiFilters, copy_link, cycle_next, fit, info_link, shared_title_prefix, title_cell,
-    },
 };
+use ratatui::{style::Style, text::Line};
+use serde_json::json;
+use std::{fs, sync::mpsc, time::Duration};
 
 fn plain(line: Line<'_>) -> String {
     line.spans
@@ -232,49 +234,6 @@ fn tracker_links_fail_closed_on_schemes_controls_whitespace_and_nested_keys() {
     .unwrap();
     assert_eq!(copy_link(&release, key), Some(magnet));
     assert_eq!(info_link(&release, key), Some(web));
-}
-
-#[test]
-fn shared_prefix_is_bounded_by_quality_tokens_and_whole_graphemes() {
-    for (pair, expected) in [
-        (["Movie.2012.LOWSEED", "Movie.2012.NOGUID"], "Movie.2012."),
-        (["The 1080p", "The 720p"], ""),
-        (["The Film 1080p", "The Film 720p"], "The Film "),
-        (["Show 2024", "Show 2024 1080p"], ""),
-        (
-            ["Fixture.Movie.2024.CAM-GRP1", "Fixture.Movie.2024.CAM-GRP2"],
-            "Fixture.Movie.",
-        ),
-        (
-            ["Show.2024.Blu-Ray.GRP1", "Show.2024.Blu-Ray.GRP2"],
-            "Show.2024.",
-        ),
-        (["Show.2024.H.264.A", "Show.2024.H.265.B"], "Show.2024."),
-        (
-            [
-                "Fixture.Show.2024.Dolby.Vision.A",
-                "Fixture.Show.2024.Dolby.Atmos.B",
-            ],
-            "Fixture.Show.2024.",
-        ),
-        (["东京 1080p", "东京 720p"], ""),
-        (
-            ["东京故事 2024 1080p", "东京故事 2024 720p"],
-            "东京故事 2024 ",
-        ),
-        (["Fixture.Movie.2024.e\u{301}", "Fixture.Movie.2024.e"], ""),
-        (
-            [
-                "Fixture.Movie.2024.e\u{301}.A",
-                "Fixture.Movie.2024.e\u{301}.B",
-            ],
-            "Fixture.Movie.2024.e\u{301}.",
-        ),
-    ] {
-        assert_eq!(shared_title_prefix(pair), expected, "{pair:?}");
-    }
-    assert_eq!(shared_title_prefix([]), "");
-    assert_eq!(shared_title_prefix(["Solo.2012.1080p"]), "");
 }
 
 #[test]
@@ -695,145 +654,4 @@ fn batch_snapshots_keep_sending_separate_from_sent_and_dropped() {
         ]
     );
     assert_eq!(sending.outcomes, [None, None, None, None]);
-}
-
-#[tokio::test]
-async fn link_actions_emit_exact_osc52_in_local_ssh_and_tmux_sessions() {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    use crossterm::event::KeyCode::Enter;
-    use trova::tui::LinkSession;
-    use tui_harness::{TuiDriver, server::FakeProwlarr};
-
-    fn expected_osc(link: &str, wrapped: bool) -> Vec<u8> {
-        let bare = format!("\x1b]52;c;{}\x07", STANDARD.encode(link));
-        if wrapped {
-            format!("{bare}\x1bPtmux;\x1b{bare}\x1b\\").into_bytes()
-        } else {
-            bare.into_bytes()
-        }
-    }
-
-    let fake = FakeProwlarr::start().await;
-    for (ssh, tmux, opener_fails) in [
-        (false, false, false),
-        (false, false, true),
-        (true, false, false),
-        (false, true, true),
-        (true, true, false),
-    ] {
-        let mut driver = TuiDriver::builder(&fake.url)
-            .query("links")
-            .links(LinkSession { ssh, tmux })
-            .open_fails(opener_fails)
-            .build();
-        driver.wait_loaded().await;
-        // Direct c/o work on the cursor row without opening details first.
-        driver.press_char('c');
-        assert_eq!(
-            driver.osc,
-            expected_osc("magnet:?xt=urn:btih:LNK1", ssh || tmux)
-        );
-        assert!(driver.opened_urls.is_empty());
-        driver.clear_io();
-        let page = "https://tracker.example/details/1";
-        driver.press_char('o');
-        if ssh {
-            assert!(driver.opened_urls.is_empty());
-        } else {
-            assert_eq!(driver.opened_urls, [page]);
-        }
-        if ssh || opener_fails {
-            assert_eq!(driver.osc, expected_osc(page, ssh || tmux));
-        } else {
-            assert!(driver.osc.is_empty());
-        }
-        driver.clear_io();
-        driver.press(Enter);
-        driver.press_char('c');
-        assert_eq!(
-            driver.osc,
-            expected_osc("magnet:?xt=urn:btih:LNK1", ssh || tmux)
-        );
-        assert!(driver.opened_urls.is_empty());
-        driver.clear_io();
-        driver.press_char('o');
-        if ssh {
-            assert!(driver.opened_urls.is_empty());
-        } else {
-            assert_eq!(driver.opened_urls, [page]);
-        }
-        if ssh || opener_fails {
-            assert_eq!(driver.osc, expected_osc(page, ssh || tmux));
-        } else {
-            assert!(driver.osc.is_empty());
-        }
-        let screen = driver.paint();
-        assert!(
-            !screen.contains(page) && !screen.contains("magnet:?xt"),
-            "{screen}"
-        );
-    }
-    assert!(fake.posts().is_empty());
-}
-
-#[tokio::test]
-async fn no_color_removes_palette_styles_but_not_focus_and_emphasis() {
-    use crossterm::event::KeyCode::Enter;
-    use ratatui::style::{Color, Modifier};
-    use tui_harness::{TuiDriver, server::FakeProwlarr};
-
-    let fake = FakeProwlarr::start().await;
-    let mut frames = Vec::new();
-    for no_color in [false, true] {
-        let mut driver = TuiDriver::builder(&fake.url)
-            .query("rich")
-            .no_color(no_color)
-            .size(160, 32)
-            .build();
-        driver.wait_loaded().await;
-        driver.press(Enter);
-        let screen = driver.paint();
-        assert!(screen.contains("Rich.Film.2024.2160p"), "{screen}");
-        let cells = &driver.buffer().content;
-        assert_eq!(
-            cells
-                .iter()
-                .any(|cell| cell.fg != Color::Reset || cell.bg != Color::Reset),
-            !no_color
-        );
-        assert!(cells.iter().any(|cell| if no_color {
-            cell.modifier.contains(Modifier::REVERSED)
-        } else {
-            cell.bg == Color::DarkGray
-        }));
-        assert!(
-            cells
-                .iter()
-                .any(|cell| cell.modifier.contains(Modifier::BOLD))
-        );
-        frames.push(screen);
-    }
-    assert_eq!(frames[0], frames[1]);
-}
-
-#[tokio::test]
-async fn closing_browse_draft_does_not_clear_the_unrelated_validation_message() {
-    use crossterm::event::KeyCode::{Enter, Esc};
-    use tui_harness::{TuiDriver, server::FakeProwlarr};
-
-    let fake = FakeProwlarr::start().await;
-    let mut driver = TuiDriver::builder(&fake.url).query("movie").build();
-    driver.wait_loaded().await;
-    let searches = fake.raw_search_calls();
-    driver.press_char('b');
-    let prompt = driver.paint();
-    driver.press(Enter);
-    let error = driver.paint();
-    assert_ne!(prompt, error);
-    assert!(error.contains("browse requires categories"), "{error}");
-    driver.press(Esc);
-    let after = driver.paint();
-    assert!(after.contains("browse requires categories"), "{after}");
-    assert!(!after.contains("│categories"), "{after}");
-    assert_eq!(fake.raw_search_calls(), searches);
 }

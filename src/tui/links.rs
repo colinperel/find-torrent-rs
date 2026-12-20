@@ -82,7 +82,7 @@ fn vetted<'a>(value: &'a str, allow: Allowed, key: &str) -> Option<&'a str> {
     Some(value)
 }
 
-pub fn copy_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
+pub(super) fn copy_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
     [
         (release.guid.as_deref(), Allowed::Magnet),
         (release.magnet_url.as_deref(), Allowed::Magnet),
@@ -93,7 +93,7 @@ pub fn copy_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
     .find_map(|(value, allow)| vetted(value?, allow, key))
 }
 
-pub fn info_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
+pub(super) fn info_link<'a>(release: &'a Release, key: &str) -> Option<&'a str> {
     vetted(release.info_url.as_deref()?, Allowed::Web, key)
 }
 
@@ -124,7 +124,7 @@ pub struct LinkSession {
     pub tmux: bool,
 }
 impl LinkSession {
-    pub fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
         Self {
             ssh: set("SSH_CONNECTION") || set("SSH_CLIENT"),
@@ -134,7 +134,7 @@ impl LinkSession {
 
     /// Use the local platform's opener for a vetted page. Its error may
     /// contain the link; only success/failure goes back to the UI.
-    pub fn dispatch(
+    pub(crate) fn dispatch(
         self,
         page: bool,
         release: &Release,
@@ -155,7 +155,7 @@ impl LinkSession {
     }
     /// Returns only the user-facing notification, never the URL. A missing
     /// eligible link has no effect. Opening a page over SSH is always a copy.
-    pub fn activate(
+    pub(crate) fn activate(
         self,
         page: bool,
         release: &Release,

@@ -12,9 +12,7 @@ use crate::airdates::{ShowSchedule, local_today};
 use crate::formatting::grouped;
 use crate::library::LibraryScan;
 use crate::models::{ContentKey, Magnitude, Release};
-use crate::results::{
-    ExclusionReason, ListingFacts, Overlays, Suspicion, filter_with_facts, suspicion,
-};
+use crate::results::{ExclusionReason, ListingFacts, Overlays, filter_with_facts, suspicion};
 use crate::titles::{EncodeIdentity, Kind, KindFilter, casefold};
 use crate::tui::state::{
     Listing, ListingKey, ReleaseId, ResultRow, SearchOutcome, TuiFilters, listing_key,
@@ -187,12 +185,14 @@ impl RowModel {
     }
 
     /// Today, for the unaired check; replaceable so tests pin the date.
+    #[cfg(test)]
     pub fn set_clock(&mut self, clock: Box<dyn Fn() -> Date + Send>) {
         self.today = clock();
         self.clock = clock;
     }
 
     /// The date the current rows were derived against.
+    #[cfg(test)]
     pub fn today(&self) -> Date {
         self.today
     }
@@ -242,11 +242,6 @@ impl RowModel {
     // ── suspects ─────────────────────────────────────────────────────
 
     /// Why `release` looks fake, against this outcome's TVmaze answer.
-    pub fn suspect(&self, release: &Release) -> Option<Suspicion> {
-        let schedule = self.outcome.as_ref().and_then(SearchOutcome::schedule);
-        suspicion(release, schedule, self.today)
-    }
-
     pub fn suspect_shown_count(&self) -> usize {
         self.rows().filter(|row| row.suspect.is_some()).count()
     }
@@ -582,23 +577,6 @@ impl RowModel {
         true
     }
 
-    /// Whether this encode group is currently expanded.
-    pub fn is_expanded(&self, group: &EncodeIdentity) -> bool {
-        if let Some(found) = self
-            .groups
-            .iter()
-            .filter_map(|members| members.first())
-            .find(|head| head.group.as_ref() == Some(group))
-        {
-            return found.expanded;
-        }
-        self.view
-            .group_overrides
-            .get(group)
-            .copied()
-            .unwrap_or(false)
-    }
-
     // ── picks ────────────────────────────────────────────────────────
 
     /// Every picked row, folded alternates included. Collapsing a group is
@@ -700,10 +678,6 @@ impl RowModel {
 
     /// The picks and group toggles of the rows on screen, to put back if a
     /// replacement search reverts to them.
-    pub fn view_state(&self) -> ViewState {
-        self.view.clone()
-    }
-
     /// Hand the current choices to a replacement's rollback point.
     pub(super) fn take_view(&mut self) -> ViewState {
         std::mem::take(&mut self.view)
@@ -796,7 +770,7 @@ impl RowModel {
     }
 }
 
-/// Picks and group toggles saved by [`RowModel::view_state`].
+/// Picks and group toggles saved by [`RowModel::take_view`].
 #[derive(Clone, Default)]
 pub struct ViewState {
     selected_keys: HashSet<ListingKey>,

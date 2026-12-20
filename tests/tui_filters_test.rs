@@ -9,6 +9,11 @@ use tui_harness::{
     server::{FakeProwlarr, Gate},
 };
 
+/// The persisted history file: a JSON array of queries, oldest first.
+fn saved_history(path: &std::path::Path) -> Vec<String> {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
 fn assert_shows(screen: &str, needles: &[&str]) {
     for needle in needles {
         assert!(screen.contains(needle), "missing {needle:?}:\n{screen}");
@@ -434,14 +439,7 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
     assert_eq!(fake.search_queries(), ["movie", "other [bold]"]);
     driver.press_char('q');
     drop(driver);
-    assert_eq!(
-        trova::tui::QueryHistory::load(&path)
-            .unwrap()
-            .entries()
-            .last()
-            .unwrap(),
-        "other [bold]"
-    );
+    assert_eq!(saved_history(&path).last().unwrap(), "other [bold]");
     let mut fresh = TuiDriver::builder(&fake.url).history(path).build();
     fresh.press(Up);
     assert_shows(&fresh.paint(), &["other [bold]"]);
@@ -450,8 +448,6 @@ async fn history_picker_casefolds_filters_and_restores_the_exact_draft_on_cancel
 
 #[tokio::test]
 async fn simultaneous_sessions_sharing_state_both_persist_in_recency_order() {
-    use trova::tui::QueryHistory;
-
     let fake = FakeProwlarr::start().await;
     let state = tempfile::tempdir().unwrap();
     let path = state.path().join("trova/history");
@@ -467,10 +463,7 @@ async fn simultaneous_sessions_sharing_state_both_persist_in_recency_order() {
     b.wait_loaded().await;
     b.press_char('q');
     drop(b);
-    assert_eq!(
-        QueryHistory::load(&path).unwrap().entries(),
-        ["older", "First", "Second"]
-    );
+    assert_eq!(saved_history(&path), ["older", "First", "Second"]);
 }
 
 #[tokio::test]
@@ -1041,8 +1034,6 @@ async fn zero_resets_live_filters_without_fetching_or_overwriting_other_mode() {
 
 #[tokio::test]
 async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
-    use trova::tui::QueryHistory;
-
     let fake = FakeProwlarr::start().await;
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("private");
@@ -1070,10 +1061,7 @@ async fn browse_only_never_creates_history_but_search_quit_flushes_it() {
     search(&mut driver, "last query");
     driver.press_char('q');
     drop(driver);
-    assert_eq!(
-        QueryHistory::load(&path).unwrap().entries(),
-        ["movie", "last query"]
-    );
+    assert_eq!(saved_history(&path), ["movie", "last query"]);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

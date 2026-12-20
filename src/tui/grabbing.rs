@@ -316,10 +316,12 @@ impl GrabBatch {
     }
 
     /// Each confirmed row's state, in batch order.
+    #[cfg(test)]
     pub fn states(&self) -> Vec<RowGrab> {
         self.lock().rows.clone()
     }
 
+    #[cfg(test)]
     pub fn grabbed(&self) -> usize {
         self.snapshot().grabbed()
     }
@@ -339,10 +341,6 @@ impl GrabBatch {
 
     pub fn sent(&self) -> usize {
         self.snapshot().sent()
-    }
-
-    pub fn queued(&self) -> usize {
-        self.snapshot().queued()
     }
 
     pub fn dropped(&self) -> usize {

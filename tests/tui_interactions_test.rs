@@ -942,3 +942,134 @@ async fn cancelling_a_streaming_replacement_restores_folds_without_its_picks() {
     tui.press(KeyCode::Esc);
     assert!(server.posts().is_empty());
 }
+
+#[tokio::test]
+async fn link_actions_emit_exact_osc52_in_local_ssh_and_tmux_sessions() {
+    use crossterm::event::KeyCode::Enter;
+
+    fn expected_osc(link: &str, wrapped: bool) -> Vec<u8> {
+        osc52(link, wrapped).into_bytes()
+    }
+
+    let fake = FakeProwlarr::start().await;
+    for (ssh, tmux, opener_fails) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (false, true, true),
+        (true, true, false),
+    ] {
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query("links")
+            .links(LinkSession { ssh, tmux })
+            .open_fails(opener_fails)
+            .build();
+        driver.wait_loaded().await;
+        // Direct c/o work on the cursor row without opening details first.
+        driver.press_char('c');
+        assert_eq!(
+            driver.osc,
+            expected_osc("magnet:?xt=urn:btih:LNK1", ssh || tmux)
+        );
+        assert!(driver.opened_urls.is_empty());
+        driver.clear_io();
+        let page = "https://tracker.example/details/1";
+        driver.press_char('o');
+        if ssh {
+            assert!(driver.opened_urls.is_empty());
+        } else {
+            assert_eq!(driver.opened_urls, [page]);
+        }
+        if ssh || opener_fails {
+            assert_eq!(driver.osc, expected_osc(page, ssh || tmux));
+        } else {
+            assert!(driver.osc.is_empty());
+        }
+        driver.clear_io();
+        driver.press(Enter);
+        driver.press_char('c');
+        assert_eq!(
+            driver.osc,
+            expected_osc("magnet:?xt=urn:btih:LNK1", ssh || tmux)
+        );
+        assert!(driver.opened_urls.is_empty());
+        driver.clear_io();
+        driver.press_char('o');
+        if ssh {
+            assert!(driver.opened_urls.is_empty());
+        } else {
+            assert_eq!(driver.opened_urls, [page]);
+        }
+        if ssh || opener_fails {
+            assert_eq!(driver.osc, expected_osc(page, ssh || tmux));
+        } else {
+            assert!(driver.osc.is_empty());
+        }
+        let screen = driver.paint();
+        assert!(
+            !screen.contains(page) && !screen.contains("magnet:?xt"),
+            "{screen}"
+        );
+    }
+    assert!(fake.posts().is_empty());
+}
+
+#[tokio::test]
+async fn no_color_removes_palette_styles_but_not_focus_and_emphasis() {
+    use crossterm::event::KeyCode::Enter;
+    use ratatui::style::{Color, Modifier};
+
+    let fake = FakeProwlarr::start().await;
+    let mut frames = Vec::new();
+    for no_color in [false, true] {
+        let mut driver = TuiDriver::builder(&fake.url)
+            .query("rich")
+            .no_color(no_color)
+            .size(160, 32)
+            .build();
+        driver.wait_loaded().await;
+        driver.press(Enter);
+        let screen = driver.paint();
+        assert!(screen.contains("Rich.Film.2024.2160p"), "{screen}");
+        let cells = &driver.buffer().content;
+        assert_eq!(
+            cells
+                .iter()
+                .any(|cell| cell.fg != Color::Reset || cell.bg != Color::Reset),
+            !no_color
+        );
+        assert!(cells.iter().any(|cell| if no_color {
+            cell.modifier.contains(Modifier::REVERSED)
+        } else {
+            cell.bg == Color::DarkGray
+        }));
+        assert!(
+            cells
+                .iter()
+                .any(|cell| cell.modifier.contains(Modifier::BOLD))
+        );
+        frames.push(screen);
+    }
+    assert_eq!(frames[0], frames[1]);
+}
+
+#[tokio::test]
+async fn closing_browse_draft_does_not_clear_the_unrelated_validation_message() {
+    use crossterm::event::KeyCode::{Enter, Esc};
+
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url).query("movie").build();
+    driver.wait_loaded().await;
+    let searches = fake.raw_search_calls();
+    driver.press_char('b');
+    let prompt = driver.paint();
+    driver.press(Enter);
+    let error = driver.paint();
+    assert_ne!(prompt, error);
+    assert!(error.contains("browse requires categories"), "{error}");
+    driver.press(Esc);
+    let after = driver.paint();
+    assert!(after.contains("browse requires categories"), "{after}");
+    assert!(!after.contains("│categories"), "{after}");
+    assert_eq!(fake.raw_search_calls(), searches);
+}
