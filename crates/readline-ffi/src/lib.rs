@@ -21,14 +21,14 @@
 //!   terminal-description variables, with `INPUTRC=/dev/null`: no
 //!   credentials, no settings, and not the user's inputrc. The prompt,
 //!   terminal type, and session history travel over the socket, in bounded,
-//!   length-prefixed messages ([`wire`]), never on the command line. No
+//!   length-prefixed messages (`wire`), never on the command line. No
 //!   shell is involved. Nothing is written to disk. Descriptors the program
 //!   left open across `exec` are closed first, as far as `/dev/fd` lists
 //!   them; the child is not a sandbox.
 //! * **Answers.** The child sends its answer only after Readline restored
 //!   the terminal and all output was flushed without error. The program
 //!   reads the socket while it waits, so neither side can block the other.
-//! * **Pastes.** Every byte Readline reads passes through [`frame::Frames`],
+//! * **Pastes.** Every byte Readline reads passes through `frame::Frames`,
 //!   which tracks bracketed pastes on the wire bytes themselves, whatever
 //!   Readline's mode. A line is answered only when the byte that ended it
 //!   was Enter typed after every paste had ended; otherwise the prompt
@@ -47,7 +47,7 @@
 //!   prompt. In the program, [`Editor::read_line`] borrows the dispositions
 //!   of the ending signals for the length of the prompt, relays them to
 //!   the child over the socket, and afterwards sends them to itself again
-//!   under its own dispositions. Stops are never caught: [`standalone`]
+//!   under its own dispositions. Stops are never caught: [`standalone()`]
 //!   keeps SIGTSTP blocked on every thread of the program but one, which
 //!   blocks it too while a prompt is open, so a stop stays pending in the
 //!   kernel, which withdraws it on SIGCONT. The program tells the child of

@@ -39,7 +39,7 @@ Use loopback services, synthetic data and temporary configuration and state.
   Specify how conflicting records are rejected or reported as incomplete.
   Test identical and conflicting IDs, name filtering, request counts, stable
   ordering and unattended-grab policy. Do not rely on content folding.
-- [ ] **1D. Make workspace documentation warning-free.** Replace links to
+- [x] **1D. Make workspace documentation warning-free.** Replace links to
   private items and disambiguate function/module links in `crates/readline-ffi/src/`
   (`lib.rs`, `editor.rs`). Run the strict documentation check below both with
   and without `--document-private-items`. Add the public docs check and the

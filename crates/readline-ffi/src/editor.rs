@@ -41,7 +41,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Line editing for a standalone program, made by [`crate::standalone`];
+/// Line editing for a standalone program, made by [`crate::standalone()`];
 /// see the crate documentation.
 pub struct Editor {
     program: PathBuf,
@@ -90,7 +90,7 @@ impl Editor {
     /// Ctrl-Z, or SIGTSTP sent to this process, stays pending in the kernel
     /// until the prompt has restored the terminal (and any paste has
     /// ended); then the stop is let through under this process's own
-    /// disposition, on the thread [`crate::standalone`] keeps for it, and
+    /// disposition, on the thread [`crate::standalone()`] keeps for it, and
     /// once continued the prompt takes the terminal back. A SIGCONT before
     /// then withdraws it, as the kernel does for any pending stop. A stop
     /// this process blocks stays pending for it after the prompt.

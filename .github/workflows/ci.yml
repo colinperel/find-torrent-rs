@@ -40,6 +40,13 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo check --locked --no-default-features --lib
       - run: cargo test --locked --no-default-features
+      - run: cargo check --locked --no-default-features --features terminal --all-targets
+      - name: Check workspace documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked --workspace --no-deps
+          cargo doc --locked --workspace --no-deps --document-private-items
       - run: cargo test --locked --workspace
       - run: cargo build --locked --release
       - name: Exercise release CLI on loopback
