@@ -6,7 +6,8 @@
 //! (`words`, `divide_line`) and `cells.py` (`chop_cells`, and the crop of
 //! `set_cell_size` / `_split_text`). [`content_lines`] follows Textual 7.5's
 //! `Content.wrap` (<https://github.com/Textualize/textual>), Copyright (c)
-//! 2021 Will McGugan, MIT License, which wraps with those Rich functions.
+//! 2021 Will McGugan, MIT License (`third_party/licenses/textual-MIT.txt`),
+//! which wraps with those Rich functions.
 //! Changes from the original: translated to Rust over `char` slices with the
 //! shared versioned cell widths, explicit signed arithmetic, and left-aligned
 //! folding only.

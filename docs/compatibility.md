@@ -117,7 +117,7 @@ shades the row under a hovering pointer. It requests any-motion reports
 (1003) and urxvt coordinates (1015) as well.
 
 Display widths follow Rich 14.3.4, including its `UNICODE_VERSION` table choice,
-read once per process. Third-party notices for the adapted width tables and date
-parser are in `third_party/`.
+read once per process. Third-party notices for the adapted Rich/Textual layout
+and width tables, CPython XML codecs, and date parser are in `third_party/`.
 
 Prompts are edited by GNU Readline rather than the libedit that macOS's Python uses. Answers match for the keys the reference handles, with these differences: Readline is given the prompt, so a resize or an edit redraws it in place instead of duplicating text, laid out for standard output's window; Delete works on terminals without capabilities; a paste stays one edit until Enter typed after it, with or without color, and a paste Readline would read as keys ends the prompt without an answer once the whole paste is read, leaving none of it for the shell; Ctrl-C or Ctrl-Z during a paste takes effect once the paste has ended (a paste that never ends holds the prompt until the terminal closes), a continue sent before then cancels such a Ctrl-Z, and a Ctrl-Z that waited for a paste means the prompt gives no answer; the kill ring does not carry across prompts, so Ctrl-Y yanks only text killed at the same prompt; and the inputrc is not read, so personal bindings and settings do not apply (Ctrl-W, Ctrl-U, Tab, and Delete give the reference's answers). A terminal without escapes (`TERM=dumb` or `TTY_COMPATIBLE=0`) cannot be asked to mark pastes, so there, as in the reference, a paste is indistinguishable from typing: pasted lines arrive as typed answers and can confirm a grab.

@@ -58,12 +58,19 @@ of libexpat 2.10.0. `licenses/expat-MIT.txt` is the published crate's `LICENSE`,
 including both the port and original libexpat copyright notices. The build
 does not use the port's test-only C oracle.
 
-## Rich terminal layout and spinner
+## Rich and Textual terminal layout, wrapping and spinner
 
 `src/terminal.rs` ports Rich 14.3.4's console width and color rules, table
 column sizing, ratio distribution, word wrapping, and text cropping into
-Rust. Its module header lists the ported functions and the changes. These
-parts fall under Rich's license, `licenses/rich-MIT.txt`.
+Rust. Its module header lists the ported functions and the changes.
+`src/tui/dialogs/help.rs` also carries Rich's `ratio_distribute`.
+`src/formatting/wrap.rs` ports Rich 14.3.4's `_wrap.py` (`words`,
+`divide_line`) and `cells.py` (`chop_cells`, cropping), and its
+`content_lines` follows Textual 7.5's `Content.wrap`
+(https://github.com/Textualize/textual).
+
+- Rich: `licenses/rich-MIT.txt`, MIT, copyright (c) 2020 Will McGugan.
+- Textual: `licenses/textual-MIT.txt`, MIT, copyright (c) 2021 Will McGugan.
 
 The "dots" spinner frames and their 80 ms interval come from Rich's
 `_spinners.py`, which takes them from cli-spinners
