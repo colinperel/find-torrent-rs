@@ -385,7 +385,8 @@ const TESTS: &[Test] = &[
     test!(signals_act_on_the_prompt_through_the_program_alone),
     test!(paste_marking_is_turned_off_whatever_the_modes),
     test!(signal_masks_do_not_strand_the_prompt),
-    test!(an_answer_whose_output_failed_is_withheld),
+    test!(losing_the_display_ends_the_prompt_without_an_answer),
+    test!(losing_the_display_still_drains_an_open_paste),
     test!(session_state_survives_interrupts_and_end_of_input),
     test!(listing_width_follows_the_standard_streams),
     test!(resizing_during_input_keeps_the_screen_and_cursor_in_place),
@@ -1954,15 +1955,47 @@ fn signal_masks_do_not_strand_the_prompt() {
     session.finish().expect(r#"ANSWER 0 Some("4") cooked"#);
 }
 
-/// An answer is withheld when its echo could not be written.
-fn an_answer_whose_output_failed_is_withheld() {
-    let mut session = spec("session").output_columns(100).start();
-    session.answer(SELECT, 1, "4");
-    session.wait_until("the typed 4", |text| text.ends_with('4'));
-    session.hang_up_output();
-    session.send("\r");
-    let finished = session.finish();
-    finished.expect("ANSWER 0 Err(Other) cooked");
+/// With input still connected, losing just the display restores the
+/// terminal and withholds the answer without waiting for another key.
+fn losing_the_display_ends_the_prompt_without_an_answer() {
+    for moment in [Moment::Idle, Moment::Typing] {
+        let mut session = spec("session").output_columns(100).start();
+        if matches!(moment, Moment::Typing) {
+            // Unread keys on the display are not input for the prompt,
+            // and must not mask a later hangup on macOS.
+            let display = session.output_master.as_mut().unwrap();
+            display.write_all(b"unread\n").unwrap();
+        }
+        reach(&mut session, moment);
+        session.hang_up_output();
+        session.finish().expect("ANSWER 0 Err(Other) cooked");
+    }
+}
+
+/// Even after display loss, only keys following the paste reach the next
+/// reader, including when Readline already took a pasted newline as Enter.
+fn losing_the_display_still_drains_an_open_paste() {
+    for prefix in ["", "\x16"] {
+        // Only the display has a reader. Don't make stdin controlling:
+        // macOS waits on exit for the next reader's echo to drain there.
+        let mut session = spec("grab")
+            .ctty(Ctty::None)
+            .var(THEN_READ, "1")
+            .output_columns(100)
+            .start();
+        session.answer(SELECT, 1, &format!("{prefix}{PASTE_START}1\r"));
+        pause();
+        session.hang_up_output();
+        assert!(!session.restored());
+        session.send(&format!("tail\r{PASTE_END}after\n"));
+        let finished = session.finish();
+        finished.expect(r#"NEXT "after\n""#);
+        assert!(
+            finished.report.starts_with("EXIT Err("),
+            "{:?}",
+            finished.report
+        );
+    }
 }
 
 // ── Session state ─────────────────────────────────────────────────────────

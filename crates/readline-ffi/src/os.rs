@@ -402,9 +402,14 @@ pub(crate) fn replay(signal: c_int) {
 
 /// Wait until one of `fds` is ready; `false` when a signal interrupted.
 pub(crate) fn poll(fds: &mut [libc::pollfd]) -> io::Result<bool> {
+    poll_for(fds, -1)
+}
+
+/// Like `poll`, also returning `true` (with empty revents) on timeout.
+pub(crate) fn poll_for(fds: &mut [libc::pollfd], timeout_ms: c_int) -> io::Result<bool> {
     let count = libc::nfds_t::try_from(fds.len()).unwrap_or(libc::nfds_t::MAX);
     // SAFETY: `fds` is a valid, exclusively borrowed array of `count`.
-    if unsafe { libc::poll(fds.as_mut_ptr(), count, -1) } >= 0 {
+    if unsafe { libc::poll(fds.as_mut_ptr(), count, timeout_ms) } >= 0 {
         return Ok(true);
     }
     let error = io::Error::last_os_error();

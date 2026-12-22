@@ -21,6 +21,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// GNU Readline versions this child is written against.
 const VERSIONS: std::ops::Range<c_int> = 0x0801..0x0900;
 const NAME: &CStr = c"trova";
+/// A macOS poll already waiting on a PTY with input queued can miss its
+/// hangup until the next poll. Linux reports it even in that case.
+const DISPLAY_WAIT_MS: c_int = if cfg!(target_os = "macos") { 250 } else { -1 };
+const LOST: libc::c_short = libc::POLLHUP | libc::POLLERR | libc::POLLNVAL;
 /// Readline settings applied after its defaults (the user's inputrc is
 /// never read: the program sets `INPUTRC=/dev/null`). They pin the answers
 /// the reference gives for these keys: the terminal's own erase characters
@@ -206,9 +210,10 @@ fn serve() -> io::Result<()> {
         Some(line) => Message::Line(line),
     };
     // An answer stands only if the user saw it echoed and the terminal
-    // was restored; anything else has no answer to withhold.
+    // was restored. A paste drained during deprep may also have lost the
+    // display while it held the terminal.
     let message = match message {
-        Message::Line(_) if output_failed() => Message::OutputFailed,
+        Message::Line(_) | Message::Refused if output_failed() => Message::OutputFailed,
         message => message,
     };
     message.write(&mut state.parent)
@@ -388,12 +393,12 @@ impl State {
         }
     }
 
-    /// Input is gone (end of file or a read error): restore the terminal,
-    /// report end of input, and exit. Readline never sees the loss, which
-    /// some 8.2 releases mishandle inside a paste.
-    fn lose_input(&mut self) -> ! {
+    /// Input or display lost: restore the terminal, report the loss, and
+    /// exit. Readline never sees EOF, which some 8.2 releases mishandle
+    /// inside a paste.
+    fn lose_terminal(&mut self, message: Message) -> ! {
         clean_up(None);
-        let _ = Message::EndOfInput.write(&mut self.parent);
+        let _ = message.write(&mut self.parent);
         // SAFETY: ends the process; output was flushed above.
         unsafe { libc::_exit(0) }
     }
@@ -516,11 +521,30 @@ impl State {
                 os::pollfd(libc::STDIN_FILENO),
                 os::pollfd(self.parent.as_raw_fd()),
                 os::pollfd(self.wake.fd()),
+                libc::pollfd {
+                    fd: libc::STDOUT_FILENO,
+                    // macOS ignores an empty interest mask. Don't watch for
+                    // ordinary reads or writes: either could spin forever.
+                    events: libc::POLLHUP | libc::POLLERR,
+                    revents: 0,
+                },
             ];
-            match os::poll(&mut fds) {
+            // Display failure, like a signal, must not leave an open paste
+            // for the next reader. Watch it again once the paste ends.
+            let in_paste = self.in_paste();
+            let failed = !in_paste && output_failed();
+            let (watched, timeout) = if in_paste {
+                (3, -1)
+            } else if failed {
+                // Still check for EOF on a shared terminal.
+                (4, 0)
+            } else {
+                (4, DISPLAY_WAIT_MS)
+            };
+            match os::poll_for(&mut fds[..watched], timeout) {
                 Ok(true) => {}
                 Ok(false) => continue,
-                Err(_) => self.lose_input(),
+                Err(_) => self.lose_terminal(Message::EndOfInput),
             }
             if fds[2].revents != 0 {
                 self.wake.drain();
@@ -530,6 +554,12 @@ impl State {
                 self.heed_program();
                 continue;
             }
+            if fds[0].revents & LOST != 0 {
+                self.lose_terminal(Message::EndOfInput);
+            }
+            if failed || fds[3].revents & LOST != 0 {
+                self.lose_terminal(Message::OutputFailed);
+            }
             if fds[0].revents == 0 {
                 continue;
             }
@@ -538,14 +568,14 @@ impl State {
             let read = unsafe { libc::read(libc::STDIN_FILENO, (&raw mut byte).cast(), 1) };
             match read {
                 1 => return byte,
-                0 => self.lose_input(),
+                0 => self.lose_terminal(Message::EndOfInput),
                 _ => {
                     let error = io::Error::last_os_error();
                     if !matches!(
                         error.kind(),
                         io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
                     ) {
-                        self.lose_input();
+                        self.lose_terminal(Message::EndOfInput);
                     }
                 }
             }
