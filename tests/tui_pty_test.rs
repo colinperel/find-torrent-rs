@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::num::NonZeroU16;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::{
     Arc, Mutex,
@@ -162,6 +162,23 @@ impl Pty {
         self.master.write_all(keys.as_bytes()).unwrap();
     }
 
+    /// Button text can reach the PTY before Ratatui finishes flushing the
+    /// frame. Seeing Tab move focus proves that paint has returned before
+    /// we send the affirmative key.
+    fn confirm_review(&mut self) {
+        self.send("\t");
+        self.until_by(Instant::now() + DEADLINE, "Grab focused", |screen| {
+            screen.rows(0, COLS.get()).enumerate().any(|(row, line)| {
+                line.to_lowercase().contains("y grab 1")
+                    && (0..COLS.get()).any(|col| {
+                        let cell = screen.cell(row as u16, col).unwrap();
+                        cell.contents() == "y" && cell.inverse()
+                    })
+            })
+        });
+        self.send("y");
+    }
+
     fn press_escape(&mut self) {
         // A capable terminal sends unambiguous Escape only while flag 1 is set.
         assert!(self.parser.screen().alternate_screen());
@@ -279,7 +296,7 @@ impl Pty {
     fn interrupt_report(&self, signal_at: usize) -> String {
         assert!(
             self.terminal_restored(),
-            "SIGINT did not restore terminal modes"
+            "signal did not restore terminal modes"
         );
         let output = String::from_utf8_lossy(&self.output[signal_at..]);
         assert!(
@@ -291,7 +308,7 @@ impl Pty {
             .map(|mode| {
                 output
                     .rfind(mode)
-                    .expect("missing SIGINT terminal teardown")
+                    .expect("missing terminal teardown after signal")
                     + mode.len()
             })
             .into_iter()
@@ -560,17 +577,31 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
     let confirming = |screen: &str| {
         screen.contains("grab 1 release?") && screen.contains("n cancel") && screen.contains(&title)
     };
-    // In one read, y arrives before the question has reached the terminal.
-    tui.send("dy");
-    tui.until("confirmation", confirming);
-    tui.send("\x1b[200~y\r\x1b[201~\r");
-    tui.until("Enter cancelled confirmation", |screen| {
-        results(screen) && !confirming(screen)
-    });
-    assert!(requests.grabs.lock().unwrap().is_empty());
-    tui.send("d");
+    // One write per attempt: the answer is queued before the question
+    // reaches the terminal, even when d ends a 12-byte read, a paste
+    // forces another read, or Enter would activate the focused Grab.
+    for (keys, cancel) in [
+        ("dy", "\x1b[200~y\r\x1b[201~\r"),
+        ("kkkkkkkkkkkdy", "\r"),
+        ("kkkkkkkkkkkd\t\r", "n"),
+        // The queued Tab must still move focus: two more return to Cancel.
+        ("kkkkkkkkkkkd\t", "\t\t\r"),
+        ("d\x1b[200~y\r\x1b[201~y", "\r"),
+        // A kitty y (CSI 121u) begun before the flush is not a fresh key.
+        ("d\x1b[121", "u\r"),
+        ("d\x1b[", "121u\r"),
+    ] {
+        assert_eq!(tui.master.write(keys.as_bytes()).unwrap(), keys.len());
+        tui.until("confirmation", confirming);
+        tui.send(cancel);
+        tui.until("confirmation cancelled", |screen| {
+            results(screen) && !confirming(screen)
+        });
+        assert!(requests.grabs.lock().unwrap().is_empty(), "{keys:?}");
+    }
+    tui.send("kkkkkkkkkkkdy");
     tui.until("confirmation reopened", confirming);
-    tui.send("y");
+    tui.confirm_review();
     tui.until("grab finished", |screen| {
         results(screen) && screen.contains("1 grabbed")
     });
@@ -691,7 +722,7 @@ async fn confirm_a_held_grab(url: &str, requests: &Requests) -> Pty {
         screen.contains("grab 1 release?") && screen.contains("n cancel") && screen.contains(&title)
     });
     assert!(requests.grabs.lock().unwrap().is_empty());
-    tui.send("y");
+    tui.confirm_review();
     tokio::time::timeout(DEADLINE, requests.grab_received.notified())
         .await
         .expect("confirmed grab never reached loopback");
@@ -700,15 +731,16 @@ async fn confirm_a_held_grab(url: &str, requests: &Requests) -> Pty {
     tui
 }
 
-async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
+async fn interrupt_held_grab(signal: Signal, response: StatusCode, code: i32, summary: &str) {
     let (release, held) = oneshot::channel();
     let (server, requests) = fixture_with_held_grab(Some((held, response))).await;
     let mut tui = confirm_a_held_grab(&server.url, &requests).await;
 
-    let signal_at = tui.interrupt();
+    let signal_at = tui.output.len();
+    kill_process(Pid::from_child(&tui.child), signal).unwrap();
     tui.wait_for(
         Instant::now() + DEADLINE,
-        "SIGINT terminal restoration while the POST response is held",
+        "terminal restoration while the POST response is held",
         Pty::terminal_restored,
     );
     assert!(
@@ -723,12 +755,16 @@ async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
     assert!(!String::from_utf8_lossy(&tui.output[signal_at..]).contains(summary));
     release.send(()).expect("the held POST was abandoned");
 
-    let status = tui.wait_for_exit("SIGINT with confirmed grab");
-    assert_eq!(
-        status.code(),
-        Some(code),
-        "SIGINT with confirmed grab: {status}"
-    );
+    let status = tui.wait_for_exit("signal with confirmed grab");
+    if signal == Signal::INT {
+        assert_eq!(
+            status.code(),
+            Some(code),
+            "SIGINT with confirmed grab: {status}"
+        );
+    } else {
+        assert_eq!(status.signal(), Some(signal.as_raw()));
+    }
     let report = tui.interrupt_report(signal_at);
     assert_eq!(
         report.lines().next(),
@@ -753,12 +789,29 @@ async fn interrupt_held_grab(response: StatusCode, code: i32, summary: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_sigint_drains_a_successful_grab_after_teardown() {
-    interrupt_held_grab(StatusCode::NO_CONTENT, 0, "1 grabbed, 0 failed").await;
+    interrupt_held_grab(
+        Signal::INT,
+        StatusCode::NO_CONTENT,
+        0,
+        "1 grabbed, 0 failed",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn termination_reports_a_confirmed_grab_before_signal_exit() {
+    interrupt_held_grab(
+        Signal::TERM,
+        StatusCode::NO_CONTENT,
+        0,
+        "1 grabbed, 0 failed",
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_sigint_reports_a_failed_grab_after_teardown() {
-    interrupt_held_grab(StatusCode::FORBIDDEN, 1, "0 grabbed, 1 failed").await;
+    interrupt_held_grab(Signal::INT, StatusCode::FORBIDDEN, 1, "0 grabbed, 1 failed").await;
 }
 
 /// External SIGINT with a confirmed grab held and a replacement search

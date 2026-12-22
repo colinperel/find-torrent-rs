@@ -538,6 +538,14 @@ impl Workflows {
 
     // ── drawing ──────────────────────────────────────────────────────
 
+    #[cfg(unix)]
+    pub(super) fn confirmation(&mut self) -> Option<&mut ConfirmGrab> {
+        match self.modals.top_mut() {
+            Some(Modal::ConfirmGrab(confirm)) => Some(confirm),
+            _ => None,
+        }
+    }
+
     /// After the terminal flushes, only the topmost dialog was reviewable.
     pub(super) fn painted(&mut self) {
         if let Some(Modal::ConfirmGrab(confirm)) = self.modals.top_mut() {

@@ -100,8 +100,9 @@ mod unix {
             if app.exiting() || interrupted() {
                 return Ok(());
             }
-            if screen.is_some() {
-                resized |= refit(app, &mut area)?;
+            if screen.is_some() && refit(app, &mut area)? {
+                resized = true;
+                hide_review(app);
             }
             if !owner.owned() {
                 if job.is_some_and(Job::stop_pending) {
@@ -127,6 +128,7 @@ mod unix {
                 // then repaint whole. A stop now could restore nothing: it
                 // is taken as it comes.
                 parted = true;
+                hide_review(app);
                 if let Some(job) = job
                     && job.stop_pending()
                 {
@@ -136,6 +138,11 @@ mod unix {
             } else if !events.is_empty() {
                 // One at a time, in order: acting on one can write to the
                 // display (a copied link).
+                // Never arm a rendered review for a key that was already
+                // queued at its flush, including one split across reads.
+                if owner.review_ready() {
+                    app.workflows.painted();
+                }
                 app.event(events.remove(0))?;
                 dirty = true;
                 continue;
@@ -154,6 +161,7 @@ mod unix {
                         if owner.held() == Held::Nothing {
                             // The input terminal is restored even if the
                             // display fails; the stop goes ahead either way.
+                            hide_review(app);
                             retire(screen);
                             let _ = owner.hand_back();
                             job.take_stop()?;
@@ -178,7 +186,15 @@ mod unix {
                     continue;
                 }
                 if dirty {
-                    app.paint(terminal)?;
+                    // Fence only a new review (including changed warnings),
+                    // not every repaint while the question stays visible.
+                    let hidden = app.workflows.confirmation().is_some_and(|c| c.hidden());
+                    terminal.draw(|frame| app.draw(frame))?;
+                    match app.workflows.confirmation() {
+                        Some(c) if hidden && !c.hidden() => owner.begin_review()?,
+                        None => owner.end_review(),
+                        _ => {}
+                    }
                     dirty = false;
                     continue;
                 }
@@ -214,6 +230,14 @@ mod unix {
                 changed = app.update() => dirty |= changed,
                 _ = look.tick() => {}
             }
+        }
+    }
+
+    // A stale frame must not authorize even if the terminal comes back
+    // with the same dimensions, or another stop precedes the repaint.
+    fn hide_review(app: &mut App) {
+        if let Some(confirm) = app.workflows.confirmation() {
+            confirm.hide();
         }
     }
 

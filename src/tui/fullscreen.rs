@@ -107,6 +107,7 @@ pub(crate) struct Owner {
     /// The attributes found when the terminal was first ours.
     cooked: Option<Termios>,
     decoder: Decoder,
+    review: ReviewInput,
     /// Input is raw and the modes were requested by this owner.
     owned: bool,
     /// What the display was asked for, to undo on leaving.
@@ -120,6 +121,19 @@ pub(crate) struct Owner {
     refused: bool,
 }
 
+/// Input queued when a review first reached the display is still input
+/// (it can cancel, scroll, start a paste, etc.), but cannot say yes.
+#[derive(Default)]
+enum ReviewInput {
+    #[default]
+    Ready,
+    Queued(usize),
+    /// A key sequence could straddle the boundary. Check the first event
+    /// against a decoder that has seen only the fresh bytes, without ever
+    /// resetting the real decoder's paste, escape or reply framing.
+    First(Decoder),
+}
+
 impl Owner {
     /// [`Owner::acquire`] the terminal now if it is ours; otherwise leave
     /// it alone until a later [`Owner::acquire`] finds it ours.
@@ -127,6 +141,7 @@ impl Owner {
         let mut owner = Self {
             cooked: None,
             decoder: Decoder::default(),
+            review: ReviewInput::Ready,
             owned: false,
             modes: Modes::default(),
             boundary: false,
@@ -152,6 +167,25 @@ impl Owner {
 
     pub(crate) fn held(&self) -> Held {
         self.decoder.held()
+    }
+
+    /// Immediately after flushing a newly visible review, put a boundary
+    /// after exactly the bytes already queued, never after a later key.
+    pub(crate) fn begin_review(&mut self) -> io::Result<()> {
+        let queued = rustix::io::ioctl_fionread(io::stdin())?;
+        self.review = match usize::try_from(queued).unwrap_or(usize::MAX) {
+            0 => ReviewInput::First(Decoder::default()),
+            n => ReviewInput::Queued(n),
+        };
+        Ok(())
+    }
+
+    pub(crate) fn review_ready(&self) -> bool {
+        matches!(self.review, ReviewInput::Ready)
+    }
+
+    pub(crate) fn end_review(&mut self) {
+        self.review = ReviewInput::Ready;
     }
 
     /// Take the terminal, which must be ours: raw input, then the modes.
@@ -200,12 +234,37 @@ impl Owner {
         }
         let mut buf = [0u8; 64];
         let cap = self.decoder.read_cap().min(buf.len());
+        let cap = match self.review {
+            ReviewInput::Ready => cap,
+            ReviewInput::Queued(left) => cap.min(left),
+            // Compare events at the same byte, never across a second key.
+            ReviewInput::First(_) => 1,
+        };
         let n = match self.read_ours(&mut buf[..cap])? {
             Ok(n) => n,
             Err(read) => return Ok(read),
         };
         let before = events.len();
         self.decoder.push(&buf[..n], events);
+        match &mut self.review {
+            ReviewInput::Queued(left) => {
+                *left -= n;
+                if *left == 0 {
+                    self.review = ReviewInput::First(Decoder::default());
+                }
+            }
+            ReviewInput::First(fresh) => {
+                let mut check = Vec::new();
+                fresh.push(&buf[..n], &mut check);
+                // A paste cannot authorize and its end resets the parser.
+                if self.decoder.held() == Held::Paste
+                    || (!check.is_empty() && check == events[before..])
+                {
+                    self.review = ReviewInput::Ready;
+                }
+            }
+            ReviewInput::Ready => {}
+        }
         // A read never extends past a paste's end, so a paste it ended is
         // its last event.
         let ended = events.len() > before && matches!(events.last(), Some(Event::Paste(_)));

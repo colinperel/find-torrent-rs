@@ -1,14 +1,15 @@
 //! The standalone program's job-control signals while fullscreen.
 //!
-//! An external SIGTSTP or SIGINT must not take the process while the
-//! terminal is raw in the alternate screen. No handler is installed:
+//! An external SIGTSTP, SIGINT, SIGTERM or SIGHUP must not take the process
+//! while the terminal is raw in the alternate screen. No handler is installed:
 //! [`standalone`] blocks each of them on the original thread before any
 //! other thread exists (unless the caller already blocks or ignores it), so
 //! every thread inherits the block and the kernel keeps the signal pending.
 //! The fullscreen loop, on that same original thread, asks the kernel
 //! whether one is pending at moments it chooses: it lets a stop through only
 //! after handing the terminal back cooked, and treats an interrupt as an
-//! exit through the normal teardown. A SIGCONT withdraws a pending stop, as
+//! exit through the normal teardown. SIGTERM and SIGHUP take that same path,
+//! then the kernel delivers the original signal. SIGCONT withdraws a stop, as
 //! for any blocked one. Library callers that never call [`standalone`] get
 //! no such ownership: their signals act as they set them.
 
@@ -29,16 +30,15 @@ pub struct SignalQueries {
 
 pub(crate) struct Job {
     original: SigSet,
-    stop: bool,
-    interrupt: bool,
+    owned: SigSet,
     pending: fn(c_int) -> bool,
     thread: ThreadId,
 }
 
 static JOB: OnceLock<Job> = OnceLock::new();
 
-/// Run `program` as the standalone fullscreen program, which owns SIGTSTP
-/// and SIGINT while it is fullscreen; returns what `program` returns.
+/// Run `program` as the standalone fullscreen program, which owns SIGTSTP,
+/// SIGINT, SIGTERM and SIGHUP while fullscreen.
 ///
 /// Call this from `main` on the original thread before any other thread
 /// exists: a thread started earlier would not inherit the block and could
@@ -48,23 +48,32 @@ pub fn standalone<T>(queries: SignalQueries, program: impl FnOnce() -> T) -> T {
     if JOB.get().is_none()
         && let Ok(original) = SigSet::thread_get_mask()
     {
-        let owned =
-            |signal: Signal| !original.contains(signal) && !(queries.ignored)(signal as c_int);
-        let job = Job {
-            original,
-            stop: owned(Signal::SIGTSTP),
-            interrupt: owned(Signal::SIGINT),
-            pending: queries.pending,
-            thread: thread::current().id(),
-        };
-        let mut block = SigSet::empty();
-        for (signal, owned) in [(Signal::SIGTSTP, job.stop), (Signal::SIGINT, job.interrupt)] {
-            if owned {
-                block.add(signal);
+        let mut owned = SigSet::empty();
+        for signal in [
+            Signal::SIGTSTP,
+            Signal::SIGINT,
+            Signal::SIGTERM,
+            Signal::SIGHUP,
+        ] {
+            if !original.contains(signal) && !(queries.ignored)(signal as c_int) {
+                owned.add(signal);
             }
         }
-        if block.thread_block().is_ok() {
-            let _ = JOB.set(job);
+        if owned.thread_block().is_ok() {
+            let _ = JOB.set(Job {
+                original,
+                owned,
+                pending: queries.pending,
+                thread: thread::current().id(),
+            });
+            let result = program();
+            // Terminal restored and confirmed work reported. A pending
+            // termination must still look like a signal exit to the shell.
+            // SIGINT remains a normal quit; take stops only in the loop.
+            owned.remove(Signal::SIGINT);
+            owned.remove(Signal::SIGTSTP);
+            let _ = owned.thread_unblock();
+            return result;
         }
     }
     program()
@@ -83,14 +92,20 @@ pub(crate) fn job() -> Option<&'static Job> {
 }
 
 impl Job {
-    /// An interrupt is pending: exit through the normal teardown.
+    fn pending(&self, signal: Signal) -> bool {
+        self.owned.contains(signal) && (self.pending)(signal as c_int)
+    }
+
+    /// An interrupt or termination is pending: exit through normal teardown.
     pub(crate) fn interrupted(&self) -> bool {
-        self.interrupt && (self.pending)(Signal::SIGINT as c_int)
+        self.pending(Signal::SIGINT)
+            || self.pending(Signal::SIGTERM)
+            || self.pending(Signal::SIGHUP)
     }
 
     /// A stop is pending: hand the terminal back, then [`Job::take_stop`].
     pub(crate) fn stop_pending(&self) -> bool {
-        self.stop && (self.pending)(Signal::SIGTSTP as c_int)
+        self.pending(Signal::SIGTSTP)
     }
 
     /// Let a pending stop take the process now, under its default action;

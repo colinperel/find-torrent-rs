@@ -22,7 +22,7 @@ use std::num::NonZeroU16;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Mutex;
@@ -71,6 +71,8 @@ fn nonzero(n: u16) -> NonZeroU16 {
 /// the shell exit (which hangs up the terminal). `job-blocking-stop`: the
 /// same, with SIGTSTP blocked by the shell before it starts the job;
 /// `job-tostop`: the same, on a terminal that stops background writers.
+/// `job-blocking-exit` or `job-ignoring-exit`: started with SIGTERM and
+/// SIGHUP both blocked or both ignored, respectively.
 /// `background`: a job the shell starts in the background with SIGTTOU
 /// ignored, so a write or attribute change would not stop it; `fg` gives
 /// it the terminal while it runs. `background-tostop`: the same, with
@@ -90,11 +92,15 @@ fn shell() {
     rustix::process::setsid().unwrap();
     let background = mode.starts_with("background");
     let binary = std::env::var_os(BINARY).unwrap_or_else(|| env!("CARGO_BIN_EXE_trova").into());
-    let mut binary = if mode == "background" {
+    let mut binary = if matches!(mode.as_str(), "background" | "job-ignoring-exit") {
         // Only a shell can ignore a signal for the program without `unsafe`.
         let mut sh = Command::new("/bin/sh");
-        sh.args(["-c", "trap '' TTOU; exec \"$0\" --tui"])
-            .arg(binary);
+        let script = if background {
+            "trap '' TTOU; exec \"$0\" --tui"
+        } else {
+            "trap '' TERM HUP; exec \"$0\" --tui"
+        };
+        sh.args(["-c", script]).arg(binary);
         sh
     } else {
         let mut binary = Command::new(binary);
@@ -131,6 +137,11 @@ fn shell() {
     }
     if mode.ends_with("-blocking-stop") {
         SigSet::from(NixSignal::SIGTSTP).thread_block().unwrap();
+    }
+    if mode == "job-blocking-exit" {
+        let mut blocked = SigSet::from(NixSignal::SIGTERM);
+        blocked.add(NixSignal::SIGHUP);
+        blocked.thread_block().unwrap();
     }
     if mode.starts_with("borrowed") {
         panic!("exec trova: {}", binary.exec());
@@ -184,6 +195,9 @@ fn shell() {
             }
             kill_process_group(job, Signal::CONT).unwrap();
             continue;
+        }
+        if let Some(signal) = status.terminating_signal() {
+            note(format!("EXIT SIGNAL {signal}"));
         }
         note(format!("EXIT {:?}", status.exit_status()));
         while !command("resume") {
@@ -616,6 +630,51 @@ fn an_interrupt_restores_the_terminal_and_exits() {
         session.diagnostic()
     );
     session.assert_restored();
+}
+
+#[test]
+fn termination_restores_the_terminal_before_signal_exit() {
+    for signal in [Signal::TERM, Signal::HUP] {
+        let mut session = Session::start("borrowed");
+        open_help(&mut session);
+        kill_process(Pid::from_child(&session.child), signal).unwrap();
+        assert_eq!(session.wait().signal(), Some(signal.as_raw()));
+        session.assert_restored();
+    }
+}
+
+#[test]
+fn termination_respects_inherited_blocks_and_ignored_dispositions() {
+    for mode in ["job-blocking-exit", "job-ignoring-exit"] {
+        let mut session = Session::start(mode);
+        let job = session.job();
+        for signal in [Signal::TERM, Signal::HUP] {
+            kill_process_group(job, signal).unwrap();
+        }
+        open_help(&mut session);
+        session.send(CTRL_Q);
+        session.until_reported("EXIT Some(0)");
+        session.assert_restored();
+        session.resume();
+        assert!(session.wait().success(), "{}", session.diagnostic());
+    }
+}
+
+#[test]
+fn termination_after_job_control_resume_restores_the_terminal() {
+    let mut session = Session::start("job");
+    let job = session.job();
+    kill_process_group(job, Signal::TSTP).unwrap();
+    session.until_reported("STOPPED");
+    session.assert_restored();
+    session.output.clear();
+    session.resume();
+    session.until("resumed job", |s| s.contains("ctrl+q quit"));
+    kill_process_group(job, Signal::TERM).unwrap();
+    session.until_reported(&format!("EXIT SIGNAL {}", Signal::TERM.as_raw()));
+    session.assert_restored();
+    session.resume();
+    assert_eq!(session.wait().code(), Some(1));
 }
 
 #[test]
@@ -1574,6 +1633,34 @@ fn an_interrupt_during_a_paste_leaves_what_follows_its_end_for_the_shell() {
 }
 
 #[test]
+fn termination_waits_for_a_partial_paste_marker_only_while_the_display_lives() {
+    for lose_display in [false, true] {
+        let mut session = Session::split("job", Split::Display);
+        let job = session.job();
+        session.send("\x1b[20");
+        session.settle(Duration::from_millis(200));
+        until_unread(&session, 0, "paste prefix held");
+        kill_process_group(job, Signal::TERM).unwrap();
+        session.settle(Duration::from_millis(200));
+        assert!(!session.report().contains("EXIT"));
+        if lose_display {
+            session.master = File::open("/dev/null").unwrap();
+        } else {
+            session.send(&format!("0~benign{PASTE_END}zz\n"));
+        }
+        session.until_reported(&format!("EXIT SIGNAL {}", Signal::TERM.as_raw()));
+        session.assert_input_attributes();
+        if !lose_display {
+            session.assert_restored();
+            assert_eq!(session.next_reader_input(), b"zz\n");
+            session.drain_input_echo();
+        }
+        session.resume();
+        assert_eq!(session.wait().code(), Some(1));
+    }
+}
+
+#[test]
 fn a_stop_during_a_paste_hands_back_at_its_end() {
     let mut session = Session::start("job");
     let job = session.job();
@@ -1823,7 +1910,7 @@ fn a_page_opens_with_the_signal_mask_trova_started_with() {
     .unwrap();
     fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:/usr/bin:/bin", bin.path().display());
-    // SIGINT is signal 2, SIGTSTP 20: bits 1 and 19 of the mask.
+    // SIGHUP, SIGINT, SIGTERM and SIGTSTP: bits 0, 1, 14 and 19.
     for (mode, blocked) in [("borrowed", 0u64), ("borrowed-blocking-stop", 1 << 19)] {
         let opened = bin.path().join(format!("opened-{mode}"));
         let mut session = Session::with(
@@ -1853,7 +1940,11 @@ fn a_page_opens_with_the_signal_mask_trova_started_with() {
         let report = fs::read_to_string(&opened).unwrap();
         let mask = report.trim_start_matches("SigBlk:").trim();
         let mask = u64::from_str_radix(mask, 16).unwrap();
-        assert_eq!(mask & (1 << 1 | 1 << 19), blocked, "{mode}: {report}");
+        assert_eq!(
+            mask & (1 | 1 << 1 | 1 << 14 | 1 << 19),
+            blocked,
+            "{mode}: {report}"
+        );
         session.send(CTRL_Q);
         assert!(session.wait().success(), "{}", session.diagnostic());
         session.assert_restored();

@@ -574,8 +574,9 @@ impl App {
         Ok(())
     }
 
-    /// Render into a buffer. Only [`Self::paint`] enables a grab answer.
-    fn draw(&mut self, frame: &mut Frame<'_>) {
+    /// Render into a buffer. Call `workflows.painted()` only after a flush
+    /// and, on a Unix terminal, after separating out pre-flush input.
+    pub(super) fn draw(&mut self, frame: &mut Frame<'_>) {
         self.resize(frame.area());
         self.prepare_table();
         let chrome = match self.chrome.take() {

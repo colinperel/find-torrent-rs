@@ -402,6 +402,16 @@ impl ConfirmGrab {
         };
     }
 
+    #[cfg(unix)]
+    pub(in crate::tui) fn hide(&mut self) {
+        self.review = Review::Hidden;
+    }
+
+    #[cfg(unix)]
+    pub(in crate::tui) fn hidden(&self) -> bool {
+        self.review == Review::Hidden
+    }
+
     pub(super) fn painted(&mut self) {
         if let Review::Rendered(screen) = self.review {
             self.review = Review::Painted(screen);
