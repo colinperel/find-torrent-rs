@@ -60,6 +60,9 @@ jobs:
           "$bin" --version
           env -i HOME="$prefix" XDG_CONFIG_HOME="$prefix/config" "$bin" --init-config
           TROVA_TUI_PTY_BIN="$bin" cargo test --locked --test tui_pty_test
+          python3 -I scripts/demo.py --bin "$bin" </dev/null >"$prefix/demo"
+          grep -F 'Polar.Winds.2022' "$prefix/demo"
+          grep -F 'Local Demo' "$prefix/demo"
 
   dependencies:
     runs-on: ubuntu-latest

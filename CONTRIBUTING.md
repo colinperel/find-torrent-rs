@@ -26,7 +26,8 @@ include a PTY regression for input decoding or terminal restoration.
 
 ## Local checks
 
-- `just build` produces `target/release/trova`.
+- `just build` produces `target/release/trova`. To explore without a Prowlarr
+  account, run `python3 -I scripts/demo.py --bin target/release/trova`.
 - `just check` runs formatting, Clippy, workspace tests (including terminal and
   PTY tests) and the library-only check (`--no-default-features --lib`).
 - `just verify` adds the release CLI black-box suite (`tests/cli_blackbox.sh`).
@@ -45,11 +46,12 @@ audits `Cargo.lock` with `cargo audit -D yanked -D unsound`.
 cli-release` runs the same suite on the release binary. Both use loopback
 fixtures and temporary configuration, never your Prowlarr settings. They need
 Bash, Python 3, curl, and a populated Cargo cache (Cargo runs offline inside
-the harness). For a separate `--target-dir`, set `TROVA_BIN` to the
-built executable using the same absolute target-directory spelling passed to
-Cargo (for example, `/tmp` rather than `/private/tmp` on macOS).
+the harness). Use `CARGO_TARGET_DIR` to change the build directory for these
+recipes and `just parity`. To test a specific build with `just cli`, set
+`TROVA_BIN` to its path with the same directory spelling passed to Cargo
+(for example, `/tmp` rather than `/private/tmp` on macOS).
 
-Python is only needed for tests, not to run trova. For
+Python is only needed for development tools and the demo, not to run trova. For
 an optional historical comparison of release JSON and requests against a
 read-only checkout of the earlier Python client at `45a2ec8` with its synced `.venv`:
 

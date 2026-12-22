@@ -1,7 +1,8 @@
 # First-time setup
 
 `trova` is a terminal client for [Prowlarr](https://prowlarr.com/).
-Start with a running Prowlarr instance and at least one enabled indexer. You
+To explore with fictional listings, [try the local demo](../README.md#try-it-without-prowlarr).
+For real searches, start with a running Prowlarr instance and at least one enabled indexer. You
 don't need a media library or a download client to list results; grabbing
 releases requires an enabled download client configured in Prowlarr.
 
