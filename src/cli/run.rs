@@ -192,11 +192,10 @@ fn run_init_config(ui: &TerminalUi) -> u8 {
             let safe_path = terminal_text(&path.to_string_lossy());
             let message = format!(
                 "Created starter config at {safe_path} (mode 0600).\n\n\
-                 Next steps (choose one credential source):\n\
-                 1. Environment variable: export PROWLARR_API_KEY=... (and optional PROWLARR_URL, TROVA_MOVIES_DIR, TROVA_TV_DIR)\n\
-                 2. Prowlarr XML: export PROWLARR_CONFIG_XML=/path/to/Prowlarr/config.xml\n\
-                 3. TOML config: edit {safe_path} to set api_key (keep chmod 600), optional remote_url (HTTPS with --remote), [library], and [defaults]\n\n\
-                 Run `trova --doctor` to verify your setup."
+                 Set api_key at the top of the file. Find it in Prowlarr → Settings → General.\n\
+                 Alternatively, supply PROWLARR_API_KEY or point PROWLARR_CONFIG_XML at config.xml.\n\
+                 If Prowlarr is not at http://127.0.0.1:9696/, set PROWLARR_URL.\n\n\
+                 Run `trova --doctor` to verify your setup, then `trova --tui` to search."
             );
             if ui.message(&message).is_err() {
                 return 1;

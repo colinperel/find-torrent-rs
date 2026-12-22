@@ -7,7 +7,7 @@ check: lint test
 verify: check cli-release
 
 parity oracle: build
-    python3 -I -B tests/json_parity.py --oracle {{quote(oracle)}}
+    python3 -I -B tests/json_parity.py --oracle {{quote(oracle)}} --rust "${CARGO_TARGET_DIR:-target}/release/trova"
 
 bench:
     cargo run --locked --release --example measure_rows
@@ -22,7 +22,7 @@ build:
 # Real CLI, synthetic loopback services, and isolated configuration.
 cli:
     cargo build --locked
-    bash tests/cli_blackbox.sh
+    TROVA_BIN="${TROVA_BIN:-${CARGO_TARGET_DIR:-target}/debug/trova}" bash tests/cli_blackbox.sh
 
 cli-release: build
-    TROVA_BIN=target/release/trova bash tests/cli_blackbox.sh
+    TROVA_BIN="${CARGO_TARGET_DIR:-target}/release/trova" bash tests/cli_blackbox.sh

@@ -498,6 +498,34 @@ async fn emoji_variation_selectors_keep_table_cells_aligned() {
 
 #[cfg(unix)]
 #[test]
+fn first_run_points_to_setup_without_creating_state_or_writing_to_stdout() {
+    let root = TempDir::new().unwrap();
+    for args in [&[][..], &["--doctor"], &["--tui"], &["sample", "--json"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_trova"))
+            .env_clear()
+            .env("HOME", root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(text.contains("trova --init-config"), "{text}");
+        if args.is_empty() {
+            assert!(
+                text.contains("trova --tui") && text.contains("--list-only"),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("no API key"), "{text}");
+        }
+        assert!(!root.path().join("config").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn init_config_creates_private_starter_and_refuses_overwrite() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -511,6 +539,11 @@ fn init_config_creates_private_starter_and_refuses_overwrite() {
     assert!(stdout.contains("PROWLARR_API_KEY"), "{stdout}");
     assert!(stdout.contains("PROWLARR_CONFIG_XML"), "{stdout}");
     assert!(stdout.contains("trova --doctor"), "{stdout}");
+    assert!(stdout.contains("trova --tui"), "{stdout}");
+    assert!(
+        stdout.contains("api_key") && stdout.contains("PROWLARR_URL"),
+        "{stdout}"
+    );
     assert!(config.is_file());
     let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);

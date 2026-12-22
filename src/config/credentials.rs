@@ -56,7 +56,8 @@ pub(super) fn load_api_key(
         .transpose()?
         .ok_or_else(|| {
             error(
-                "no API key. Set api_key in config.toml, PROWLARR_API_KEY, or PROWLARR_CONFIG_XML",
+                "no API key. Set api_key in config.toml (create it with `trova --init-config`), \
+                 or set PROWLARR_API_KEY or PROWLARR_CONFIG_XML.",
             )
         })
 }

@@ -184,8 +184,13 @@ fn kind_parser() -> impl TypedValueParser<Value = KindFilter> {
     })
 }
 
-const HELP_EPILOG: &str = "Examples:
+const HELP_EPILOG: &str = "First run:
+  trova --init-config    Create a private config, then edit it to add your API key
+  trova --doctor         Check the connection without searching or grabbing
+
+Examples:
   trova big buck bunny --list-only
+  trova --tui
   trova ubuntu server --include-suspect --list-only
   trova big buck bunny --grab 1
   trova arch linux --categories apps --json | jq
@@ -482,7 +487,8 @@ where
         && !args.doctor
         && args.query.is_empty()
     {
-        "query must not be empty"
+        "query must not be empty. Try `trova --tui` or `trova big buck bunny --list-only`.\n\
+         First run? Use `trova --init-config` to get started."
     } else if args.indexer.as_deref() == Some("") {
         "--indexer must not be empty"
     } else if args.tui && (wants_grab || args.list_only || args.assume_yes || args.json_output) {
