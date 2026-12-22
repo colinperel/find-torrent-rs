@@ -131,6 +131,71 @@ fn groups_order_ready_then_submitted_then_caught_up_ended_unchecked_issues() {
 }
 
 #[test]
+fn unresolved_packs_resolve_once_at_the_submission_cutoff() {
+    let alpha = series(&[(1, 1)], false);
+    let mut show = UpNextShow::new(&alpha);
+    let mut session = Submissions::default();
+    session.record([(release_coverage("Alpha S01 Complete").unwrap(), day(10, 8))]);
+    show.record_failure();
+    assert!(!show.apply_submissions(&tokens(), &mut session));
+    show.record_schedule(None, alpha.episodes(), today());
+    assert!(!show.apply_submissions(&tokens(), &mut session));
+
+    let mut aired = vec![(1, 2, day(10, 8)), (1, 3, day(10, 9)), (2, 1, day(10, 8))];
+    show.record_schedule(
+        Some(schedule(Some("Running"), &aired)),
+        alpha.episodes(),
+        today(),
+    );
+    assert!(show.apply_submissions(&tokens(), &mut session));
+    assert_eq!(show.submitted(), eps(&[(1, 2)]));
+    assert_eq!(show.outstanding(), eps(&[(1, 3), (2, 1)]));
+
+    // A retroactive addition is not part of an already resolved pack.
+    aired.push((1, 4, day(10, 7)));
+    show.record_schedule(
+        Some(schedule(Some("Running"), &aired)),
+        alpha.episodes(),
+        today(),
+    );
+    assert!(!show.apply_submissions(&tokens(), &mut session));
+    assert_eq!(show.outstanding(), eps(&[(1, 3), (1, 4), (2, 1)]));
+}
+
+#[test]
+fn late_pack_excludes_upcoming_gaps_owned_episodes_ended_shows_and_later_airings() {
+    let aired = [
+        (1, 2, day(11, 2)),
+        (1, 3, day(11, 2)),
+        (1, 4, day(11, 2)),
+        (1, 5, day(11, 3)),
+    ];
+    for status in ["Running", "Ended"] {
+        let (_, mut show) = checked(&[(1, 1), (1, 3)], schedule(Some(status), &aired));
+        let mut session = Submissions::default();
+        session.record([(release_coverage("Alpha S01 Complete").unwrap(), day(11, 2))]);
+        assert!(!show.apply_submissions(&tokens(), &mut session));
+
+        // A different scan makes every candidate visible. Only E04 of a
+        // running show was beyond the original frontier and aired at claim.
+        let rescanned = series(&[(1, 1)], false);
+        let mut later = UpNextShow::new(&rescanned);
+        later.record_schedule(
+            Some(schedule(Some("Running"), &aired)),
+            rescanned.episodes(),
+            day(11, 3),
+        );
+        later.apply_submissions(&tokens(), &mut session);
+        let expected = if status == "Running" {
+            eps(&[(1, 4)])
+        } else {
+            vec![]
+        };
+        assert_eq!(later.submitted(), expected, "{status}");
+    }
+}
+
+#[test]
 fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
     let aired = [
         (1, 1, day(10, 1)),
@@ -158,16 +223,16 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
     ]
     .map(|title| release_coverage(title).expect("coverage"));
     let mut session = Submissions::default();
-    session.record(&ignored, |_| show.progress());
-    assert!(!show.apply_submissions(&tokens(), &session));
+    session.record(ignored.map(|coverage| (coverage, today())));
+    assert!(!show.apply_submissions(&tokens(), &mut session));
     assert!(show.submitted().is_empty());
 
-    let multi = [release_coverage("Alpha S01E02-E03 1080p").expect("coverage")];
-    session.record(&multi, |_| None);
-    assert!(show.apply_submissions(&tokens(), &session));
-    session.record(&multi, |_| None);
+    let multi = release_coverage("Alpha S01E02-E03 1080p").expect("coverage");
+    session.record([(multi.clone(), today())]);
+    assert!(show.apply_submissions(&tokens(), &mut session));
+    session.record([(multi, today())]);
     assert!(
-        !show.apply_submissions(&tokens(), &session),
+        !show.apply_submissions(&tokens(), &mut session),
         "already submitted"
     );
     assert_eq!(show.submitted(), eps(&[(1, 2), (1, 3)]));
@@ -191,8 +256,8 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
         "Alpha S02 Complete 1080p WEB-DL",
     ]
     .map(|title| release_coverage(title).expect("coverage"));
-    session.record(&packs, |_| show.progress());
-    assert!(show.apply_submissions(&tokens(), &session));
+    session.record(packs.map(|coverage| (coverage, today())));
+    assert!(show.apply_submissions(&tokens(), &mut session));
     assert_eq!(show.standing(), UpNextStanding::Submitted);
     assert!(show.target().is_none() && show.search_plan().is_none());
 
@@ -216,6 +281,6 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
         today(),
     );
     assert_eq!(show.standing(), UpNextStanding::Ready);
-    assert!(show.apply_submissions(&tokens(), &session));
+    assert!(show.apply_submissions(&tokens(), &mut session));
     assert_eq!(show.standing(), UpNextStanding::Submitted);
 }

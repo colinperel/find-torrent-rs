@@ -165,7 +165,7 @@ impl ShowRow {
         }
     }
 
-    fn apply_submissions(&mut self, submissions: &Submissions) {
+    fn apply_submissions(&mut self, submissions: &mut Submissions) {
         if !self.show.apply_submissions(&self.tokens, submissions) {
             return;
         }
@@ -358,7 +358,7 @@ impl UpNextLibrary {
             .count()
     }
 
-    fn apply_submissions(&mut self, submissions: &Submissions) {
+    fn apply_submissions(&mut self, submissions: &mut Submissions) {
         for row in &mut self.rows {
             row.apply_submissions(submissions);
         }
@@ -594,23 +594,19 @@ impl UpNextHost {
     pub(crate) fn mark_grabbed(
         &mut self,
         open: Option<&mut UpNext>,
-        coverages: &[ReleaseCoverage],
+        coverages: Vec<(ReleaseCoverage, Date)>,
     ) {
-        let library = open.as_deref().map(|u| &u.library).or(self.cache.as_ref());
-        self.submissions.record(coverages, |tokens| {
-            let row = library?.rows.iter().find(|row| row.tokens == tokens)?;
-            row.show.progress()
-        });
+        self.submissions.record(coverages);
         if let Some(up_next) = open {
             let prefer = up_next.highlighted_item();
-            up_next.library.apply_submissions(&self.submissions);
+            up_next.library.apply_submissions(&mut self.submissions);
             if up_next.queue.retarget(&up_next.library) {
                 up_next.progressed();
             }
             up_next.sync_highlight(prefer);
         }
         if let Some(cached) = &mut self.cache {
-            cached.apply_submissions(&self.submissions);
+            cached.apply_submissions(&mut self.submissions);
         }
     }
 
@@ -730,7 +726,7 @@ impl UpNextHost {
                     && up_next.check.loading()
                 {
                     let request = std::mem::replace(&mut up_next.check, CheckState::Idle);
-                    up_next.hydrated(rows, &self.submissions);
+                    up_next.hydrated(rows, &mut self.submissions);
                     if let CheckState::CheckAfterLoad { force } = request {
                         self.check(up_next, force);
                     }
@@ -757,7 +753,7 @@ impl UpNextHost {
                 total,
             } => {
                 if let Some(up_next) = up_next.filter(|u| u.check.id() == Some(check)) {
-                    up_next.checked(row, result, n, total, &self.submissions);
+                    up_next.checked(row, result, n, total, &mut self.submissions);
                 }
             }
             UpNextMsg::RateLimited {
@@ -910,7 +906,11 @@ impl UpNext {
         }
     }
 
-    fn hydrated(&mut self, mut rows: BTreeMap<Vec<String>, ShowRow>, submissions: &Submissions) {
+    fn hydrated(
+        &mut self,
+        mut rows: BTreeMap<Vec<String>, ShowRow>,
+        submissions: &mut Submissions,
+    ) {
         let loaded = rows.len();
         if loaded == 0 {
             return;
@@ -936,7 +936,7 @@ impl UpNext {
         result: Result<Option<ShowSchedule>, AirdatesError>,
         n: usize,
         total: usize,
-        submissions: &Submissions,
+        submissions: &mut Submissions,
     ) {
         let previous = self.highlighted_item();
         match result {

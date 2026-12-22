@@ -769,6 +769,14 @@ async fn ordinary_episode_results(fake: &FakeProwlarr) -> (TempDir, TuiDriver) {
     (root, driver)
 }
 
+// Ordinary results can land before the air-date lookup enables confirmation.
+async fn confirm_ordinary_grab(driver: &mut TuiDriver) {
+    driver.press_char('d');
+    let review = visible(driver, "y grab").await;
+    assert!(review.contains("n cancel"), "{review}");
+    driver.press_char('y');
+}
+
 #[tokio::test]
 async fn up_next_first_check_skips_only_successful_ordinary_episode_grabs() {
     let fake = FakeProwlarr::start().await;
@@ -776,8 +784,9 @@ async fn up_next_first_check_skips_only_successful_ordinary_episode_grabs() {
     fake.lock().fail_grab_guids.insert("a3".into());
     fake.lock().lost_grab_guids.insert("b2".into());
     driver.press_char('a');
-    driver.confirm_grab();
-    visible(&mut driver, "Grab complete with failures").await;
+    confirm_ordinary_grab(&mut driver).await;
+    // Wait for the foreground result, not just a worker-completed progress dialog.
+    visible(&mut driver, "1 grabbed · ✗ 2 failed (").await;
     assert_eq!(fake.posts().len(), 3);
     driver.press(Esc);
 
@@ -795,13 +804,48 @@ async fn up_next_first_check_skips_only_successful_ordinary_episode_grabs() {
 }
 
 #[tokio::test]
+async fn up_next_first_check_applies_ordinary_season_pack_to_its_show_only() {
+    let fake = FakeProwlarr::start().await;
+    let root = catalog(&fake);
+    fake.lock().search_payloads.insert("1".into(), json!([
+        {"indexerId":1,"protocol":"torrent","title":"Alpha S01 Complete 1080p ENG","guid":"pack","seeders":80}
+    ]));
+    let mut driver = TuiDriver::builder(&fake.url)
+        .library_root(root.path())
+        .tvmaze(fake.tvmaze_url())
+        .size(120, 35)
+        .build();
+    visible(&mut driver, "library index ready").await;
+    driver.type_text("Alpha S01");
+    driver.press(Enter);
+    visible(&mut driver, "1 of 1").await;
+    confirm_ordinary_grab(&mut driver).await;
+    driver
+        .until("ordinary pack applied", |screen| {
+            screen.contains("1 grabbed") && !screen.contains("Grab complete")
+        })
+        .await;
+    assert_eq!(fake.posts(), [post(1, "pack")]);
+    driver.press_ctrl('n');
+    driver.press_char('r');
+    let checked = visible(&mut driver, "Schedule check complete").await;
+    assert!(
+        checked.contains("✓ Alpha") && checked.contains("submitted S01E04"),
+        "{checked}"
+    );
+    driver.press_char('a');
+    visible(&mut driver, "Search complete").await;
+    assert_eq!(fake.search_queries(), ["Alpha S01", "Bravo S01E04"]);
+}
+
+#[tokio::test]
 async fn pending_grab_completing_during_up_next_search_cancels_stale_exact_search_and_keeps_queue()
 {
     let fake = FakeProwlarr::start().await;
     let (_root, mut driver) = ordinary_episode_results(&fake).await;
     let grab_hold = Gate::new();
     fake.lock().grab_gate = Some(grab_hold.clone());
-    driver.confirm_grab();
+    confirm_ordinary_grab(&mut driver).await;
     driver.press(Esc); // hide GrabProgress while grab is in flight
 
     // Open Up Next, check dates, and start `a` (Alpha S01E02 first, Bravo S01E02 queued)

@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ratatui::text::{Line, Span};
+use time::Date;
 
 use super::dialogs::{
     ConfirmGrab, Effect, GrabLog, GrabProgress, Modal, ModalStack, QuitGuard, toast,
@@ -111,6 +112,8 @@ impl RowGrab {
 #[derive(Debug, Clone, Default)]
 struct BatchState {
     rows: Vec<RowGrab>,
+    // A batch may cross midnight. Date each POST at claim, not batch completion.
+    claims: Vec<(usize, Date)>,
     abort: bool,
     done: bool,
 }
@@ -238,6 +241,10 @@ impl GrabBatch {
     /// finish, while another row is in flight, and for a row already
     /// claimed: the caller may submit only when this returns `true`.
     pub fn claim(&self, index: usize) -> bool {
+        self.claim_on(index, crate::airdates::local_today())
+    }
+
+    fn claim_on(&self, index: usize, day: Date) -> bool {
         let mut state = self.lock();
         if state.abort || state.done || state.in_flight().is_some() {
             return false;
@@ -245,6 +252,7 @@ impl GrabBatch {
         match state.rows.get_mut(index) {
             Some(row @ RowGrab::Queued) => {
                 *row = RowGrab::Sending;
+                state.claims.push((index, day));
                 true
             }
             _ => false,
@@ -310,6 +318,18 @@ impl GrabBatch {
         self.lock().done
     }
 
+    /// Acknowledged releases and their local submission dates, in POST order.
+    pub(super) fn successful_submissions(&self) -> Vec<(&ResultRow, Date)> {
+        let state = self.lock();
+        state
+            .claims
+            .iter()
+            .filter(|(index, _)| state.rows[*index] == RowGrab::Grabbed)
+            .map(|&(index, day)| (&self.rows[index], day))
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn outcomes(&self) -> Vec<Option<Result<(), GrabError>>> {
         self.lock().rows.iter().map(RowGrab::outcome).collect()
     }

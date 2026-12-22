@@ -128,6 +128,34 @@ fn grab_error(outcome: GrabOutcome, message: &str) -> GrabError {
 }
 
 #[test]
+fn successful_submissions_use_each_claim_day_even_if_a_batch_spans_midnight() {
+    let batch = GrabBatch::for_rows(
+        rows(vec![
+            release("Alpha S01", "a", 1),
+            release("Bravo S01", "b", 1),
+        ]),
+        Vec::new(),
+    );
+    let days = [
+        time::macros::date!(2026 - 10 - 31),
+        time::macros::date!(2026 - 11 - 01),
+    ];
+    for (index, day) in days.into_iter().enumerate() {
+        assert!(batch.claim_on(index, day));
+        batch.complete(index, Ok(()));
+    }
+    batch.finish();
+    assert_eq!(
+        batch
+            .successful_submissions()
+            .into_iter()
+            .map(|(_, date)| date)
+            .collect::<Vec<_>>(),
+        days
+    );
+}
+
+#[test]
 fn row_states_only_move_forward_and_each_row_is_claimed_once() {
     use RowGrab::{Failed, Grabbed, NotSent, Queued, Sending};
     let batch = GrabBatch::for_rows(
@@ -172,6 +200,7 @@ fn row_states_only_move_forward_and_each_row_is_claimed_once() {
     let snap = batch.snapshot();
     assert_eq!(snap.states, ended);
     assert_eq!(snap.outcomes, [Some(Ok(())), Some(Err(unknown)), None]);
+    assert_eq!(batch.successful_submissions().len(), 1);
     assert_eq!(
         (snap.in_flight, snap.sent(), snap.queued(), snap.dropped()),
         (None, 2, 1, 1)

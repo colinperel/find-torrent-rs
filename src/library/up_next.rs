@@ -5,6 +5,7 @@ mod cache;
 pub(crate) mod schedules;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 
 use time::Date;
 
@@ -87,33 +88,23 @@ impl UpNextStanding {
 }
 
 /// Successful grabs outlive individual library snapshots and schedule answers.
-/// Keep only concrete episodes: a pack covers what's ready now, not future airings.
 #[derive(Default)]
-pub struct Submissions(BTreeMap<Vec<String>, BTreeSet<Episode>>);
+pub struct Submissions(BTreeMap<Vec<String>, SeriesSubmissions>);
+
+#[derive(Default)]
+struct SeriesSubmissions {
+    episodes: BTreeSet<Episode>,
+    /// Resolve once, against the first available schedule and the POST date.
+    pending_packs: Vec<(ReleaseCoverage, Date)>,
+}
 
 impl Submissions {
-    pub fn record<'a>(
-        &mut self,
-        coverages: &[ReleaseCoverage],
-        progress: impl Fn(&[String]) -> Option<&'a EpisodeProgress>,
-    ) {
-        for coverage in coverages {
+    pub fn record(&mut self, coverages: impl IntoIterator<Item = (ReleaseCoverage, Date)>) {
+        for (coverage, day) in coverages {
+            let series = self.0.entry(coverage.tokens().to_vec()).or_default();
             match coverage {
-                ReleaseCoverage::Episodes { tokens, episodes } => {
-                    let submitted = self.0.entry(tokens.clone()).or_default();
-                    submitted.extend(episodes.iter().cloned());
-                }
-                ReleaseCoverage::Seasons { tokens, .. } => {
-                    let Some(progress) = progress(tokens) else {
-                        continue;
-                    };
-                    let submitted = self.0.entry(tokens.clone()).or_default();
-                    let ready = progress
-                        .ready_episodes
-                        .iter()
-                        .filter(|ep| coverage.covers(ep));
-                    submitted.extend(ready.cloned());
-                }
+                ReleaseCoverage::Episodes { episodes, .. } => series.episodes.extend(episodes),
+                ReleaseCoverage::Seasons { .. } => series.pending_packs.push((coverage, day)),
             }
         }
     }
@@ -135,6 +126,8 @@ enum Lookup {
 #[derive(Debug)]
 pub struct UpNextShow {
     ineligible: Option<Ineligible>,
+    /// Owned frontier of the library snapshot used for the current progress.
+    frontier: Option<Episode>,
     lookup: Lookup,
 }
 
@@ -149,6 +142,7 @@ impl UpNextShow {
         };
         Self {
             ineligible,
+            frontier: None,
             lookup: Lookup::NotChecked,
         }
     }
@@ -170,6 +164,7 @@ impl UpNextShow {
         let Some(schedule) = schedule else {
             return;
         };
+        self.frontier = owned.last().cloned();
         let progress = episode_progress(&schedule, owned, today);
         let mut submitted = match previous {
             Lookup::Matched { submitted, .. } => submitted,
@@ -247,24 +242,37 @@ impl UpNextShow {
 
     /// Project this session's submissions onto the currently ready episodes.
     /// True when any episode was newly submitted for this schedule.
-    pub fn apply_submissions(&mut self, tokens: &[String], session: &Submissions) -> bool {
-        let Some(episodes) = session.0.get(tokens) else {
+    pub fn apply_submissions(&mut self, tokens: &[String], session: &mut Submissions) -> bool {
+        let Some(series) = session.0.get_mut(tokens) else {
             return false;
         };
         let Lookup::Matched {
+            schedule,
             progress,
             submitted,
-            ..
         } = &mut self.lookup
         else {
             return false;
         };
+        // The row may predate the POST or have been loaded days later. Resolve
+        // packs at claim time, then project onto the row's own day below.
+        for (pack, cutoff) in series.pending_packs.drain(..) {
+            if let Some(frontier) = &self.frontier
+                && schedule.status() == Some("Running")
+            {
+                let coverage = schedule.episode_coverage(cutoff);
+                let ready = coverage.aired.range((Excluded(frontier), Unbounded));
+                series
+                    .episodes
+                    .extend(ready.filter(|ep| pack.covers(ep)).cloned());
+            }
+        }
         let before = submitted.len();
         submitted.extend(
             progress
                 .ready_episodes
                 .iter()
-                .filter(|ep| episodes.contains(ep))
+                .filter(|ep| series.episodes.contains(ep))
                 .cloned(),
         );
         submitted.len() != before

@@ -270,7 +270,10 @@ impl Workflows {
     }
 
     /// Mark an Up Next show's covered ready episodes as grabbed (`✓`) after a successful grab.
-    pub fn mark_up_next_grabbed(&mut self, coverages: &[crate::library::ReleaseCoverage]) {
+    pub fn mark_up_next_grabbed(
+        &mut self,
+        coverages: Vec<(crate::library::ReleaseCoverage, Date)>,
+    ) {
         self.up_next
             .mark_grabbed(self.modals.up_next_mut(), coverages);
     }

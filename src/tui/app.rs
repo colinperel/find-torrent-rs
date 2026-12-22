@@ -483,14 +483,15 @@ impl App {
                 Effect::GrabMarked => self.results.table = None,
                 Effect::GrabFinished(batch) => {
                     let coverages: Vec<_> = batch
-                        .rows()
-                        .iter()
-                        .zip(batch.outcomes())
-                        .filter(|(_, outcome)| matches!(outcome, Some(Ok(()))))
-                        .filter_map(|(row, _)| crate::library::release_coverage(&row.release.title))
+                        .successful_submissions()
+                        .into_iter()
+                        .filter_map(|(row, day)| {
+                            crate::library::release_coverage(&row.release.title)
+                                .map(|coverage| (coverage, day))
+                        })
                         .collect();
                     if !coverages.is_empty() {
-                        self.workflows.mark_up_next_grabbed(&coverages);
+                        self.workflows.mark_up_next_grabbed(coverages);
                     }
                     let cleared = self.results.finish_picks(&batch.picks());
                     self.set_status(
