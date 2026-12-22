@@ -87,7 +87,7 @@ fn zero_result_screen_distinguishes_missing_and_filtered_exact_listings() {
         let mut outcome = SearchOutcome::new(request.clone(), releases, None);
         outcome.other_episodes = 2;
         rows.derive(Some(outcome), &filters);
-        let pane = lines::zero_results_text(&request, &rows, &filters);
+        let pane = lines::zero_results_text(&request, &rows, &filters, Focus::Pane);
         let view = view(Body::Pane(&pane), &[]);
         term.draw(|frame| {
             render(frame, &view);
@@ -107,7 +107,7 @@ fn zero_result_screen_uses_singular_wording_for_single_hidden_match() {
                  request: &SearchRequest,
                  rows: &RowModel,
                  filters: &TuiFilters| {
-        let pane = lines::zero_results_text(request, rows, filters);
+        let pane = lines::zero_results_text(request, rows, filters, Focus::Pane);
         let view = view(Body::Pane(&pane), &[]);
         term.draw(|frame| {
             render(frame, &view);
@@ -148,7 +148,7 @@ fn zero_result_screen_uses_singular_wording_for_single_hidden_match() {
     );
     assert!(
         paint(&mut term, &req, &rows, &suspect_filters)
-            .contains("1 match; it looks fake (unaired or archive) and is hidden")
+            .contains("1 match hidden as suspect (unaired or archive)")
     );
 
     // Single owned release hidden by library check.
@@ -191,7 +191,7 @@ fn zero_result_screen_uses_singular_wording_for_single_hidden_match() {
     );
     assert!(
         paint(&mut term, &season_req, &rows, &season_filters)
-            .contains("1 match; it is not season 2 — t shows every season")
+            .contains("1 match; it is not season 2")
     );
 }
 

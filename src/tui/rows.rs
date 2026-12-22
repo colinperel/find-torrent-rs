@@ -126,6 +126,7 @@ pub struct RowModel {
     pub show_manual: bool,
     pub has_packs_and_episodes: bool,
     pub hidden_reasons: Vec<String>,
+    hidden: std::collections::BTreeMap<ExclusionReason, usize>,
     /// Suspects among the rows that reached the suspect filter, and how many
     /// of them it hid (0 while `x` shows them).
     pub suspect_total: usize,
@@ -165,6 +166,7 @@ impl RowModel {
             show_manual: show_explicit,
             has_packs_and_episodes: false,
             hidden_reasons: Vec::new(),
+            hidden: Default::default(),
             suspect_total: 0,
             suspect_hidden: 0,
             foreign_total: 0,
@@ -211,6 +213,11 @@ impl RowModel {
 
     pub fn prepared(&self) -> Option<&PreparedCounts> {
         self.prepared.as_ref()
+    }
+
+    /// Count from the same filter pass as the summary, before formatting.
+    pub(super) fn excluded_by(&self, reason: ExclusionReason) -> usize {
+        self.hidden.get(&reason).copied().unwrap_or(0)
     }
 
     /// How many rows would show with the library hide undone.
@@ -346,13 +353,13 @@ impl RowModel {
             .unwrap_or_default();
         // Keep the existing public counters, all from this same pass.
         use ExclusionReason as Reason;
-        let count = |reason| rows.hidden.get(&reason).copied().unwrap_or(0);
-        self.suspect_hidden = count(Reason::Suspect);
-        self.foreign_hidden = count(Reason::English);
-        self.season_hidden = count(Reason::Season);
-        self.kind_hidden = count(Reason::Kind);
-        self.resolution_hidden = count(Reason::Resolution);
-        self.library_hidden = count(Reason::Library);
+        self.hidden = rows.hidden;
+        self.suspect_hidden = self.excluded_by(Reason::Suspect);
+        self.foreign_hidden = self.excluded_by(Reason::English);
+        self.season_hidden = self.excluded_by(Reason::Season);
+        self.kind_hidden = self.excluded_by(Reason::Kind);
+        self.resolution_hidden = self.excluded_by(Reason::Resolution);
+        self.library_hidden = self.excluded_by(Reason::Library);
         self.suspect_total = rows.suspect_total;
         self.foreign_total = rows.foreign_total;
         self.kept_count = rows.kept_count;

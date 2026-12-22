@@ -21,7 +21,7 @@ use crate::{
     },
     library::LibraryScan,
     models::{IndexerRef, ProtocolFilter, Release, category_name, invalid_rows_note},
-    results::Suspicion,
+    results::{ExclusionReason, Suspicion},
     titles::{Kind, KindFilter, kind_marker, language_evidence, query_season, release_kind},
 };
 use ratatui::{
@@ -846,6 +846,9 @@ pub fn splash_text(splash: &Splash<'_>) -> Vec<Line<'static>> {
             browse.push_span(key("?"));
             browse.push_span(label(" help".into()));
         }
+        if splash.probe_error.is_some() {
+            browse.push_span(label(" · check connection: trova --doctor".into()));
+        }
         lines.push(browse);
     }
     if !splash.recent.is_empty() {
@@ -894,7 +897,10 @@ pub fn zero_results_text(
     request: &SearchRequest,
     model: &RowModel,
     filters: &TuiFilters,
+    focus: super::layout::Focus,
 ) -> Vec<Line<'static>> {
+    use super::layout::Focus;
+
     let mut lines = vec![
         Line::styled(
             format!("0 matches for {}", terminal_text(&request.label())),
@@ -937,10 +943,7 @@ pub fn zero_results_text(
             } else {
                 "releases"
             };
-            format!(
-                "{} {noun} hidden by kind; m cycles packs → episodes → all",
-                grouped(model.kind_hidden)
-            )
+            format!("{} {noun} hidden by kind", grouped(model.kind_hidden))
         } else if model.resolution_hidden > 0 && model.unhidden_count() == 0 {
             let noun = if model.resolution_hidden == 1 {
                 "release"
@@ -948,7 +951,7 @@ pub fn zero_results_text(
                 "releases"
             };
             format!(
-                "{} {noun} at other resolutions hidden; v changes resolution or use the res control for all",
+                "{} {noun} at other resolutions hidden",
                 grouped(model.resolution_hidden)
             )
         } else if model.foreign_hidden > 0 && model.unhidden_count() == 0 {
@@ -958,7 +961,7 @@ pub fn zero_results_text(
                 "releases"
             };
             format!(
-                "{} foreign-language {noun} hidden; e reveals them",
+                "{} foreign-language {noun} hidden",
                 grouped(model.foreign_hidden)
             )
         } else if filters.effective.hide_suspect
@@ -966,10 +969,10 @@ pub fn zero_results_text(
             && model.unhidden_count() == 0
         {
             if model.suspect_hidden == 1 {
-                "1 match; it looks fake (unaired or archive) and is hidden".to_owned()
+                "1 match hidden as suspect (unaired or archive)".to_owned()
             } else {
                 format!(
-                    "{} match; all look fake (unaired or archive) and are hidden",
+                    "{} matches hidden as suspect (unaired or archive)",
                     grouped(model.suspect_hidden)
                 )
             }
@@ -991,10 +994,10 @@ pub fn zero_results_text(
             }
         } else if let Some(season) = season.filter(|_| model.season_hidden > 0) {
             if model.season_hidden == 1 {
-                format!("1 match; it is not season {season} — t shows every season")
+                format!("1 match; it is not season {season}")
             } else {
                 format!(
-                    "{} match; none are season {season} — t shows every season",
+                    "{} match; none are season {season}",
                     grouped(model.season_hidden)
                 )
             }
@@ -1007,7 +1010,24 @@ pub fn zero_results_text(
         "No rows to display under the current filters.".to_owned()
     };
     lines.extend([Line::styled(reason, MUTED), Line::default()]);
-    if filters.effective.protocol_filter != ProtocolFilter::Any {
+    // While editing, these letters are text, not result shortcuts.
+    if !matches!(focus, Focus::Pane | Focus::Results) {
+        lines.push(Line::raw("Ctrl+G   back to result shortcuts"));
+        return lines;
+    }
+    // No local filter can recover an empty reply or another episode.
+    if model.outcome().is_none_or(SearchOutcome::is_empty) {
+        lines.push(Line::raw("/   try another query"));
+        lines.push(Line::raw(
+            "f   change category or indexer, then Enter to search",
+        ));
+        lines.push(Line::raw("r   repeat this search"));
+        return lines;
+    }
+    if model.excluded_by(ExclusionReason::Title) > 0 {
+        lines.push(Line::raw("Ctrl+F   edit the title filter"));
+    }
+    if model.excluded_by(ExclusionReason::Protocol) > 0 {
         let next = cycle_next(filters.effective.protocol_filter, &PROTOCOL_CYCLE);
         let verb = if next == ProtocolFilter::Any {
             "widen"
@@ -1016,17 +1036,31 @@ pub fn zero_results_text(
         };
         lines.push(Line::raw(format!("p   {verb} protocol (→ {next})")));
     }
-    lines.push(Line::raw("f   raise max size · lower min seeders"));
+    match (
+        model.excluded_by(ExclusionReason::Size) > 0,
+        model.excluded_by(ExclusionReason::Seeders) > 0,
+    ) {
+        (true, true) => lines.push(Line::raw("f   raise max size · lower min seeders")),
+        (true, false) => lines.push(Line::raw("f   raise or clear max size")),
+        (false, true) => lines.push(Line::raw("f   lower min seeders")),
+        (false, false) => {}
+    }
+    if model.kind_hidden > 0 {
+        lines.push(Line::raw("m cycles packs → episodes → all"));
+    }
+    if model.resolution_hidden > 0 {
+        lines.push(Line::raw("v   change resolution"));
+    }
     if filters.hide_in_library && model.library_check_active() && model.library_hidden > 0 {
         lines.push(Line::raw("l   show owned"));
     }
     if filters.effective.hide_suspect && model.suspect_hidden > 0 {
         lines.push(Line::raw("x   show suspect releases"));
     }
-    if filters.effective.english_only && model.foreign_total > 0 {
+    if model.foreign_hidden > 0 {
         lines.push(Line::raw("e   show foreign-language releases"));
     }
-    if filters.season_only && season.is_some() {
+    if model.season_hidden > 0 {
         lines.push(Line::raw("t   show every season"));
     }
     lines.push(Line::raw("/   edit the query"));

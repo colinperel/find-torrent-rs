@@ -366,7 +366,7 @@ impl Controls {
                 Some("browse")
             }
             Run(effect) => match effect {
-                Effect::ClearPicks if !context.has_marks => return None,
+                Effect::ClearPicks if !context.real_rows && !context.has_marks => return None,
                 Effect::Details | Effect::Pick | Effect::SelectAll if !context.real_rows => {
                     return None;
                 }

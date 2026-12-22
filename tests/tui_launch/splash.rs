@@ -235,6 +235,9 @@ async fn short_screens_keep_status_and_keys_and_a_failed_probe_offers_retry() {
             if failed {
                 assert!(painted.contains("✗ prowlarr:"), "{case}");
                 assert!(painted.contains("r retries"), "{case}");
+                if height >= 16 {
+                    assert!(painted.contains("trova --doctor"), "{case}");
+                }
             } else {
                 assert!(painted.contains("✓ prowlarr ok · 1 indexer ·"), "{case}");
             }

@@ -184,7 +184,14 @@ impl App {
         }
         if picks.count == 0 && self.results.rows.has_marks() {
             return Some(Line::styled(
-                "All picks hidden — change filters or press A to clear picks",
+                if matches!(
+                    self.controls.focus(),
+                    layout::Focus::Results | layout::Focus::Pane
+                ) {
+                    "All picks hidden — change filters or press A to clear picks"
+                } else {
+                    "All picks hidden — change filters or return to results"
+                },
                 WARNING,
             ));
         }
@@ -375,7 +382,7 @@ impl App {
             }),
             SessionState::Failed(f) => lines::error_text(&f.error, f.previous.is_some()),
             SessionState::Loaded(_) if self.results.rows.is_empty() => {
-                lines::zero_results_text(req, &self.results.rows, f)
+                lines::zero_results_text(req, &self.results.rows, f, self.controls.focus())
             }
             _ => vec![],
         };

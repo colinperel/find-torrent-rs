@@ -145,15 +145,51 @@ async fn default_and_launch_chips_track_live_protocol() {
 }
 
 #[tokio::test]
-async fn protocol_hint_widens_in_one_press_and_vanishes_at_any() {
+async fn no_replies_offer_a_new_search_instead_of_local_filter_fixes() {
     let fake = FakeProwlarr::start().await;
-    let mut driver = TuiDriver::builder(&fake.url).query("nothing").build();
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("nothing")
+        .size(80, 20)
+        .build();
     let screen = driver
         .until("empty search landed", |s| {
             s.contains("no usable releases returned")
         })
         .await;
-    assert_shows(&screen, &["widen protocol (→ any)", "raise max size"]);
+    assert_shows(
+        &screen,
+        &[
+            "no usable releases returned",
+            "try another query",
+            "repeat this search",
+        ],
+    );
+    assert!(
+        !screen.contains("min seeders") && !screen.contains("widen protocol"),
+        "{screen}"
+    );
+    driver.press_char('/');
+    let editing = driver.paint();
+    assert!(!editing.contains("repeat this search"), "{editing}");
+    assert_shows(&editing, &["Ctrl+G   back to result shortcuts"]);
+}
+
+#[tokio::test]
+async fn protocol_hint_widens_in_one_press_and_vanishes_at_any() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("movie")
+        .max_size_bytes(100)
+        .build();
+    let screen = driver.wait_loaded().await;
+    assert_shows(
+        &screen,
+        &[
+            "widen protocol (→ any)",
+            "raise max size",
+            "lower min seeders",
+        ],
+    );
     let before = fake.raw_search_calls();
     driver.press_char('p');
     let screen = driver.paint();
@@ -338,9 +374,20 @@ async fn clear_picks_even_when_a_filter_hides_every_row() {
     assert_shows(&driver.paint(), &["1 picked"]);
     driver.press_ctrl('f');
     driver.paste("missing");
-    assert_shows(&driver.paint(), &["no rows match title"]);
+    let editing = driver.paint();
+    assert_shows(&editing, &["no rows match title"]);
+    assert!(!editing.contains("A to clear picks"), "{editing}");
     driver.press(Esc);
-    assert_shows(&driver.paint(), &["All picks hidden", "A to clear picks"]);
+    let hidden = driver.paint();
+    assert_shows(
+        &hidden,
+        &[
+            "All picks hidden",
+            "A to clear picks",
+            "edit the title filter",
+        ],
+    );
+    assert!(!hidden.contains("lower min seeders"), "{hidden}");
     driver.press_char('A');
     assert_shows(&driver.paint(), &["picks cleared"]);
     driver.press_char('0');
