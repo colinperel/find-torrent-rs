@@ -45,6 +45,49 @@ fn english_ranking_applies_only_when_requested() {
 }
 
 #[test]
+fn title_evidence_agrees_across_spellings_in_filters_and_ranking() {
+    let rows = [
+        "Show.S1E2.WEB-DL.FRENCH-GRP",
+        "Show.S01E02.WEB-DL.FRENCH-GRP",
+        "Show.S1E2.WEB-DL-GRP",
+    ]
+    .map(row);
+    let english = view(
+        &rows,
+        &Filters {
+            english_only: true,
+            ..list()
+        },
+    );
+    assert_eq!(english.kept, [2]);
+    assert_eq!(english.count(ExclusionReason::English), 2);
+    let ranked = Filters {
+        sort_order: SortOrder::Quality,
+        prefer_english: true,
+        ..list()
+    };
+    assert_eq!(view(&rows, &ranked).kept, [2, 0, 1]);
+
+    // Loose episodes are unknown, so neither kind filter may hide them.
+    let rows = ["Show_S02_05_1080p", "Show.S02.05.1080p", "Show_S02_1080p"].map(row);
+    for (kind, kept) in [
+        (KindFilter::Packs, &[0, 1, 2][..]),
+        (KindFilter::Episodes, &[0, 1]),
+    ] {
+        assert_eq!(view(&rows, &Filters { kind, ..list() }).kept, kept);
+    }
+
+    let rows = ["Show Season 11 - 5.1", "Show Seasons 5-11"].map(row);
+    for (season, kept) in [(11, &[0, 1][..]), (7, &[1])] {
+        let filters = Filters {
+            season: Some(season),
+            ..list()
+        };
+        assert_eq!(view(&rows, &filters).kept, kept, "{season}");
+    }
+}
+
+#[test]
 fn resolution_sets_run_after_kind_and_before_library_and_cap() {
     use ExclusionReason::*;
     let rows = [

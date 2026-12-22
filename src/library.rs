@@ -15,8 +15,8 @@ use crate::airdates::{Episode, ShowSchedule, local_today};
 use crate::formatting::terminal_text;
 use crate::models::Magnitude;
 use crate::titles::{
-    Kind, has_episode_marker, indexed_episodes, kind_marker, pack_seasons, parsed_title,
-    release_episodes, release_kind, title_tokens,
+    has_tv_evidence, indexed_episodes, kind_marker, pack_seasons, parsed_title, release_episodes,
+    title_tokens,
 };
 
 static MOVIE_FOLDER: LazyLock<Regex> =
@@ -465,8 +465,8 @@ impl LibraryScan {
             }
         }
         let movies = self.movies.as_ref()?;
-        // Never match episode-shaped releases or recognized packs to a same-named movie.
-        if has_episode_marker(title) || release_kind(title) == Kind::Pack {
+        // Never match a TV release to a same-named movie, even if its coverage is unknown.
+        if has_tv_evidence(title) {
             return None;
         }
         movies.match_title(title).map(str::to_owned)

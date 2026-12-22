@@ -920,6 +920,34 @@ fn language_tags_and_foreign_rule_are_conservative() {
 }
 
 #[test]
+fn unpadded_markers_are_language_anchors() {
+    #[rustfmt::skip]
+    let cases: &[LanguageCase<'_>] = &[
+        ("Show.S01E02.WEB-DL.FRENCH-GRP", &["French"], &[], false, true),
+        ("Show.S1E2.WEB-DL.FRENCH-GRP", &["French"], &[], false, true),
+        ("Show_S1E2_WEB-DL_FRENCH-GRP", &["French"], &[], false, true),
+        ("Show.S1E2.FRENCH.WEB-DL-GRP", &["French"], &[], false, true),
+        ("Show.S1E2-E3.WEB-DL.FRENCH-GRP", &["French"], &[], false, true),
+        ("Show.S1.WEB-DL.FRENCH-GRP", &["French"], &[], false, true),
+        ("Show.S1E2.WEB-DL.FRENCH.ENG-GRP", &["English", "French"], &[], false, false),
+        ("Show.S1E2.WEB-DL.MULTI.FRENCH-GRP", &["French"], &[], true, false),
+        ("Show.S1E2.WEB-DL.VOSTFR-GRP", &[], &["French"], false, false),
+        // Names, groups and marker-like words are still not evidence.
+        ("The.French.Show.S1E2.WEB-DL-GRP", &[], &[], false, false),
+        ("Show.S1E2.French.Kiss.WEB-DL-GRP", &[], &[], false, false),
+        ("Show.S1E2.French.WEB-DL-GRP", &[], &[], false, false),
+        ("Show.S1E2.WEB-DL.x264-FRENCH", &[], &[], false, false),
+        ("ShowS1E2.WEB-DL.FRENCH-GRP", &[], &[], false, false),
+        ("Show.S1E2a.WEB-DL.FRENCH-GRP", &[], &[], false, false),
+        ("S1m0ne.WEB-DL.FRENCH-GRP", &[], &[], false, false),
+        ("Show.WEB-DL.FRENCH-GRP", &[], &[], false, false),
+    ];
+    for &case in cases {
+        assert_language(case);
+    }
+}
+
+#[test]
 fn trailing_english_tags_are_not_stripped_as_groups() {
     #[rustfmt::skip]
     let cases: &[LanguageCase<'_>] = &[
@@ -1094,6 +1122,18 @@ fn release_kind_and_marker() {
         ("Show 1x07", Kind::Unknown, ""),
         ("Show S02 E04 1080p", Kind::Unknown, ""),
         ("Show S02 E01 E26/155 1080p", Kind::Unknown, ""),
+        ("Show_S02_05_1080p", Kind::Unknown, ""),
+        ("Show_S02_-_05_1080p", Kind::Unknown, ""),
+        ("Show_Season_2_05_1080p", Kind::Unknown, ""),
+        ("Show_2nd_Season_05_1080p", Kind::Unknown, ""),
+        ("Show_S01_05_S05", Kind::Pack, "S01+05"),
+        ("Show_S02_1080p", Kind::Pack, "S02"),
+        ("Show_S02_1080", Kind::Pack, "S02"),
+        ("Show_S02_2024_1080p", Kind::Pack, "S02"),
+        ("Show_S02_10bit", Kind::Pack, "S02"),
+        ("Show_S02_5.1_1080p", Kind::Pack, "S02"),
+        ("Show Season 11 - 5.1", Kind::Pack, "S11"),
+        ("Show Seasons 1-3 - 5.1", Kind::Pack, "S01–03"),
     ];
     for &case in cases {
         let (title, kind, marker) = case;
@@ -1121,6 +1161,8 @@ fn query_kind_normalizes_separators_in_episode_clues() {
         ("Show.S01.Episodes.1-10", KindFilter::All),
         ("Show.Season.1.Episode.5", KindFilter::All),
         ("Show_S01_Episode_05", KindFilter::All),
+        ("Show_S02_05", KindFilter::All),
+        ("Show_S02_1080p", KindFilter::Packs),
         ("Show S01 Episode-05", KindFilter::All),
         ("Show S01 Ep-05", KindFilter::All),
         ("Show S01 Ep_05", KindFilter::All),
@@ -1312,6 +1354,19 @@ fn pack_identity_rejects_partial_packs_and_bundles() {
         ("Mr Robot S01 and S02", &["mr", "robot"], &[1, 2]),
         ("Mr Robot S01 PT-BR 1080p", &["mr", "robot"], &[1]),
         ("Mr Robot S01 pt1 1080p", &[], &[]),
+        ("Mr Robot Season 11 - 5.1", &["mr", "robot"], &[11]),
+        ("Mr Robot Season 11 - 5.1CH", &["mr", "robot"], &[11]),
+        ("Mr Robot Season 11 - 5.1 CH", &["mr", "robot"], &[11]),
+        ("Mr Robot Season 11, 7.1CH", &["mr", "robot"], &[11]),
+        ("Mr_Robot_Season_11_-_5.1", &["mr", "robot"], &[11]),
+        ("Mr Robot Season 11 S11 - 5.1", &["mr", "robot"], &[11]),
+        ("Mr Robot S11 -- Season 11 - 5.1", &["mr", "robot"], &[11]),
+        ("Mr Robot Seasons 1-3 - 5.1", &["mr", "robot"], &[1, 2, 3]),
+        ("Mr Robot S01-S03 -- Seasons 1-3 - 5.1", &["mr", "robot"], &[1, 2, 3]),
+        ("Mr Robot S01-S13.5.1", &["mr", "robot"], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        ("Mr Robot Season 11 - 5.1 Better Call Saul S05", &[], &[]),
+        ("Mr_Robot_S02_05_1080p", &[], &[]),
+        ("Mr_Robot_S02_1080p", &["mr", "robot"], &[2]),
     ];
     for &(title, words, seasons) in cases {
         let expected = (!words.is_empty()).then(|| {
@@ -1782,6 +1837,7 @@ fn show_names_and_leading_kind_tokens_use_the_shared_markers() {
         ("S01-S03 1080p", Some("S01-S03")),
         ("S01 - S03 1080p", Some("S01 - S03")),
         ("Seasons 1 - 3 1080p", Some("Seasons 1 - 3")),
+        ("Season 11 - 5.1 1080p", Some("Season 11")),
         ("Show S01E05 1080p", None),
     ] {
         assert_eq!(leading_kind_token(title), expected, "{title}");

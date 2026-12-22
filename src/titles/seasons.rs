@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use fancy_regex::Captures;
+
 use super::{EPISODE_PATTERN, decimal, parsed_title, pattern, title_tokens};
 
 pattern!(pub(super) SEASON_BARE: fancy_regex = r"(?i)(?<![\pL\pN_])S(\d{1,2})(?![\pL\pN_])");
@@ -25,6 +27,57 @@ pattern!(pub(super) SEASON_CHAIN: fancy_regex = concat!(
 ));
 pattern!(SEASON_AUDIO: fancy_regex = r"(?i)\A\.\d(?:ch(?![\pL\pN_])|[^\pL\pN_]|\z)");
 
+/// One season expression, read in the context of its whole title.
+pub(super) struct SeasonChain {
+    marked: BTreeSet<u32>,
+    ranges: Vec<(u32, u32)>,
+    /// End of the last accepted season, before any audio layout.
+    pub(super) end: usize,
+}
+
+impl SeasonChain {
+    /// `found` must be a [`SEASON_CHAIN`] match in `probe`, not in a slice:
+    /// only the text after the match separates `11 - 5` from `11 - 5.1`.
+    pub(super) fn read(probe: &str, found: &Captures<'_>) -> Option<Self> {
+        let first = found.name("first")?;
+        let chain = found.name("chain")?;
+        let mut previous = decimal(first.as_str())?;
+        let mut read = Self {
+            marked: BTreeSet::from([previous]),
+            ranges: Vec::new(),
+            end: first.end(),
+        };
+        for item in SEASON_CHAIN_ITEM
+            .captures_iter(chain.as_str())
+            .map_while(Result::ok)
+        {
+            let end = chain.start() + item.get(0)?.end();
+            // The channel fraction lives beyond the chain. A prefixed
+            // endpoint is still a season even when followed by audio.
+            if item.name("prefix").is_none() && SEASON_AUDIO.is_match(&probe[end..]).unwrap_or(true)
+            {
+                break;
+            }
+            let number = decimal(&item["number"])?;
+            if item.name("span").is_some() {
+                read.ranges
+                    .push((previous.min(number), previous.max(number)));
+            }
+            read.marked.insert(number);
+            read.end = end;
+            previous = number;
+        }
+        Some(read)
+    }
+
+    /// Every covered season, with inclusive ranges filled in.
+    pub(super) fn expanded(&self) -> BTreeSet<u32> {
+        let mut seasons = self.marked.clone();
+        seasons.extend(self.ranges.iter().flat_map(|&(low, high)| low..=high));
+        seasons
+    }
+}
+
 /// Returns explicitly named seasons and inclusive `(low, high)` ranges.
 /// The set includes named endpoints but does not expand ranges. Unlabelled
 /// releases yield an empty set and list.
@@ -34,33 +87,9 @@ pub fn season_markers(title: &str) -> (BTreeSet<u32>, Vec<(u32, u32)>) {
     let mut marked = BTreeSet::new();
     let mut ranges = Vec::new();
     for found in SEASON_CHAIN.captures_iter(&probe).map_while(Result::ok) {
-        let (Some(mut previous), Some(chain)) = (decimal(&found["first"]), found.name("chain"))
-        else {
-            continue;
-        };
-        marked.insert(previous);
-        for item in SEASON_CHAIN_ITEM
-            .captures_iter(chain.as_str())
-            .map_while(Result::ok)
-        {
-            let Some(whole) = item.get(0) else { continue };
-            // The channel fraction lives beyond the chain. A prefixed
-            // endpoint is still a season even when followed by audio.
-            if item.name("prefix").is_none()
-                && SEASON_AUDIO
-                    .is_match(&probe[chain.start() + whole.end()..])
-                    .unwrap_or(true)
-            {
-                break;
-            }
-            let Some(number) = decimal(&item["number"]) else {
-                continue;
-            };
-            if item.name("span").is_some() {
-                ranges.push((previous.min(number), previous.max(number)));
-            }
-            marked.insert(number);
-            previous = number;
+        if let Some(chain) = SeasonChain::read(&probe, &found) {
+            marked.extend(chain.marked);
+            ranges.extend(chain.ranges);
         }
     }
     marked.extend(

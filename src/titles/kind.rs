@@ -1,7 +1,9 @@
 use std::{collections::BTreeSet, fmt};
 
 use super::episodes::{LOOSE_EPISODE, reject_episode_identity, written_episodes};
-use super::seasons::{SEASON_BARE, SEASON_CHAIN, query_season, query_show, season_markers};
+use super::seasons::{
+    SEASON_BARE, SEASON_CHAIN, SeasonChain, query_season, query_show, season_markers,
+};
 use super::tokens::WORD_TOKEN;
 use super::{EPISODE_PATTERN, decimal, has_episode_marker, parsed_title, pattern, title_tokens};
 
@@ -55,6 +57,7 @@ pattern!(KIND_SEASON_EPISODE_CLUE: fancy_regex = concat!(
     r"(?P<separator>[\s._]*\)[\s._]*(?:[-–—][\s._]*)?|[\s._]+(?:[-–—][\s._]+)?)",
     r"(?P<tail>\d[^\s)]*)"
 ));
+pattern!(ORDINAL_SEASON: fancy_regex = r"(?i)\b\d{1,2}(?:st|nd|rd|th)[ ._]+season\b");
 pattern!(SEASON_TAIL_METADATA: fancy_regex = r"(?i)\A(?:19\d{2}|20\d{2}|\d+b[iİı]t|\d\.\dch|[57]\.1|2\.0)(?![\pL\pN])");
 pattern!(BARE_RESOLUTION: fancy_regex = r"\A(?:2160|1080|720)(?![\pL\pN])");
 pattern!(EPISODE_CANDIDATE: fancy_regex = r"(?i)\A(\d+)(?:v\d+)?(?=\z|[^\pL\pN])");
@@ -80,7 +83,9 @@ pub(super) fn has_loose_episode(title: &str) -> bool {
     {
         return true;
     }
-    for found in KIND_SEASON_EPISODE_CLUE.captures_iter(title) {
+    // Underscores separate tokens here too: `_S02_05_` reads as `.S02.05.`.
+    let probe = title.replace('_', " ");
+    for found in KIND_SEASON_EPISODE_CLUE.captures_iter(&probe) {
         let Ok(found) = found else { return true };
         let tail = &found["tail"];
         let separator = &found["separator"];
@@ -101,7 +106,7 @@ pub(super) fn has_loose_episode(title: &str) -> bool {
                 && endpoint.is_some()
                 && endpoint != season
                 && SEASON_BARE
-                    .captures_iter(title)
+                    .captures_iter(&probe)
                     .map_while(Result::ok)
                     .any(|other| {
                         other
@@ -150,10 +155,18 @@ pub fn release_kind(title: &str) -> Kind {
     }
 }
 
-fn expanded_seasons(marker: &str) -> BTreeSet<u32> {
-    let (mut marked, ranges) = season_markers(marker);
-    marked.extend(ranges.into_iter().flat_map(|(low, high)| low..=high));
-    marked
+/// Whether the title names an episode, a pack or any season, even if too
+/// ambiguous to classify or cover. An episode number alone is not enough:
+/// films use those too (`Star Wars Episode 1`).
+pub(crate) fn has_tv_evidence(title: &str) -> bool {
+    let probe = parsed_title(title);
+    has_episode_marker(probe)
+        || release_kind(probe) == Kind::Pack
+        || !season_markers(probe).0.is_empty()
+        || (has_loose_episode(probe)
+            && ORDINAL_SEASON
+                .is_match(&probe.replace('_', " "))
+                .unwrap_or(true))
 }
 
 /// Returns exact series tokens and explicitly covered seasons of a numbered
@@ -173,28 +186,26 @@ pub fn pack_seasons(title: &str) -> Option<(Vec<String>, BTreeSet<u32>)> {
     if PARTIAL_PACK_CLUE.is_match(tail).ok()? {
         return None;
     }
-    let (marker, mut end) = if let Some(marker) = SEASON_CHAIN.find(tail).ok()? {
-        (marker.as_str(), marker.end())
-    } else {
-        let marker = SEASON_BARE.find(tail).ok()??;
-        (marker.as_str(), marker.end())
-    };
-    let remainder = &tail[end..];
-    if BUNDLE_CONNECTOR.is_match(remainder).ok()? || NUMERIC_RANGE.is_match(remainder).ok()? {
-        return None;
-    }
-    let marked = expanded_seasons(marker);
+    let chain = SeasonChain::read(tail, &SEASON_CHAIN.captures(tail).ok()??)?;
+    let marked = chain.expanded();
+    let mut end = chain.end;
     // Additional markers must be part of the same expression or an
     // adjacent equivalent expression, not a different appended title.
-    while let Some(later) = SEASON_CHAIN.find_from_pos(tail, end).ok()? {
-        if !tail[end..later.start()]
+    while let Some(later) = SEASON_CHAIN.captures_from_pos(tail, end).ok()? {
+        let chain = SeasonChain::read(tail, &later)?;
+        if !tail[end..later.get(0)?.start()]
             .trim_matches([' ', '.', '_', '-'])
             .is_empty()
-            || expanded_seasons(later.as_str()) != marked
+            || chain.expanded() != marked
         {
             return None;
         }
-        end = later.end();
+        end = chain.end;
+    }
+    // Only text beyond those equivalent expressions can add other content.
+    let remainder = &tail[end..];
+    if BUNDLE_CONNECTOR.is_match(remainder).ok()? || NUMERIC_RANGE.is_match(remainder).ok()? {
+        return None;
     }
     (!marked.is_empty()).then(|| (title_tokens(&name), marked))
 }
@@ -391,6 +402,11 @@ pub fn kind_marker(title: &str, full: bool) -> String {
     .to_owned()
 }
 
+fn leading_season_end(probe: &str) -> Option<usize> {
+    let found = SEASON_CHAIN.captures(probe).ok()??;
+    (found.get(0)?.start() == 0).then_some(SeasonChain::read(probe, &found)?.end)
+}
+
 /// Borrows the whole episode, season or complete-pack token at the start of
 /// the title, preserving its spelling and recognized episode version suffix.
 pub fn leading_kind_token(title: &str) -> Option<&str> {
@@ -401,12 +417,8 @@ pub fn leading_kind_token(title: &str) -> Option<&str> {
                 .find(&probe[episode.end()..])
                 .ok()?
                 .map_or(0, |m| m.end())
-    } else if let Some(season) = SEASON_CHAIN
-        .find(&probe.replace('_', " "))
-        .ok()?
-        .filter(|m| m.start() == 0)
-    {
-        season.end()
+    } else if let Some(end) = leading_season_end(&probe.replace('_', " ")) {
+        end
     } else {
         COMPLETE_SERIES
             .find(probe)

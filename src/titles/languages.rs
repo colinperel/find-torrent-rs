@@ -69,6 +69,7 @@ fn subtitle_list_tag(token: &str) -> bool {
 }
 
 pattern!(LANGUAGE_ANCHOR: fancy_regex = r"(?i)(?<![\pL\pN])(?:19\d{2}|20\d{2}|S\d{2}(?:E\d{2,3})?|\d{3,4}p)(?![\pL\pN])");
+pattern!(WHOLE_EPISODE: fancy_regex = r"(?i)(?<![\pL\pN])S\d{1,2}E\d");
 pattern!(LANGUAGE_METADATA: fancy_regex = concat!(
     r"(?i)(?<![\pL\pN])(?:\d{3,4}p|1080[iİı]|4k|uhd|web[ ._-]?(?:dl|r[iİı]p)|web|",
     r"blu[ ._-]?ray|bd[ ._-]?r[iİı]p|br[ ._-]?r[iİı]p|hdtv|dvd(?:r[iİı]p)?|remux|",
@@ -172,15 +173,29 @@ fn parse_evidence(title: &str) -> Option<LanguageEvidence> {
             probe = &probe[..last.start()];
         }
     }
-    let anchor = LANGUAGE_ANCHOR.find(probe).ok()??;
+    let anchor = LANGUAGE_ANCHOR.find(probe).ok()?;
     let episode = EPISODE_PATTERN.captures(probe).ok()?;
+    let mut whole_marker = false;
     let marker = if let Some(episode) = &episode {
-        Some((episode.get(0)?.end(), decimal(&episode["season"])?))
+        let found = episode.get(0)?;
+        // Without another anchor, a marker inside a longer word proves nothing.
+        whole_marker = WHOLE_EPISODE
+            .find_from_pos(probe, found.start())
+            .ok()?
+            .is_some_and(|m| m.start() == found.start())
+            && WORD_TOKEN
+                .find(&probe[found.end()..])
+                .is_none_or(|m| m.start() != 0);
+        Some((found.end(), decimal(&episode["season"])?))
     } else if let Some(season) = SEASON_BARE.captures(probe).ok()? {
+        whole_marker = true;
         Some((season.get(0)?.end(), decimal(&season[1])?))
     } else {
         None
     };
+    if anchor.is_none() && !whole_marker {
+        return None;
+    }
     let metadata_start = if let Some((end, season)) = marker {
         let technical = LANGUAGE_METADATA.find_from_pos(probe, end).ok()??;
         let prefix: Vec<_> = WORD_TOKEN
@@ -193,7 +208,7 @@ fn parse_evidence(title: &str) -> Option<LanguageEvidence> {
             technical.start()
         }
     } else {
-        anchor.end()
+        anchor?.end()
     };
     let metadata = &probe[metadata_start..];
     if let Some(group) = LANGUAGE_GROUP.captures(metadata) {

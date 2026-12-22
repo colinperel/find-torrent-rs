@@ -9,7 +9,8 @@ use time::Date;
 use trova::airdates::{Episode, ShowSchedule, lookup_show};
 use trova::formatting::{self, StatusCache, cell_len, library_counts};
 use trova::library::{
-    EpisodeIndex, LibraryIndex, LibraryRoots, LibraryScan, episode_progress, scan_libraries,
+    EpisodeIndex, LibraryIndex, LibraryRoots, LibraryScan, ReleaseCoverage, episode_progress,
+    release_coverage, scan_libraries,
 };
 use trova::models::Release;
 
@@ -275,6 +276,79 @@ fn pack_with_undated_or_future_episode_stays_visible() {
 }
 
 #[test]
+fn season_coverage_ignores_audio_layouts_and_loose_episodes() {
+    for (title, expected) in [
+        ("Show Season 11 - 5.1", Some(&[11][..])),
+        ("Show Season 11, 5.1ch 1080p", Some(&[11])),
+        ("Show Season 11 S11 - 5.1", Some(&[11])),
+        ("Show Seasons 1-3 - 5.1", Some(&[1, 2, 3])),
+        ("Show_S02_1080p", Some(&[2])),
+        ("Show_S02_05_1080p", None),
+        ("Show.S02.05.1080p", None),
+    ] {
+        assert_eq!(
+            release_coverage(title),
+            expected.map(|seasons| ReleaseCoverage::Seasons {
+                tokens: vec!["show".to_owned()],
+                seasons: seasons.iter().copied().collect(),
+            }),
+            "{title}"
+        );
+    }
+
+    let root = tempdir().unwrap();
+    own(root.path(), "Show", [(2, 1), (11, 1)]);
+    let library = tv(root.path());
+    let schedule = schedule(
+        "Show",
+        [((2, 1), aired()), ((5, 1), aired()), ((11, 1), aired())],
+        Some("Ended"),
+        [],
+    );
+    for (title, expected) in [
+        ("Show Season 11 - 5.1", Some("Show - S11 (complete)")),
+        ("Show_S02_1080p", Some("Show - S02 (complete)")),
+        ("Show_S02_05_1080p", None),
+    ] {
+        assert_eq!(
+            library
+                .match_title(title, Some(&schedule), Some(today()))
+                .as_deref(),
+            expected,
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn numbered_films_still_match_the_movie_index() {
+    let root = tempdir().unwrap();
+    for name in [
+        "Star Wars Episode 1 The Phantom Menace (1999)",
+        "The 4th Season (2021)",
+        "Garden Club (2021)",
+    ] {
+        fs::create_dir(root.path().join(name)).unwrap();
+    }
+    let library = LibraryScan::new(LibraryIndex::scan(root.path()), None);
+    for (title, expected) in [
+        (
+            "Star.Wars.Episode.1.The.Phantom.Menace.1999.1080p",
+            "Star Wars Episode 1 The Phantom Menace (1999)",
+        ),
+        ("The.4th.Season.2021.1080p", "The 4th Season (2021)"),
+        ("Garden_Club_2021_1080p_5.1", "Garden Club (2021)"),
+        ("Garden.Club.2021.1080p.x264-E1", "Garden Club (2021)"),
+    ] {
+        assert_eq!(
+            library.match_title(title, None, None).as_deref(),
+            Some(expected),
+            "{title}"
+        );
+    }
+}
+
+#[test]
 fn tv_releases_never_fall_back_to_the_movie_index() {
     let root = tempdir().unwrap();
     let movies = root.path().join("Movies");
@@ -292,6 +366,13 @@ fn tv_releases_never_fall_back_to_the_movie_index() {
             ("Garden.Club.2021.S01E01", None),
             ("Garden.Club.2021.S01E01+E02", None),
             ("Garden.Club.2021.S01E1234", None),
+            ("Garden.Club.2021.Season.1.Episode.5.1080p", None),
+            ("Garden_Club_2021_Season_1_Episode_5_1080p", None),
+            ("Garden.Club.2021.S01.05.1080p", None),
+            ("Garden_Club_2021_S01_05_1080p", None),
+            ("Garden.Club.2021.S01.E05.1080p", None),
+            ("Garden.Club.2021.2nd.Season.05.1080p", None),
+            ("Garden_Club_2021_2nd_Season_Episode_5", None),
         ] {
             assert_eq!(
                 library
