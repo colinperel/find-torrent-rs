@@ -5,8 +5,9 @@ selection and confirmation prompts. It is the only crate in the workspace
 that uses `unsafe`; the application crate forbids it. The design and safety
 rules are at the top of `src/lib.rs`. Its `signals` module also answers two
 read-only questions, whether a signal is pending and whether it is ignored,
-for the program's fullscreen interface, which owns SIGTSTP and SIGINT
-without `unsafe` of its own.
+for the program's fullscreen interface. It handles SIGTSTP, SIGINT,
+SIGTERM and SIGHUP without `unsafe` of its own, respecting inherited
+signal masks and ignored signals.
 
 ## How a prompt runs
 

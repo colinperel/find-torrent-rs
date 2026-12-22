@@ -42,11 +42,12 @@ but not removed. Switch sorts to stop folding packs.
 with the same title and year. Put the year in parentheses or square brackets;
 plain numbers can be part of a title. This applies within each audio preference
 tier. Other matches remain eligible. A missing year or a leading release group
-can prevent a match. Choosing the displayed sort or kind in the filter
-panel pins it even if it was already selected automatically. Press `0` from
-results to return to your launch settings. Browse, exact
-Up Next episode searches and CLI ranking (including `--grab-top`) are
-unchanged.
+can prevent a match. This preference doesn't apply to Browse, exact
+Up Next episode searches or the CLI (including `--grab-top`).
+
+Choosing the displayed sort or kind in the filter panel pins it even if
+it was already selected automatically. Press `0` from results to return
+to your launch settings.
 
 **Up Next.** Requires both a configured TV library (`[library].tv_dir` or
 `TROVA_TV_DIR`) and `airdates = true`. Unchecked shows have their own
@@ -103,6 +104,8 @@ hidden, `d` won't silently switch to the cursor row. You can still press
 Only then does lowercase `y` or Enter on the confirm button submit. Cancel is
 the default. A confirmation key already queued when the question appears
 doesn't submit. Wait for the choices rather than typing `dy` together.
+Unmarked input that hasn't reached the terminal yet, including part of
+a slow paste, can arrive as a new key. Don't script fullscreen grabs.
 If an airdate check is in progress, you can cancel but not submit. A new
 answer or a library scan that changes an ownership warning resets focus
 to Cancel. Review the updated warnings for the original picks before
