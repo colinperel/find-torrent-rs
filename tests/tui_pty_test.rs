@@ -162,6 +162,24 @@ impl Pty {
         self.master.write_all(keys.as_bytes()).unwrap();
     }
 
+    /// Ensure the entire write precedes any read by the application.
+    fn queue_while_stopped(&mut self, keys: &[u8]) {
+        use rustix::process::{WaitOptions, waitpid};
+
+        let pid = Pid::from_child(&self.child);
+        kill_process(pid, Signal::STOP).unwrap();
+        self.wait_for(Instant::now() + DEADLINE, "SIGSTOP", |_| {
+            waitpid(Some(pid), WaitOptions::UNTRACED | WaitOptions::NOHANG)
+                .unwrap()
+                .is_some_and(|(_, status)| status.stopping_signal() == Some(Signal::STOP.as_raw()))
+        });
+        // Fail rather than block if the PTY cannot take the whole write.
+        rustix::io::ioctl_fionbio(&self.master, true).unwrap();
+        assert_eq!(self.master.write(keys).unwrap(), keys.len());
+        rustix::io::ioctl_fionbio(&self.master, false).unwrap();
+        kill_process(pid, Signal::CONT).unwrap();
+    }
+
     /// Button text can reach the PTY before Ratatui finishes flushing the
     /// frame. Seeing Tab move focus proves that paint has returned before
     /// we send the affirmative key.
@@ -599,6 +617,25 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
         });
         assert!(requests.grabs.lock().unwrap().is_empty(), "{keys:?}");
     }
+    // Linux accepts this whole write even though the line discipline can
+    // expose only 4095 bytes at a time. The trailing y must not become a
+    // fresh answer when the first readable prefix runs out. Other PTYs
+    // have smaller queues; still cover several reads on those platforms.
+    let padding = if cfg!(target_os = "linux") { 5120 } else { 256 };
+    let queued = format!("kkkkkkkkkkkd{}y", "k".repeat(padding));
+    tui.queue_while_stopped(queued.as_bytes());
+    tui.until("confirmation after resume", confirming);
+    tui.send("n");
+    tui.until_by(
+        Instant::now() + COLD_RESULT_DEADLINE,
+        "cancellation after queued input",
+        |screen| {
+            let text = screen.contents().to_lowercase();
+            results(&text) && !confirming(&text)
+        },
+    );
+    assert!(requests.grabs.lock().unwrap().is_empty());
+
     tui.send("kkkkkkkkkkkdy");
     tui.until("confirmation reopened", confirming);
     tui.confirm_review();

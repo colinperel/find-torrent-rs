@@ -127,7 +127,7 @@ pub(crate) struct Owner {
 enum ReviewInput {
     #[default]
     Ready,
-    Queued(usize),
+    Draining,
     /// A key sequence could straddle the boundary. Check the first event
     /// against a decoder that has seen only the fresh bytes, without ever
     /// resetting the real decoder's paste, escape or reply framing.
@@ -169,13 +169,16 @@ impl Owner {
         self.decoder.held()
     }
 
-    /// Immediately after flushing a newly visible review, put a boundary
-    /// after exactly the bytes already queued, never after a later key.
+    /// After a new review flush, and after every read of queued input,
+    /// require an empty queue before accepting a fresh answer. FIONREAD
+    /// can describe only a prefix: Linux PTYs can accept more than their
+    /// line discipline exposes at once. Input arriving during the drain
+    /// is conservatively treated as queued too.
     pub(crate) fn begin_review(&mut self) -> io::Result<()> {
-        let queued = rustix::io::ioctl_fionread(io::stdin())?;
-        self.review = match usize::try_from(queued).unwrap_or(usize::MAX) {
-            0 => ReviewInput::First(Decoder::default()),
-            n => ReviewInput::Queued(n),
+        self.review = if readable()? {
+            ReviewInput::Draining
+        } else {
+            ReviewInput::First(Decoder::default())
         };
         Ok(())
     }
@@ -229,14 +232,13 @@ impl Owner {
         if self.decoder.held() != Held::Paste && (self.boundary || exit()) {
             return Ok(Read::Deferred);
         }
-        if !readable(0)? {
+        if !readable()? {
             return Ok(Read::Idle);
         }
         let mut buf = [0u8; 64];
         let cap = self.decoder.read_cap().min(buf.len());
         let cap = match self.review {
-            ReviewInput::Ready => cap,
-            ReviewInput::Queued(left) => cap.min(left),
+            ReviewInput::Ready | ReviewInput::Draining => cap,
             // Compare events at the same byte, never across a second key.
             ReviewInput::First(_) => 1,
         };
@@ -247,12 +249,7 @@ impl Owner {
         let before = events.len();
         self.decoder.push(&buf[..n], events);
         match &mut self.review {
-            ReviewInput::Queued(left) => {
-                *left -= n;
-                if *left == 0 {
-                    self.review = ReviewInput::First(Decoder::default());
-                }
-            }
+            ReviewInput::Draining => self.begin_review()?,
             ReviewInput::First(fresh) => {
                 let mut check = Vec::new();
                 fresh.push(&buf[..n], &mut check);
@@ -363,7 +360,7 @@ impl Owner {
             if let Some(left) = left {
                 // No display: input alone decides, and nothing is waited
                 // for. Its own foreground is checked again at the read.
-                if left == 0 || input != Standing::Ours || !readable(0)? {
+                if left == 0 || input != Standing::Ours || !readable()? {
                     return Err(Errno::IO.into());
                 }
             } else {
@@ -713,17 +710,16 @@ fn watch(read: bool, timeout_ms: i64) -> io::Result<Watched> {
     Ok(Watched::Quiet)
 }
 
-fn readable(timeout_ms: i64) -> io::Result<bool> {
+fn readable() -> io::Result<bool> {
     let stdin = io::stdin();
     let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
-    let timeout = Timespec {
-        tv_sec: 0,
-        tv_nsec: timeout_ms * 1_000_000,
-    };
-    match poll(&mut fds, Some(&timeout)) {
-        Ok(n) => Ok(n > 0),
-        Err(Errno::INTR) => Ok(false),
-        Err(error) => Err(error.into()),
+    loop {
+        match poll(&mut fds, Some(&Timespec::default())) {
+            Ok(n) => return Ok(n > 0),
+            // A signal interruption is not evidence of an empty queue.
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
 }
 
