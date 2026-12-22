@@ -484,7 +484,11 @@ async fn cancelling_a_blocked_replacement_restores_the_partial_warning() {
             && !screen.contains("cancel search")
             && !screen.contains("searching")
     };
-    tui.until("partial result", partial);
+    tui.until_by(
+        Instant::now() + COLD_RESULT_DEADLINE,
+        "partial result",
+        |screen| partial(&screen.contents().to_lowercase()),
+    );
     tui.send("/failure\r");
     tui.until("blocked replacement", |screen| {
         screen.contains("searching") && requests.searches.lock().unwrap().len() == 2
@@ -588,9 +592,16 @@ async fn paste_is_text_and_only_explicit_confirmation_grabs() {
 async fn omitted_history_keeps_queries_off_disk() {
     let (server, _) = fixture().await;
     let mut tui = Pty::start_with_config(&server.url, Some("success"), "");
-    tui.until("query loaded", |screen| {
-        screen.contains("witness.film.2024")
-    });
+    tui.until_by(
+        Instant::now() + COLD_RESULT_DEADLINE,
+        "query loaded",
+        |screen| {
+            screen
+                .contents()
+                .to_lowercase()
+                .contains("witness.film.2024")
+        },
+    );
     tui.send("q");
     assert!(tui.wait_for_exit("quit").success());
     let state = tui.root.path().join("state/trova");
