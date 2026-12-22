@@ -25,7 +25,9 @@ pattern!(pub(super) SEASON_CHAIN: fancy_regex = concat!(
     r"(?i)\b(?:seasons?[ ._-]*|S)(?P<first>\d{1,2})(?![\pL\pN_])(?P<chain>(?:",
     season_item!(r"(?:[-–]|to|through|thru)", r"(?:seasons?[ ._-]*|S)", r"\d{1,2}"), r")*)"
 ));
-pattern!(SEASON_AUDIO: fancy_regex = r"(?i)\A\.\d(?:ch(?![\pL\pN_])|[^\pL\pN_]|\z)");
+// Read from the number itself: `5.1` is a layout, but `13.5.1`, `3.5.1` and
+// `3.6CH` are a season before one. `3.1.0` is a season before mono.
+pattern!(SEASON_AUDIO: fancy_regex = r"(?i)\A[1-9]\.(?!1\.0(?:ch)?(?![\pL\pN_]))[01](?:ch)?(?![\pL\pN_])");
 
 /// One season expression, read in the context of its whole title.
 pub(super) struct SeasonChain {
@@ -51,14 +53,16 @@ impl SeasonChain {
             .captures_iter(chain.as_str())
             .map_while(Result::ok)
         {
-            let end = chain.start() + item.get(0)?.end();
+            let number = item.name("number")?;
+            let (start, end) = (chain.start() + number.start(), chain.start() + number.end());
             // The channel fraction lives beyond the chain. A prefixed
             // endpoint is still a season even when followed by audio.
-            if item.name("prefix").is_none() && SEASON_AUDIO.is_match(&probe[end..]).unwrap_or(true)
+            if item.name("prefix").is_none()
+                && SEASON_AUDIO.is_match(&probe[start..]).unwrap_or(true)
             {
                 break;
             }
-            let number = decimal(&item["number"])?;
+            let number = decimal(number.as_str())?;
             if item.name("span").is_some() {
                 read.ranges
                     .push((previous.min(number), previous.max(number)));

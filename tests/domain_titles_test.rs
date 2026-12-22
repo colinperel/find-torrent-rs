@@ -1134,6 +1134,12 @@ fn release_kind_and_marker() {
         ("Show_S02_5.1_1080p", Kind::Pack, "S02"),
         ("Show Season 11 - 5.1", Kind::Pack, "S11"),
         ("Show Seasons 1-3 - 5.1", Kind::Pack, "S01–03"),
+        ("Show.Seasons.1-13.5.1", Kind::Pack, "S01–13"),
+        ("Show.S02.5.1ch.1080p", Kind::Pack, "S02"),
+        ("Show.S02.5.1.1080p", Kind::Pack, "S02"),
+        ("Show.S02.5.6CH.1080p", Kind::Unknown, ""),
+        ("Show.S02.5.5.1.1080p", Kind::Unknown, ""),
+        ("Show.S02.5.1.0.1080p", Kind::Unknown, ""),
     ];
     for &case in cases {
         let (title, kind, marker) = case;
@@ -1199,6 +1205,25 @@ fn season_markers_read_every_spelling_indexers_use() {
         ("Show Season 11, 7.1CH", &[11], &[]),
         ("Show Season 11 - 5.1 CH", &[11], &[]),
         ("Show Season 11 - 5.1", &[11], &[]),
+        ("Show Season 11 - 5.1.1080p.WEB-DL", &[11], &[]),
+        ("Show Season 11 - 5.1.2160p", &[11], &[]),
+        ("Show Season 11 - 5.1.10bit", &[11], &[]),
+        ("Show Season 11 - 5.1.H.264", &[11], &[]),
+        ("Show Season 11 - 5.1.2.Atmos", &[11], &[]),
+        ("Show Season 11, 2.0.x265", &[11], &[]),
+        ("Show.Seasons.1-13.5.1", &[1, 13], &[(1, 13)]),
+        ("Show.Seasons.1-13.5.1CH", &[1, 13], &[(1, 13)]),
+        ("Show.Seasons.1-13.5.1.1080p.WEB-DL", &[1, 13], &[(1, 13)]),
+        ("Show_Seasons_1-13.5.1_1080p", &[1, 13], &[(1, 13)]),
+        ("Show.Seasons.1-13.6CH.1080p", &[1, 13], &[(1, 13)]),
+        ("Show.S01-04.5.1.1080p", &[1, 4], &[(1, 4)]),
+        ("Show.S01-4.7.1.1080p", &[1, 4], &[(1, 4)]),
+        ("Show.Seasons.1-5.5.1", &[1, 5], &[(1, 5)]),
+        ("Show.Seasons.1-5.2.0.1080p", &[1, 5], &[(1, 5)]),
+        ("Show.Seasons.1-5.1.0.1080p", &[1, 5], &[(1, 5)]),
+        ("Show.Seasons.1-5.6CH", &[1, 5], &[(1, 5)]),
+        ("Show.Seasons.1.to.3.5.1", &[1, 3], &[(1, 3)]),
+        ("Show Seasons 1, 2.5.1", &[1, 2], &[]),
         ("Show.S01-S13.1080p.WEB-DL", &[1, 13], &[(1, 13)]),
         ("Show.S01-S13.2160p", &[1, 13], &[(1, 13)]),
         ("Show.Seasons.1-13.1080p", &[1, 13], &[(1, 13)]),
@@ -1236,6 +1261,7 @@ fn season_markers_read_every_spelling_indexers_use() {
     assert!(keeps_season("Show Seasons 1 to 3 and 5", 5));
     assert!(keeps_season("Show.S01-S13.4K.WEB-DL", 11));
     assert!(keeps_season("Show.S01-S13.5.1", 11));
+    assert!(keeps_season("Show.Seasons.1-13.5.1", 7));
     assert!(keeps_season("Show.S01-S13.1080p.WEB-DL", 11));
     assert!(!keeps_season("Show Season 11 - 5.1", 7));
     assert!(keeps_season("Seasons 1, 2, and 3", 3));
@@ -1364,6 +1390,11 @@ fn pack_identity_rejects_partial_packs_and_bundles() {
         ("Mr Robot Seasons 1-3 - 5.1", &["mr", "robot"], &[1, 2, 3]),
         ("Mr Robot S01-S03 -- Seasons 1-3 - 5.1", &["mr", "robot"], &[1, 2, 3]),
         ("Mr Robot S01-S13.5.1", &["mr", "robot"], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        ("Mr.Robot.Seasons.1-13.5.1.1080p", &["mr", "robot"], &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
+        ("Mr.Robot.Seasons.1-3.5.1.1080p", &["mr", "robot"], &[1, 2, 3]),
+        ("Mr.Robot.Seasons.1-3.6CH.1080p", &["mr", "robot"], &[1, 2, 3]),
+        ("Mr Robot Season 11 - 5.1.1080p", &["mr", "robot"], &[11]),
+        ("Mr.Robot.S02.5.6CH.1080p", &[], &[]),
         ("Mr Robot Season 11 - 5.1 Better Call Saul S05", &[], &[]),
         ("Mr_Robot_S02_05_1080p", &[], &[]),
         ("Mr_Robot_S02_1080p", &["mr", "robot"], &[2]),
@@ -1838,6 +1869,7 @@ fn show_names_and_leading_kind_tokens_use_the_shared_markers() {
         ("S01 - S03 1080p", Some("S01 - S03")),
         ("Seasons 1 - 3 1080p", Some("Seasons 1 - 3")),
         ("Season 11 - 5.1 1080p", Some("Season 11")),
+        ("Seasons 1-13.5.1 1080p", Some("Seasons 1-13")),
         ("Show S01E05 1080p", None),
     ] {
         assert_eq!(leading_kind_token(title), expected, "{title}");

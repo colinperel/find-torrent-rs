@@ -58,7 +58,8 @@ pattern!(KIND_SEASON_EPISODE_CLUE: fancy_regex = concat!(
     r"(?P<tail>\d[^\s)]*)"
 ));
 pattern!(ORDINAL_SEASON: fancy_regex = r"(?i)\b\d{1,2}(?:st|nd|rd|th)[ ._]+season\b");
-pattern!(SEASON_TAIL_METADATA: fancy_regex = r"(?i)\A(?:19\d{2}|20\d{2}|\d+b[iİı]t|\d\.\dch|[57]\.1|2\.0)(?![\pL\pN])");
+// Only real layouts: `5.6CH` and `5.1.0` are an episode before its audio.
+pattern!(SEASON_TAIL_METADATA: fancy_regex = r"(?i)\A(?:19\d{2}|20\d{2}|\d+b[iİı]t|\d\.(?!1\.0(?:ch)?(?![\pL\pN]))[01]ch|[57]\.(?!1\.0(?:ch)?(?![\pL\pN]))1|2\.0)(?![\pL\pN])");
 pattern!(BARE_RESOLUTION: fancy_regex = r"\A(?:2160|1080|720)(?![\pL\pN])");
 pattern!(EPISODE_CANDIDATE: fancy_regex = r"(?i)\A(\d+)(?:v\d+)?(?=\z|[^\pL\pN])");
 pattern!(DIGITS: regex = r"\d+");

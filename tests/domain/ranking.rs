@@ -77,8 +77,15 @@ fn title_evidence_agrees_across_spellings_in_filters_and_ranking() {
         assert_eq!(view(&rows, &Filters { kind, ..list() }).kept, kept);
     }
 
-    let rows = ["Show Season 11 - 5.1", "Show Seasons 5-11"].map(row);
-    for (season, kept) in [(11, &[0, 1][..]), (7, &[1])] {
+    let rows = [
+        "Show Season 11 - 5.1.1080p",
+        "Show Seasons 5-11",
+        "Show.Seasons.1-13.5.1",
+        "Show.S01-S13.5.1",
+        "Show.Seasons.1-8.5.1.1080p",
+    ]
+    .map(row);
+    for (season, kept) in [(11, &[0, 1, 2, 3][..]), (7, &[1, 2, 3, 4])] {
         let filters = Filters {
             season: Some(season),
             ..list()

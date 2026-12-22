@@ -282,6 +282,11 @@ fn season_coverage_ignores_audio_layouts_and_loose_episodes() {
         ("Show Season 11, 5.1ch 1080p", Some(&[11])),
         ("Show Season 11 S11 - 5.1", Some(&[11])),
         ("Show Seasons 1-3 - 5.1", Some(&[1, 2, 3])),
+        ("Show.Seasons.1-3.5.1.1080p", Some(&[1, 2, 3])),
+        ("Show.S01-S03.5.1.1080p", Some(&[1, 2, 3])),
+        ("Show.Seasons.10-13.5.1", Some(&[10, 11, 12, 13])),
+        ("Show Season 11 - 5.1.1080p.WEB-DL", Some(&[11])),
+        ("Show.S02.5.6CH.1080p", None),
         ("Show_S02_1080p", Some(&[2])),
         ("Show_S02_05_1080p", None),
         ("Show.S02.05.1080p", None),
@@ -309,6 +314,11 @@ fn season_coverage_ignores_audio_layouts_and_loose_episodes() {
         ("Show Season 11 - 5.1", Some("Show - S11 (complete)")),
         ("Show_S02_1080p", Some("Show - S02 (complete)")),
         ("Show_S02_05_1080p", None),
+        // Owning the first season of a range never owns the range.
+        ("Show.Seasons.2-11.5.1", None),
+        ("Show.Seasons.2-5.5.1.1080p", None),
+        ("Show.S02-S11.5.1", None),
+        ("Show.S02.5.6CH.1080p", None),
     ] {
         assert_eq!(
             library
