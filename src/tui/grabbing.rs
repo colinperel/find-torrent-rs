@@ -43,14 +43,13 @@ pub(super) fn failure_reason(error: &GrabError) -> &str {
     }
 }
 
-/// A worker → foreground message, tagged with its batch. No `Debug`: the
-/// content key is redacted from logs.
+/// A worker → foreground message. No `Debug`: the content key is redacted from logs.
 #[derive(Clone)]
 pub enum GrabMsg {
-    /// A row was claimed or completed; repaint progress and the status line.
-    Progressed(Arc<GrabBatch>),
+    /// Wake the display. Progress is read directly from the active batch.
+    Progressed,
     /// A row's content was grabbed: it gets the session `✓`.
-    RowGrabbed(Arc<GrabBatch>, ContentKey),
+    RowGrabbed(ContentKey),
     /// The worker ended (normally, aborted, or by panic).
     Finished(Arc<GrabBatch>),
 }
@@ -59,7 +58,7 @@ impl GrabMsg {
     /// The variant name, for logs.
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Progressed(_) => "Progressed",
+            Self::Progressed => "Progressed",
             Self::RowGrabbed(..) => "RowGrabbed",
             Self::Finished(_) => "Finished",
         }
@@ -664,23 +663,20 @@ impl GrabController {
             .is_some_and(|active| Arc::ptr_eq(active, batch))
     }
 
-    /// Apply a worker message on the foreground thread. Only the running
-    /// batch's messages act; a `✓` is a fact about the content and is kept
-    /// whichever batch reports it.
+    /// Only the active batch can finish. A `✓` is a fact about the content,
+    /// whichever batch reports it. Progress alone never changes the table.
     pub(super) fn apply(&mut self, modals: &mut ModalStack, msg: GrabMsg) -> Vec<Effect> {
         match msg {
-            GrabMsg::Progressed(batch) if self.is_active(&batch) => vec![Effect::GrabProgressed],
-            GrabMsg::RowGrabbed(batch, key) => {
-                self.grabbed_keys.insert(key);
-                if self.is_active(&batch) {
-                    vec![Effect::GrabProgressed]
+            GrabMsg::RowGrabbed(key) => {
+                if self.grabbed_keys.insert(key) {
+                    vec![Effect::GrabMarked]
                 } else {
                     Vec::new()
                 }
             }
             GrabMsg::Finished(batch) if self.is_active(&batch) => {
                 self.active = None;
-                let mut effects = vec![Effect::GrabProgressed, Effect::GrabFinished(batch.clone())];
+                let mut effects = vec![Effect::GrabFinished(batch.clone())];
                 // All-success needs no reading: the status line already says
                 // "✓ N grabbed". Failures keep the dialog up with their reasons.
                 if batch.all_succeeded()
@@ -693,7 +689,7 @@ impl GrabController {
                 }
                 effects
             }
-            GrabMsg::Progressed(_) | GrabMsg::Finished(_) => Vec::new(),
+            GrabMsg::Progressed | GrabMsg::Finished(_) => Vec::new(),
         }
     }
 
@@ -759,21 +755,21 @@ async fn grab_worker(client: ProwlarrClient, batch: Arc<GrabBatch>, post: GrabPo
         if !batch.claim(index) {
             break;
         }
-        post(GrabMsg::Progressed(batch.clone()));
+        post(GrabMsg::Progressed);
         let release = &batch.rows[index].release;
         match client.grab(release).await {
             Ok(()) => {
                 if batch.try_complete(index, Ok(()))
                     && let Some(key) = release.content_key()
                 {
-                    post(GrabMsg::RowGrabbed(batch.clone(), key));
+                    post(GrabMsg::RowGrabbed(key));
                 }
             }
             Err(error) => {
                 batch.complete(index, Err(error));
             }
         }
-        post(GrabMsg::Progressed(batch.clone()));
+        // The next claim or the finish guard always wakes the display.
     }
 }
 

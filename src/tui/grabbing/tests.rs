@@ -647,10 +647,8 @@ async fn a_finish_still_in_the_mailbox_keeps_its_batch_running() {
     assert!(h.workflows.grabs().quit_after());
     // A late duplicate of A's finish or progress acts on nothing.
     h.effects.clear();
-    h.effects.extend(
-        h.workflows
-            .apply(WorkflowMsg::Grab(GrabMsg::Progressed(a.clone()))),
-    );
+    h.effects
+        .extend(h.workflows.apply(WorkflowMsg::Grab(GrabMsg::Progressed)));
     h.effects.extend(
         h.workflows
             .apply(WorkflowMsg::Grab(GrabMsg::Finished(a.clone()))),

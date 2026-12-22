@@ -104,8 +104,8 @@ pub enum Effect {
     },
     /// A batch started: run the shared wait spinner.
     GrabStarted,
-    /// A batch row moved: repaint the status line (it carries the count).
-    GrabProgressed,
+    /// A new content checkmark changes the result table.
+    GrabMarked,
     /// The batch ended: clear `batch.picks()`, set the status line to
     /// `grab_result_line(batch)` and toast "picks cleared".
     GrabFinished(Arc<GrabBatch>),
@@ -131,7 +131,7 @@ impl std::fmt::Debug for Effect {
                 .field("seconds", seconds)
                 .finish(),
             Self::GrabStarted => f.write_str("GrabStarted"),
-            Self::GrabProgressed => f.write_str("GrabProgressed"),
+            Self::GrabMarked => f.write_str("GrabMarked"),
             Self::GrabFinished(_) => f.write_str("GrabFinished"),
             Self::Exit => f.write_str("Exit"),
             Self::RunHistoryQuery(query) => f.debug_tuple("RunHistoryQuery").field(query).finish(),

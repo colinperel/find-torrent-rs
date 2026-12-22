@@ -3,8 +3,7 @@ use crate::{models::Release, tui::state::SearchOutcome};
 use ratatui::{Terminal, backend::TestBackend};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[tokio::test]
-async fn resizing_only_refits_width_and_remeasures_the_viewport() {
+fn fixture() -> (App, Arc<AtomicBool>, time::Date) {
     let settings = Settings {
         base_url: "http://127.0.0.1:1".parse().unwrap(),
         api_key: "fixture".into(),
@@ -58,6 +57,36 @@ async fn resizing_only_refits_width_and_remeasures_the_viewport() {
     ));
     app.restored();
     assert_eq!(app.results.rows.len(), 20);
+    (app, later, today)
+}
+
+#[tokio::test]
+async fn grab_progress_reuses_the_table_until_a_new_checkmark_lands() {
+    use crate::tui::grabbing::GrabMsg;
+    let (mut app, _, _) = fixture();
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    app.paint(&mut terminal).unwrap();
+    let key = app
+        .results
+        .current()
+        .unwrap()
+        .release
+        .content_key()
+        .unwrap();
+    let grab = |msg| Message::Workflow(WorkflowMsg::Grab(msg));
+
+    assert!(app.apply(grab(GrabMsg::Progressed)));
+    assert!(!app.chrome_dirty && app.results.table.is_some());
+    assert!(app.apply(grab(GrabMsg::RowGrabbed(key.clone()))));
+    assert!(app.results.table.is_none());
+    app.paint(&mut terminal).unwrap();
+    assert!(app.apply(grab(GrabMsg::RowGrabbed(key))));
+    assert!(app.results.table.is_some());
+}
+
+#[tokio::test]
+async fn resizing_only_refits_width_and_remeasures_the_viewport() {
+    let (mut app, later, today) = fixture();
     app.results
         .move_cursor(crate::tui::controls::CursorMove::Last);
     let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();

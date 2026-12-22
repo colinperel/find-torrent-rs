@@ -394,7 +394,11 @@ impl App {
         if self.exiting {
             return false;
         }
-        self.chrome_dirty = true;
+        // A grab claim only updates the live status and progress dialog.
+        self.chrome_dirty |= !matches!(
+            message,
+            Message::Workflow(WorkflowMsg::Grab(super::grabbing::GrabMsg::Progressed))
+        );
         match message {
             Message::Search(m) => {
                 let Some(update) = self.session.handle(m) else {
@@ -470,7 +474,7 @@ impl App {
                     seconds,
                 } => self.notify(message, warning, seconds),
                 Effect::GrabStarted => self.sync_spinner(),
-                Effect::GrabProgressed => self.results.table = None,
+                Effect::GrabMarked => self.results.table = None,
                 Effect::GrabFinished(batch) => {
                     let coverages: Vec<_> = batch
                         .rows()
