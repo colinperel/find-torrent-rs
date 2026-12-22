@@ -81,6 +81,10 @@ For automation, use the [CLI and JSON contracts](compatibility.md).
    target. The [JSON listing](../src/json_listing.rs) projects only the
    documented fields, not the grab target. Fullscreen confirmation
    reviews a fixed selection, not whatever later occupies those positions.
+   It checks the live generation's schedule even when the drawn table is
+   behind. A pending airdate lookup blocks approval. A new answer or a
+   changed library match resets the dialog to Cancel and requires a new
+   draw and fresh input.
    A request with an unknown outcome isn't retried automatically.
 
 ## Which release is this?
@@ -137,13 +141,17 @@ the dialog can load cached schedules but does not start network checks.
 Explicit checks reuse a dedicated TVmaze connection pool without Prowlarr
 credentials. Cancellation interrupts a request or retry delay and still
 allows completed lookups to be saved. The queue resolves each target at
-launch and rechecks the active target after a grab.
+launch and rechecks the active target after a grab. [Session submissions](../src/library/up_next.rs)
+survive a rescan. A successful episode grab records concrete coordinates;
+a pack waits for a matched schedule, then resolves once against the owned
+frontier and the local date when its request was claimed.
 
 A [grab batch](../src/tui/grabbing.rs) tracks each confirmed target from
 queued to sending to success or failure. Unclaimed rows finish as not sent;
-a worker interrupted while sending leaves an unknown outcome. On exit the
-terminal is restored before waiting for confirmed work and printing its
-report.
+a worker interrupted while sending leaves an unknown outcome. Progress
+messages update the dialog and status without rebuilding the result table.
+A new successful checkmark invalidates that table. On exit the terminal
+is restored before waiting for confirmed work and printing its report.
 
 ## Resource limits
 

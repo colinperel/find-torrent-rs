@@ -15,6 +15,9 @@ didn't fit; press `f` to open the panel. Exclusions are listed largest first.
 “253 of 589 shown” with 44 folded and 292 excluded means 297 releases made it
 into the table. A badge like `▸7` counts all seven versions, including the one
 shown. Press `z` to compare them or `Enter` to read a full release name.
+If the indexers returned nothing, try another query or change the category
+or indexer. If local filters hid the rows, the empty table suggests which
+ones to change. Leave the field with `Ctrl+G` to use result shortcuts.
 
 **Season sort (fullscreen only).** Press `s` until the filter line says
 `s season`, or choose Season under `f`. Defaults are unchanged. Series and
@@ -39,7 +42,9 @@ but not removed. Switch sorts to stop folding packs.
 with the same title and year. Put the year in parentheses or square brackets;
 plain numbers can be part of a title. This applies within each audio preference
 tier. Other matches remain eligible. A missing year or a leading release group
-can prevent a match. To use quality alone, choose it explicitly. Browse, exact
+can prevent a match. Choosing the displayed sort or kind in the filter
+panel pins it even if it was already selected automatically. Press `0` from
+results to return to your launch settings. Browse, exact
 Up Next episode searches and CLI ranking (including `--grab-top`) are
 unchanged.
 
@@ -48,6 +53,13 @@ unchanged.
 section. Open Other to see checked shows that are caught up, have ended or need
 attention. Use `Space` on either heading to expand or collapse it. A READY row
 shows the next episodes and any older gaps; `i` shows the dates.
+
+A checkmark means Prowlarr accepted the grab, not that a download finished.
+During this session, Up Next also remembers successful grabs from ordinary
+searches, even before you first open it. For a season pack it counts only
+episodes beyond the latest one in your library that had aired by the day
+of submission, using the first matching schedule available. Later airings
+remain eligible. A failed or uncertain grab doesn't count as a success.
 
 ### Quick keys
 
@@ -81,14 +93,22 @@ the results.
 Cancelling a replacement search or dismissing its error restores your previous
 picks, expanded groups, cursor, table position and open details. Picks made
 only in the cancelled search are discarded. If a filter hides a pick, change
-the filter or clear picks with `A` before grabbing.
+the filter or clear picks with `A` before grabbing. When all picks are
+hidden, `d` won't silently switch to the cursor row. You can still press
+`A` from an empty results pane.
 
 ![Review of the picked release with Cancel selected](images/review.png)
 
 **Review before sending.** Press `d` and wait for the question and choices.
 Only then does lowercase `y` or Enter on the confirm button submit. Cancel is
-the default. Typing `dy` together before the screen updates doesn't submit. The
-review flags successful or uncertain submissions from this session, including
+the default. A confirmation key already queued when the question appears
+doesn't submit. Wait for the choices rather than typing `dy` together.
+If an airdate check is in progress, you can cancel but not submit. A new
+answer or a library scan that changes an ownership warning resets focus
+to Cancel. Review the updated warnings for the original picks before
+confirming.
+
+The review flags successful or uncertain submissions from this session, including
 mirrors identified by the same content hash. It still allows an intentional
 repeat. Check Prowlarr history first if delivery was uncertain.
 
@@ -168,16 +188,22 @@ or successful, 1 for a rejected or unknown grab. An interrupt in the
 background does not redraw the screen or restore it a second time.
 Ordinary report output still obeys shell job control: with `stty tostop`
 a background job may have to wait for the foreground to print its report.
-If the caller blocked or ignored SIGINT or SIGTSTP, the app leaves that
-signal alone. A browser launcher starts with the signal mask that
-`trova` inherited.
+SIGTERM and SIGHUP also request an orderly exit. The app restores the
+terminal, finishes confirmed grabs and attempts to report them, then exits
+by signal. An open paste or a partial paste marker can delay shutdown.
+If the caller blocked or ignored SIGINT, SIGTSTP, SIGTERM or SIGHUP, the
+app leaves that signal alone. A browser launcher starts with the signal
+mask that `trova` inherited.
 
 ## Paste and disconnects
 
 In interactive CLI prompts on escape-capable terminals, GNU Readline
-requests bracketed paste; when the terminal honors bracketed paste and wraps
-the paste in start/end markers, pasted newlines do not submit a prompt
-without an explicit Enter typed afterward. On a terminal without escapes
+requests bracketed paste even when color is disabled. When the terminal
+wraps a paste in start/end markers, pasted newlines do not submit a prompt
+without an explicit Enter typed afterward. With separate input and display
+terminals, losing the display ends an idle prompt without accepting an
+answer. An open paste is still read through its closing marker or until
+input is lost. On a terminal without escapes
 (`TERM=dumb` or `TTY_COMPATIBLE=0`), or on an escape-capable terminal that
 does not honor bracketed paste, unmarked pasted lines are indistinguishable
 from typing and can answer prompts or confirm a grab.

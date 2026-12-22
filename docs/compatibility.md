@@ -192,8 +192,11 @@ Fullscreen shortcuts match the decoded key and its modifiers. A decoded
 uppercase `Y`, or a `y` that still carries Shift, does not confirm a grab.
 If the input decoder receives `y` with extra keyboard-protocol metadata
 (such as a press-event field), it can deliver the same unmodified key as
-plain `y`: it confirms, even where the Python TUI reads the sequence as
-text. A multiplexer can also discard a modifier before the app sees it.
+plain `y`: it can confirm after the review is visible, even where the Python
+TUI reads the sequence as text. A multiplexer can also discard a modifier
+before the app sees it. Don't script confirmations by sending keys to the
+TUI. It ignores affirmative input queued before the review was displayed;
+use the [CLI](#unattended-grabs) for automation.
 
 Pointer input acts only on the results table, and only for the left
 button and the wheel; Shift or Ctrl with the wheel does nothing, while

@@ -6,12 +6,13 @@ This checklist does not authorize publishing either.
 
 ## Before publishing source
 
-- While private, keep Issues enabled for the **contact request only**
-  fallback in [SECURITY.md](../SECURITY.md). Confirm a maintainer can
-  receive it. GitHub private vulnerability reporting is only available on
-  public repositories. At the visibility change, an administrator must
-  enable reporting and verify **Security → Report a vulnerability** from
-  a non-maintainer account. Do not send a test report containing private data.
+- Confirm GitHub private vulnerability reporting is enabled and keep Issues
+  open for the **contact request only** fallback in [SECURITY.md](../SECURITY.md).
+  Confirm a maintainer can receive it. On a private fork, GitHub doesn't
+  offer private reporting. If making a repository public, an administrator
+  must enable reporting at the visibility change and verify **Security →
+  Report a vulnerability** from a non-maintainer account. Do not send a
+  test report containing private data.
 - Choose exactly which refs to publish. A clean source archive does not
   clear the history of a branch, and clearing one branch does not clear
   all refs. Do not publish build directories or local state.

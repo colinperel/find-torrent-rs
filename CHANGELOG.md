@@ -14,6 +14,32 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+### 0.3.2 (source only)
+
+- [Try the local demo](README.md#try-it-without-prowlarr) without a server
+  or credentials. First-run messages explain setup and connectivity checks.
+  Empty fullscreen results distinguish an empty reply from local filtering.
+- Grab review keeps the selected targets, waits for pending airdate checks
+  and updates warnings when a schedule or library scan arrives. Wait for the
+  choices before pressing `y`: queued input can't confirm. Clearing hidden
+  picks works even when all results are filtered out.
+- Fullscreen respects explicit sort and kind choices even when they match
+  the current automatic value. Grab progress no longer rebuilds the table
+  on each request.
+- Up Next remembers successful submissions across searches and library
+  rescans in the same session. A pack doesn't cover episodes that air
+  after the day it was submitted.
+- Title matching distinguishes audio layouts from season ranges, recognizes
+  loose episode numbers separated by underscores and avoids counting TV
+  releases as owned movies. Language detection recognizes unpadded episode
+  markers. These corrections can change which rows pass filters, so check
+  listings before using unattended grabs.
+- On Unix, fullscreen restores the terminal and finishes confirmed grabs
+  before exiting on SIGTERM or SIGHUP. CLI prompts retain bracketed paste
+  protection without color and stop on loss of a separate display.
+
+No CLI flag, configuration, JSON schema or exit-code migration is required.
+
 ## 0.3.1 — 2026-12-20
 
 Source-only release. [Build and install from source](README.md#install-from-source).
