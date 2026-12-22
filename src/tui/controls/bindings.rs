@@ -201,6 +201,7 @@ const DROPDOWN: &[Binding] = &[
 ];
 const QUIT: &[Binding] = &[binding!(Char('q'), Run(Effect::Quit); Quit, "q", "quit")];
 const BODY: &[Binding] = &[
+    binding!(Char('A'), Run(Effect::ClearPicks); ClearSelection, "A", "clear picks"),
     binding!(Char('r'), Run(Effect::Retry); Retry, "r", "retry"),
     binding!(Char('d'), Run(Effect::Grab); Grab, "d", "review row"),
     binding!(Char('D'), Run(Effect::GrabLog); ShowGrabLog, "D", "grab log"),
@@ -234,7 +235,6 @@ const RESULTS: &[Binding] = &[
     binding!(Char('z'), Run(Effect::Group); ToggleGroup, "z", "expand"),
     binding!(Char(' '), Run(Effect::Pick); ToggleSelect, "Space", "pick"),
     binding!(Char('a'), Run(Effect::SelectAll); SelectAll, "a", "pick all"),
-    binding!(Char('A'), Run(Effect::ClearPicks); ClearSelection, "A", "clear picks"),
     binding!(Enter, Run(Effect::Details); SelectCursor, "Enter", "details"),
     binding!(Char('c'), Run(Effect::Copy); CopyLink, "c", "copy link"),
     binding!(Char('o'), Run(Effect::Open); OpenInfo, "o", "open"),
@@ -366,9 +366,8 @@ impl Controls {
                 Some("browse")
             }
             Run(effect) => match effect {
-                Effect::Details | Effect::Pick | Effect::SelectAll | Effect::ClearPicks
-                    if !context.real_rows =>
-                {
+                Effect::ClearPicks if !context.has_marks => return None,
+                Effect::Details | Effect::Pick | Effect::SelectAll if !context.real_rows => {
                     return None;
                 }
                 Effect::Group => Some(if context.group_expanded? {

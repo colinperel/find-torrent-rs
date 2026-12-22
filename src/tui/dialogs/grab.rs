@@ -20,6 +20,8 @@ use super::chrome::{Scroll, Sheet, SheetSpec, percent};
 use crate::formatting::{
     ellipsize_middle, shared_target_note, shared_target_omissions, terminal_text,
 };
+use crate::results::{Suspicion, suspicion};
+use crate::search::ScheduleStatus;
 use crate::titles::{MediaKind, duplicate_media_counts};
 use crate::tui::footer::BACK_KEYS;
 use crate::tui::grabbing::{GrabBatch, RepeatGrabs, RowGrab, failure_reason, grab_row_label};
@@ -126,6 +128,14 @@ enum Review {
     Painted(Rect),
 }
 
+#[derive(PartialEq, Eq)]
+enum AirdateCheck {
+    Off,
+    Pending,
+    Unavailable,
+    Checked,
+}
+
 /// The confirm key differs from the opener; focus starts on Cancel.
 /// Only a successful paint of this dialog enables an affirmative answer.
 pub struct ConfirmGrab {
@@ -135,6 +145,7 @@ pub struct ConfirmGrab {
     duplicate_media: Vec<(MediaKind, usize)>,
     same_season: Vec<(crate::titles::SeasonKey, usize)>,
     repeats: RepeatGrabs,
+    airdates: AirdateCheck,
     review: Review,
     focus: ConfirmFocus,
     scroll: Scroll,
@@ -172,10 +183,36 @@ impl ConfirmGrab {
             duplicate_media,
             same_season,
             repeats,
+            airdates: AirdateCheck::Off,
             review: Review::Hidden,
             focus: ConfirmFocus::Cancel,
             scroll: Scroll::default(),
         }
+    }
+
+    /// A lookup can start or finish after the selection was frozen. Check
+    /// those exact targets, even if the new evidence hides them in the table.
+    pub(super) fn update_airdates(&mut self, status: &ScheduleStatus, today: time::Date) -> bool {
+        let check = match status {
+            ScheduleStatus::NotRequested => AirdateCheck::Off,
+            ScheduleStatus::Pending => AirdateCheck::Pending,
+            ScheduleStatus::Failed(_) | ScheduleStatus::NoMatch => AirdateCheck::Unavailable,
+            ScheduleStatus::Available(_) => AirdateCheck::Checked,
+        };
+        // A search generation requests at most one schedule.
+        if self.airdates == check {
+            return false;
+        }
+        self.airdates = check;
+        if let Some(schedule) = status.available() {
+            for row in &mut self.send {
+                row.suspect = suspicion(&row.release, Some(schedule), today);
+            }
+        }
+        self.review = Review::Hidden;
+        self.focus = ConfirmFocus::Cancel;
+        self.scroll = Scroll::default();
+        true
     }
 
     pub(super) fn into_plan(self) -> (Vec<ResultRow>, Vec<(ResultRow, ResultRow)>) {
@@ -190,6 +227,27 @@ impl ConfirmGrab {
     /// The body at `width` cells, as the oracle's `body()`.
     pub fn body(&self, width: usize) -> Vec<Line<'static>> {
         let mut body = Vec::new();
+        if self.airdates == AirdateCheck::Unavailable {
+            body.extend(wrap_text(
+                &Line::styled(
+                    "⚠ Air dates unavailable. Check the episode before grabbing.",
+                    WARNING,
+                ),
+                width,
+            ));
+        } else if self
+            .send
+            .iter()
+            .any(|row| matches!(row.suspect, Some(Suspicion::Unaired(_))))
+        {
+            body.extend(wrap_text(
+                &Line::styled(
+                    "⚠ Selection includes an unaired episode.",
+                    WARNING.patch(BOLD),
+                ),
+                width,
+            ));
+        }
         for (labels, message) in [
             (&self.repeats.unknown, "Previous outcome unknown"),
             (&self.repeats.grabbed, "Already grabbed this session"),
@@ -270,6 +328,11 @@ impl ConfirmGrab {
     /// The button row: `n cancel` then `y grab N`, right-aligned, with the
     /// focused button reversed.
     fn buttons(&self, width: usize) -> Line<'static> {
+        if self.airdates == AirdateCheck::Pending {
+            let mut waiting = key_hints([("n", "cancel")]);
+            waiting.push_span(Span::styled("  checking air dates…", MUTED));
+            return waiting;
+        }
         let count = self.send.len();
         let button = |hint: Line<'static>, focused: bool| {
             let label = line_width(&hint);
@@ -308,7 +371,7 @@ impl ConfirmGrab {
         let buttons = self.buttons(width);
         let fits = buttons.width() <= width && title.width() <= width;
         let sheet = grab_spec(screen, title, vec![buttons]).layout(screen, |w| self.body(w));
-        let visible = fits && sheet.body_rows() > 0;
+        let visible = self.airdates != AirdateCheck::Pending && fits && sheet.body_rows() > 0;
         (sheet, visible)
     }
 
@@ -341,6 +404,9 @@ impl ConfirmGrab {
             }
             (KeyCode::Char('n') | KeyCode::Esc, _) | (KeyCode::Enter, Cancel) => {
                 ConfirmReply::Answer(false)
+            }
+            (KeyCode::Tab | KeyCode::BackTab, _) if self.airdates == AirdateCheck::Pending => {
+                ConfirmReply::Stay
             }
             (KeyCode::Tab, focus) => {
                 self.focus = match focus {

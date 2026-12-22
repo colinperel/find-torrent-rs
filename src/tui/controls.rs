@@ -83,6 +83,7 @@ pub enum CursorMove {
 pub struct Context<'a> {
     pub request: &'a SearchRequest,
     pub real_rows: bool,
+    pub has_marks: bool,
     pub releases: bool,
     pub packs_and_episodes: bool,
     pub foreign_rows: bool,
@@ -108,6 +109,7 @@ impl<'a> Context<'a> {
         Self {
             request,
             real_rows: false,
+            has_marks: false,
             releases: false,
             packs_and_episodes: false,
             foreign_rows: false,

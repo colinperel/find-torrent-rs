@@ -182,6 +182,12 @@ impl App {
         if let Some(status) = &self.status {
             return Some(status.line.clone());
         }
+        if picks.count == 0 && self.results.rows.has_marks() {
+            return Some(Line::styled(
+                "All picks hidden — change filters or press A to clear picks",
+                WARNING,
+            ));
+        }
         if picks.count == 0
             && self.session.request().browse
             && matches!(self.session.state(), SessionState::Loaded(_))
@@ -481,7 +487,6 @@ impl App {
                 }
                 pickable
             }
-            HintAction::ClearSelection => self.results.rows.has_marks(),
             HintAction::SelectAll => chrome.picks.can_select_all,
             // In compact grouped results the query row already advertises /.
             HintAction::FocusQuery

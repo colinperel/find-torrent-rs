@@ -104,7 +104,67 @@ async fn tvmaze_failure_leaves_search_loaded_and_film_never_requests_dates() {
     ] {
         assert!(!show.contains(absent), "{show}");
     }
+    driver.press_char('d');
+    let review = driver.paint();
+    assert!(
+        review.contains("Air dates unavailable") && review.contains("y grab 1"),
+        "{review}"
+    );
+    assert!(!review.contains("fixture-private-body"));
+    driver.press(Enter);
+    assert!(fake.posts().is_empty());
     assert_tvmaze_has_no_key(&fake, 1);
+}
+
+#[tokio::test]
+async fn pending_review_waits_for_the_warning_then_requires_a_new_answer_for_the_same_target() {
+    let fake = FakeProwlarr::start().await;
+    let hold = Gate::new();
+    {
+        let mut state = fake.lock();
+        state.tvmaze_gate = Some(hold.clone());
+        state.search_payloads.insert(
+            "1".into(),
+            json!([{
+                "title":"VisionQuest S01E05 Firewall CAKES", "guid":"reviewed",
+                "indexerId":1, "protocol":"torrent", "seeders":90,
+            }]),
+        );
+        state.search_payloads.insert("2".into(), json!([]));
+        state
+            .tvmaze_shows
+            .insert("VisionQuest".into(), visionquest_show(local_today()));
+    }
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("VisionQuest S01E05")
+        .tvmaze(fake.tvmaze_url())
+        .size(120, 35)
+        .build();
+    landed(&mut driver, "CAKES").await;
+    driver.press_char('d');
+    let pending = driver.paint();
+    assert!(
+        pending.contains("checking air dates") && !pending.contains("y grab"),
+        "{pending}"
+    );
+    driver.press_char('y');
+    assert!(driver.report_text().is_empty());
+    hold.release();
+    // Even after processing a worker reply, unpainted evidence cannot authorize.
+    tokio::time::timeout(Duration::from_secs(5), driver.app.update())
+        .await
+        .unwrap();
+    driver.press_char('y');
+    assert!(driver.report_text().is_empty());
+    let warning = visible(&mut driver, "unaired, airs").await;
+    assert!(
+        warning.contains("CAKES") && warning.contains("y grab 1"),
+        "{warning}"
+    );
+    assert!(fake.posts().is_empty());
+    driver.press_char('y');
+    visible(&mut driver, "1 grabbed").await;
+    assert_eq!(fake.posts(), [post(1, "reviewed")]);
 }
 
 #[tokio::test]

@@ -86,6 +86,17 @@ async fn choosing_the_automatic_sort_explicitly_and_resetting_rerank_without_ref
         screen.find("Beta").unwrap() < screen.find("Alpha").unwrap()
     };
     assert!(english_first(&automatic));
+    // Accepting the already-highlighted quality sort is still an explicit choice.
+    driver.press_char('f');
+    for _ in 0..3 {
+        driver.press(Tab);
+    }
+    driver.press(Enter);
+    driver.press(Enter);
+    driver.press(Esc);
+    assert!(!english_first(&driver.paint()));
+    driver.press_char('0');
+    assert!(english_first(&driver.paint()));
     for _ in 0..4 {
         driver.press_char('s');
     }
@@ -314,6 +325,31 @@ async fn slash_edits_query_but_control_f_filters_title_without_submitting() {
     driver.press(Esc);
     driver.press_char('0');
     assert_shows(&driver.paint(), &["GRP1", "GRP2", "GRP3", "3 of 3"]);
+    assert_eq!(fake.raw_search_calls(), before);
+}
+
+#[tokio::test]
+async fn clear_picks_even_when_a_filter_hides_every_row() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url).query("shared").build();
+    driver.wait_loaded().await;
+    let before = fake.raw_search_calls();
+    driver.press_char(' ');
+    assert_shows(&driver.paint(), &["1 picked"]);
+    driver.press_ctrl('f');
+    driver.paste("missing");
+    assert_shows(&driver.paint(), &["no rows match title"]);
+    driver.press(Esc);
+    assert_shows(&driver.paint(), &["All picks hidden", "A to clear picks"]);
+    driver.press_char('A');
+    assert_shows(&driver.paint(), &["picks cleared"]);
+    driver.press_char('0');
+    let restored = driver.paint();
+    assert_shows(&restored, &["3 of 3"]);
+    assert!(
+        !restored.contains("1 picked") && !restored.contains('▪'),
+        "{restored}"
+    );
     assert_eq!(fake.raw_search_calls(), before);
 }
 
@@ -573,6 +609,27 @@ async fn kind_filter_cycles_from_all_to_packs_and_episodes_with_local_counts() {
         assert_shows(&driver.paint(), &["4 of 4", "S01–03", "S01E05"]);
         assert_eq!(fake.raw_search_calls(), before);
     }
+}
+
+#[tokio::test]
+async fn choosing_the_current_kind_pins_it_across_searches_until_reset() {
+    let fake = FakeProwlarr::start().await;
+    let mut driver = TuiDriver::builder(&fake.url)
+        .query("kindfixture S01")
+        .build();
+    assert_shows(&driver.wait_loaded().await, &["m packs", "3 of 4"]);
+    driver.press_char('f');
+    for _ in 0..4 {
+        driver.press(Tab);
+    }
+    driver.press(Enter);
+    driver.press(Enter);
+    driver.press(Esc);
+    search(&mut driver, "kindfixture");
+    assert_shows(&driver.wait_loaded().await, &["m packs", "3 of 4"]);
+    driver.press_char('0');
+    assert_shows(&driver.paint(), &["4 of 4", "S01E05"]);
+    assert_eq!(fake.search_queries(), ["kindfixture S01", "kindfixture"]);
 }
 
 #[tokio::test]

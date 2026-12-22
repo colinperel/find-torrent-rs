@@ -55,6 +55,7 @@ impl App {
         Context {
             request,
             real_rows: !self.results.rows.is_empty(),
+            has_marks: self.results.rows.has_marks(),
             releases: self.results.rows.outcome().is_some_and(|o| !o.is_empty()),
             packs_and_episodes: self.results.rows.has_packs_and_episodes,
             foreign_rows: self.results.rows.foreign_total > 0,
@@ -442,6 +443,7 @@ impl App {
         let snapshot: Vec<_> = picks.into_iter().cloned().collect();
         self.workflows
             .confirm_grab(&snapshot, &|r| self.results.rows.library_match(r));
+        self.refresh_review();
     }
     pub(super) fn submit_history(&mut self, query: String) {
         match self

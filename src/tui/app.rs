@@ -337,6 +337,16 @@ impl App {
             self.notice = None;
         }
     }
+    // Consult the live generation, not a possibly coalesced table snapshot.
+    fn refresh_review(&mut self) -> bool {
+        let status = match self.session.state() {
+            SessionState::Searching(search) => &search.schedule,
+            SessionState::Loaded(loaded) => &loaded.outcome.status.schedule,
+            _ => return false,
+        };
+        self.workflows
+            .review_airdates(status, self.results.rows.today())
+    }
     fn search_update(&mut self, update: SearchUpdate) -> bool {
         match update {
             SearchUpdate::Progressed => {
@@ -387,10 +397,11 @@ impl App {
         self.chrome_dirty = true;
         match message {
             Message::Search(m) => {
-                return self
-                    .session
-                    .handle(m)
-                    .is_some_and(|u| self.search_update(u));
+                let Some(update) = self.session.handle(m) else {
+                    return false;
+                };
+                let redraw = self.search_update(update);
+                return self.refresh_review() || redraw;
             }
             Message::Workflow(m) => {
                 let effects = self.workflows.apply(m);

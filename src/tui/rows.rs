@@ -196,7 +196,6 @@ impl RowModel {
     }
 
     /// The date the current rows were derived against.
-    #[cfg(test)]
     pub fn today(&self) -> Date {
         self.today
     }

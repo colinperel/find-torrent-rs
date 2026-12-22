@@ -370,10 +370,14 @@ impl Controls {
         let Some(pick) = menu.choices.into_iter().nth(menu.selected) else {
             return Action::Noop;
         };
-        if self
-            .selected_choice(menu.id, filters.live())
-            .is_some_and(|current| current == pick)
-        {
+        // Accepting an automatic value pins it, even if the label is unchanged.
+        let live = filters.live();
+        let automatic = match pick {
+            Choice::Sort(_) => !live.sort_explicit,
+            Choice::Kind(_) => !live.kind_explicit,
+            _ => false,
+        };
+        if !automatic && self.selected_choice(menu.id, live).as_ref() == Some(&pick) {
             return Action::Noop;
         }
         self.apply_choice(pick, filters.live_mut(), request)

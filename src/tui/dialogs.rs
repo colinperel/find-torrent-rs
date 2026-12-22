@@ -318,6 +318,17 @@ impl Workflows {
         self.grabs.confirm(&mut self.modals, picks, library_match);
     }
 
+    pub(super) fn review_airdates(
+        &mut self,
+        schedule: &crate::search::ScheduleStatus,
+        today: Date,
+    ) -> bool {
+        match self.modals.top_mut() {
+            Some(Modal::ConfirmGrab(review)) => review.update_airdates(schedule, today),
+            _ => false,
+        }
+    }
+
     /// `d` while a batch runs: show its progress again.
     pub fn show_progress(&mut self) {
         self.grabs.show_progress(&mut self.modals);
