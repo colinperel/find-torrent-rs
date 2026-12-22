@@ -14,6 +14,8 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+- Homebrew is now the recommended way to install trova on macOS and Linux.
+  Run `brew install colinperel/tap/trova`. Cargo installation remains supported.
 - CLI prompts now exit without accepting an answer if a separate display
   disconnects. An open bracketed paste still waits for its end marker or
   input loss.
