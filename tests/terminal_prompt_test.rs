@@ -404,6 +404,8 @@ const TESTS: &[Test] = &[
     test!(controlling_terminal_aliases_keep_editing),
     #[cfg(target_os = "macos")]
     test!(shared_alias_hangup_is_end_of_input),
+    #[cfg(target_os = "macos")]
+    test!(shared_alias_hangup_after_input_timeout_is_eof),
     test!(losing_the_display_ends_the_prompt_without_an_answer),
     test!(losing_the_display_still_drains_an_open_paste),
     test!(session_state_survives_interrupts_and_end_of_input),
@@ -2034,6 +2036,35 @@ fn shared_alias_hangup_is_end_of_input() {
                 finished.report
             );
         }
+    }
+}
+
+/// A hangup can arrive after the input wait timed out but before the
+/// display check. Hold the fixture and its editor across that interval.
+#[cfg(target_os = "macos")]
+fn shared_alias_hangup_after_input_timeout_is_eof() {
+    use rustix::process::kill_process_group;
+
+    for streams in ["in", "out", "in+out"] {
+        let mut session = spec("session")
+            .var(TTY_ALIAS, streams)
+            .var(BLOCK_ALL, &Signal::HUP.as_raw().to_string())
+            .start();
+        session.wait_for(SELECT, 1);
+        // The fixture called setsid before starting Readline.
+        let group = Pid::from_child(&session.child);
+        kill_process_group(group, Signal::STOP).unwrap();
+        pause(); // Longer than the editor's 250 ms idle wait.
+        session.hang_up();
+        pause(); // Let the output reader drop its copy of the master.
+        kill_process_group(group, Signal::CONT).unwrap();
+        let finished = session.finish();
+        assert!(finished.status.success(), "{:?}", finished.status);
+        assert!(
+            finished.report.starts_with("ANSWER 0 None "),
+            "{streams}: {:?}",
+            finished.report
+        );
     }
 }
 

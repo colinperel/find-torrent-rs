@@ -14,6 +14,10 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
+- CLI prompts now exit without accepting an answer if a separate display
+  disconnects. An open bracketed paste still waits for its end marker or
+  input loss.
+
 ## 0.3.2 — 2026-12-22
 
 Source-only release. [Build and install from source](README.md#install-from-source).

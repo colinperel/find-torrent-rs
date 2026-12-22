@@ -36,9 +36,11 @@ child; the program's state is untouched.
   and waits, so a large answer cannot deadlock it.
 - **Answers.** An answer is sent only after Readline restored the terminal
   and flushed its output without error; a failed write withholds it.
-  The child waits for input, signals and messages from the parent, not
-  for output readiness. A hangup on a separate display therefore need
-  not wake an idle prompt.
+  Outside an open paste the child also watches for display loss, so
+  a separate display hanging up ends an idle prompt with an output
+  error. If input and display hang up together, end of input takes
+  precedence. On macOS the child rechecks input after detecting a
+  hangup on the display, without consuming a queued key.
 - **Pastes.** On terminals with escapes, Readline is asked to bracket
   pastes, and every byte it reads is checked against the terminal's paste
   markers. A line is answered only when the byte that ended it was Enter
@@ -154,7 +156,7 @@ reads the paste to its end.
 From libc: process, signal, terminal, and stream calls (`poll`, `read`,
 `write`, `send`, `close`, `fcntl`, `fstat`, `ioctl`, `sigaction`,
 `pthread_sigmask`, `sigismember`, `sigpending`, `kill`, `raise`, `waitpid`,
-`kqueue` and `kevent` (macOS), `signalfd` (Linux), `proc_pidinfo` (macOS),
+`kqueue`, `kevent` and `select` (macOS), `signalfd` (Linux), `proc_pidinfo` (macOS),
 `tcgetattr`, `tcsetattr`, `tcgetpgrp`, `getpgrp`, `setlocale`, `fflush`,
 `ferror`, `_exit`). The
 `vte` crate parses the terminal's escape sequences for paste tracking.

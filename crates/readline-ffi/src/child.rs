@@ -642,10 +642,17 @@ fn poll_prompt(fds: &mut [libc::pollfd; 4], in_paste: bool, failed: bool) -> io:
                 return Ok(false);
             }
         }
+        // A shared tty can hang up between the input timeout and the
+        // display probe. Recheck quiet input before deciding which end
+        // was lost, without waiting for a key on a separate terminal.
+        let display_lost = failed || fds[3].revents & LOST != 0;
+        if display_lost && fds[0].revents == 0 && !os::select_readable(&mut fds[..1], 0)? {
+            return Ok(false);
+        }
         // Select reports EOF as readability, and poll can report only
-        // POLLIN if a key arrived just before hangup. On display loss,
-        // distinguish shared EOF from queued input without reading a key.
-        if fds[0].revents & libc::POLLIN != 0 && (failed || fds[3].revents & LOST != 0) {
+        // POLLIN if a key arrived just before hangup. Distinguish shared
+        // EOF from queued input without reading a key.
+        if display_lost && fds[0].revents & libc::POLLIN != 0 {
             let mut queued: c_int = 0;
             // SAFETY: FIONREAD writes one int into `queued`.
             if unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &mut queued) } != 0

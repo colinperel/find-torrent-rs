@@ -208,10 +208,10 @@ without an explicit Enter typed afterward. On a terminal without escapes
 honor bracketed paste, unmarked pasted lines are indistinguishable from
 typing and can answer prompts or confirm a grab.
 
-Keep input and display on the same terminal for CLI prompts. If they are
-separate and the display disconnects, an idle prompt can keep waiting for
-input. Cancel with SIGINT (normally Ctrl+C) rather than typing an answer
-blind. During a paste, cancellation waits for the end marker or input loss.
+If a CLI prompt loses a separate display, it restores the input terminal
+and exits without accepting an answer. You don't need to press Enter.
+During a bracketed paste, the prompt waits for the end marker or input
+loss before returning the terminal, even if the display disconnects.
 
 In the fullscreen interface, pastes belong to the interface. When the
 interface quits, stops, or is interrupted, it first reads any paste in
