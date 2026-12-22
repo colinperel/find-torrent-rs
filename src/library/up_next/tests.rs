@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use time::Date;
 
-use super::{CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding};
+use super::{CaughtUp, Ineligible, Issue, Submissions, UpNextGroup, UpNextShow, UpNextStanding};
 use crate::airdates::{Episode, ShowSchedule};
 use crate::library::{Series, UpNextSearchPlan, release_coverage};
 
@@ -157,13 +157,17 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
         "Alpha S03 Complete 1080p WEB-DL",
     ]
     .map(|title| release_coverage(title).expect("coverage"));
-    assert!(!show.record_coverage(&tokens(), &ignored));
+    let mut session = Submissions::default();
+    session.record(&ignored, |_| show.progress());
+    assert!(!show.apply_submissions(&tokens(), &session));
     assert!(show.submitted().is_empty());
 
     let multi = [release_coverage("Alpha S01E02-E03 1080p").expect("coverage")];
-    assert!(show.record_coverage(&tokens(), &multi));
+    session.record(&multi, |_| None);
+    assert!(show.apply_submissions(&tokens(), &session));
+    session.record(&multi, |_| None);
     assert!(
-        !show.record_coverage(&tokens(), &multi),
+        !show.apply_submissions(&tokens(), &session),
         "already submitted"
     );
     assert_eq!(show.submitted(), eps(&[(1, 2), (1, 3)]));
@@ -187,7 +191,8 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
         "Alpha S02 Complete 1080p WEB-DL",
     ]
     .map(|title| release_coverage(title).expect("coverage"));
-    assert!(show.record_coverage(&tokens(), &packs));
+    session.record(&packs, |_| show.progress());
+    assert!(show.apply_submissions(&tokens(), &session));
     assert_eq!(show.standing(), UpNextStanding::Submitted);
     assert!(show.target().is_none() && show.search_plan().is_none());
 
@@ -201,7 +206,7 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
     assert_eq!(show.submitted(), eps(&[(2, 1)]));
     assert_eq!(show.standing(), UpNextStanding::Submitted);
 
-    // A failed lookup drops the schedule and every submission.
+    // A failed lookup drops the projection but not the session's submissions.
     show.record_failure();
     assert_eq!(show.standing(), UpNextStanding::Issue(Issue::LookupFailed));
     assert!(show.submitted().is_empty() && show.progress().is_none());
@@ -211,4 +216,6 @@ fn partial_coverage_keeps_outstanding_ready_until_all_are_submitted() {
         today(),
     );
     assert_eq!(show.standing(), UpNextStanding::Ready);
+    assert!(show.apply_submissions(&tokens(), &session));
+    assert_eq!(show.standing(), UpNextStanding::Submitted);
 }

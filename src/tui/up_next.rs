@@ -31,7 +31,7 @@ use crate::formatting::{
     format_episode_ranges, format_ready_summary, measure_cells, terminal_text,
 };
 use crate::library::up_next::{
-    CaughtUp, Ineligible, Issue, UpNextGroup, UpNextShow, UpNextStanding,
+    CaughtUp, Ineligible, Issue, Submissions, UpNextGroup, UpNextShow, UpNextStanding,
 };
 use crate::library::{LibraryScan, ReleaseCoverage, Series, UpNextSearchPlan};
 use crate::models::Magnitude;
@@ -165,9 +165,9 @@ impl ShowRow {
         }
     }
 
-    fn mark_grabbed(&mut self, coverages: &[ReleaseCoverage]) -> bool {
-        if !self.show.record_coverage(&self.tokens, coverages) {
-            return false;
+    fn apply_submissions(&mut self, submissions: &Submissions) {
+        if !self.show.apply_submissions(&self.tokens, submissions) {
+            return;
         }
         if self.show.target().is_some() {
             // Outstanding ready episodes remain: clear any stale search outcome
@@ -177,7 +177,6 @@ impl ShowRow {
         if self.outcome.is_none() {
             self.refresh_note();
         }
-        true
     }
 
     /// A lookup answered; the previous search outcome no longer applies.
@@ -359,9 +358,9 @@ impl UpNextLibrary {
             .count()
     }
 
-    fn mark_grabbed(&mut self, coverages: &[ReleaseCoverage]) {
+    fn apply_submissions(&mut self, submissions: &Submissions) {
         for row in &mut self.rows {
-            row.mark_grabbed(coverages);
+            row.apply_submissions(submissions);
         }
     }
 
@@ -540,6 +539,7 @@ pub(crate) enum UpNextReply {
 /// Up Next's dependencies and session cache, owned by the workflows.
 pub(crate) struct UpNextHost {
     cache: Option<UpNextLibrary>,
+    submissions: Submissions,
     client: ProwlarrClient,
     limit: Magnitude,
     checks: Option<Checks>,
@@ -560,6 +560,7 @@ impl UpNextHost {
     ) -> Self {
         Self {
             cache: None,
+            submissions: Submissions::default(),
             client,
             limit,
             checks: tvmaze_url
@@ -595,16 +596,21 @@ impl UpNextHost {
         open: Option<&mut UpNext>,
         coverages: &[ReleaseCoverage],
     ) {
+        let library = open.as_deref().map(|u| &u.library).or(self.cache.as_ref());
+        self.submissions.record(coverages, |tokens| {
+            let row = library?.rows.iter().find(|row| row.tokens == tokens)?;
+            row.show.progress()
+        });
         if let Some(up_next) = open {
             let prefer = up_next.highlighted_item();
-            up_next.library.mark_grabbed(coverages);
+            up_next.library.apply_submissions(&self.submissions);
             if up_next.queue.retarget(&up_next.library) {
                 up_next.progressed();
             }
             up_next.sync_highlight(prefer);
         }
         if let Some(cached) = &mut self.cache {
-            cached.mark_grabbed(coverages);
+            cached.apply_submissions(&self.submissions);
         }
     }
 
@@ -724,7 +730,7 @@ impl UpNextHost {
                     && up_next.check.loading()
                 {
                     let request = std::mem::replace(&mut up_next.check, CheckState::Idle);
-                    up_next.hydrated(rows);
+                    up_next.hydrated(rows, &self.submissions);
                     if let CheckState::CheckAfterLoad { force } = request {
                         self.check(up_next, force);
                     }
@@ -751,7 +757,7 @@ impl UpNextHost {
                 total,
             } => {
                 if let Some(up_next) = up_next.filter(|u| u.check.id() == Some(check)) {
-                    up_next.checked(row, result, n, total);
+                    up_next.checked(row, result, n, total, &self.submissions);
                 }
             }
             UpNextMsg::RateLimited {
@@ -904,7 +910,7 @@ impl UpNext {
         }
     }
 
-    fn hydrated(&mut self, mut rows: BTreeMap<Vec<String>, ShowRow>) {
+    fn hydrated(&mut self, mut rows: BTreeMap<Vec<String>, ShowRow>, submissions: &Submissions) {
         let loaded = rows.len();
         if loaded == 0 {
             return;
@@ -913,6 +919,7 @@ impl UpNext {
         for row in &mut self.library.rows {
             if let Some(cached) = rows.remove(&row.tokens) {
                 *row = cached;
+                row.apply_submissions(submissions);
             }
         }
         self.library.checked_any = true;
@@ -929,11 +936,13 @@ impl UpNext {
         result: Result<Option<ShowSchedule>, AirdatesError>,
         n: usize,
         total: usize,
+        submissions: &Submissions,
     ) {
         let previous = self.highlighted_item();
         match result {
             Ok(schedule) => {
                 self.library.record_schedule(index, schedule);
+                self.library.rows[index].apply_submissions(submissions);
                 self.library.checked_any = true;
             }
             Err(error) => {

@@ -850,6 +850,47 @@ async fn disk_cache_hydrates_new_session_and_shift_r_forces_refresh() {
 }
 
 #[tokio::test]
+async fn grabs_while_loading_apply_to_fresh_cache_hits_before_search() {
+    let fake = Fake::start().await;
+    let (root, library) = catalog(&fake);
+    let path = root.path().join("cache.json");
+    let mut first = Harness::with_cache(&fake, true, Some(path.clone()), 100, 30);
+    first
+        .workflows
+        .open_up_next(Some(&library), false, today(), None);
+    first.press(&[ch('r')]);
+    first.until(|h| !dialog(h).busy()).await;
+    let requests = tvmaze_requests(&fake);
+
+    let mut h = Harness::with_cache(&fake, true, Some(path), 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    // Finish the grab before delivering the worker's cached rows. Only Alpha's
+    // E04 is ready; a pack with no resolved schedule must not claim Bravo.
+    h.workflows.mark_up_next_grabbed(&[
+        crate::library::release_coverage("Alpha S01E02-E04").unwrap(),
+        crate::library::release_coverage("Bravo S01 Complete").unwrap(),
+    ]);
+    h.step().await;
+    assert!(!dialog(&h).busy());
+    assert_eq!(tvmaze_requests(&fake), requests);
+    let loaded = h.text();
+    assert!(
+        loaded.contains("✓ Alpha") && loaded.contains("submitted S01E04"),
+        "{loaded}"
+    );
+    assert_eq!(
+        h.workflows
+            .up_next_ready_count(Some(&library), today(), None),
+        Some(1)
+    );
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(fake.search_queries(), ["Bravo S01E04"]);
+}
+
+#[tokio::test]
 async fn closing_or_cancelling_while_hydrating_cannot_trigger_a_late_check() {
     let fake = Fake::start().await;
     let (root, library) = catalog(&fake);
@@ -983,6 +1024,44 @@ async fn grabbed_show_survives_unchanged_refresh_and_skips_ready_queue() {
     second.press(&[ch('a')]);
     second.settle().await;
     assert_eq!(fake.search_queries().len(), before_second_a);
+}
+
+#[tokio::test]
+async fn session_submissions_survive_failed_refresh_and_rescan_without_claiming_future_episodes() {
+    let fake = Fake::start().await;
+    let (root, library) = catalog(&fake);
+    let mut h = Harness::new(&fake, true, 100, 30);
+    h.workflows
+        .open_up_next(Some(&library), false, today(), None);
+    h.press(&[ch('r')]);
+    // The check has started but no schedule reply has landed yet.
+    h.workflows
+        .mark_up_next_grabbed(&[crate::library::release_coverage("Alpha S01E04").unwrap()]);
+    h.until(|h| !checking(h)).await;
+    assert!(h.text().contains("✓ Alpha"));
+    h.workflows
+        .mark_up_next_grabbed(&[crate::library::release_coverage("Bravo S01 Complete").unwrap()]);
+    assert!(h.text().contains("✓ Bravo"));
+
+    fake.state().tvmaze_status = 500;
+    h.press(&[ch('R')]);
+    h.until(|h| !checking(h)).await;
+    assert!(h.text().contains("HTTP 500"));
+    fake.state().tvmaze_status = 200;
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    assert!(h.text().contains("✓ Alpha"));
+
+    h.press(&[key(KeyCode::Esc)]);
+    fake.state().tvmaze_catalog[1]["_embedded"]["episodes"][4]["airdate"] = json!("2026-10-30");
+    let rescanned = rescan(&root);
+    h.workflows
+        .open_up_next(Some(&rescanned), false, today(), None);
+    h.press(&[ch('r')]);
+    h.until(|h| !checking(h)).await;
+    h.press(&[ch('a')]);
+    h.until(|h| !dialog(h).busy()).await;
+    assert_eq!(fake.search_queries(), ["Bravo S01E05"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

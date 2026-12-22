@@ -715,10 +715,7 @@ async fn up_next_grab_attribution_distinguishes_failed_partial_and_season_pack_g
     );
 }
 
-#[tokio::test]
-async fn pending_grab_completing_during_up_next_search_cancels_stale_exact_search_and_keeps_queue()
-{
-    let fake = FakeProwlarr::start().await;
+async fn ordinary_episode_results(fake: &FakeProwlarr) -> (TempDir, TuiDriver) {
     let root = tempfile::tempdir().unwrap();
     make_library(root.path());
     episodes(root.path(), "Alpha", &["S01E01"]);
@@ -766,10 +763,42 @@ async fn pending_grab_completing_during_up_next_search_cancels_stale_exact_searc
         .build();
     visible(&mut driver, "library index ready").await;
 
-    // Start an ordinary search for Alpha S01E02, then confirm a grab held by grab_gate.
     driver.type_text("Alpha S01E02");
     driver.press(Enter);
     visible(&mut driver, "Alpha S01E02 ENG").await;
+    (root, driver)
+}
+
+#[tokio::test]
+async fn up_next_first_check_skips_only_successful_ordinary_episode_grabs() {
+    let fake = FakeProwlarr::start().await;
+    let (_root, mut driver) = ordinary_episode_results(&fake).await;
+    fake.lock().fail_grab_guids.insert("a3".into());
+    fake.lock().lost_grab_guids.insert("b2".into());
+    driver.press_char('a');
+    driver.confirm_grab();
+    visible(&mut driver, "Grab complete with failures").await;
+    assert_eq!(fake.posts().len(), 3);
+    driver.press(Esc);
+
+    // All three POSTs finished before Up Next had any rows or schedules.
+    driver.press_ctrl('n');
+    driver.press_char('r');
+    let checked = visible(&mut driver, "Schedule check complete").await;
+    assert!(checked.contains("submitted S01E02"), "{checked}");
+    driver.press_char('a');
+    visible(&mut driver, "Search complete").await;
+    assert_eq!(
+        fake.search_queries(),
+        ["Alpha S01E02", "Alpha S01E03", "Bravo S01E02"]
+    );
+}
+
+#[tokio::test]
+async fn pending_grab_completing_during_up_next_search_cancels_stale_exact_search_and_keeps_queue()
+{
+    let fake = FakeProwlarr::start().await;
+    let (_root, mut driver) = ordinary_episode_results(&fake).await;
     let grab_hold = Gate::new();
     fake.lock().grab_gate = Some(grab_hold.clone());
     driver.confirm_grab();
