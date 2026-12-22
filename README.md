@@ -10,7 +10,28 @@ Prowlarr. For scripts, pipe the ranked results as JSON.
 
 [Try the local demo](#try-it-without-prowlarr) · [Connect to Prowlarr](#quick-start) · [CLI and JSON](#cli) · [Fullscreen keys](docs/terminal.md#fullscreen-controls)
 
-## Install from source
+## Install
+
+### Homebrew (recommended)
+
+On macOS or Linux with [Homebrew](https://brew.sh/):
+
+```sh
+brew install colinperel/tap/trova
+trova --version
+```
+
+Homebrew installs the dependencies and builds trova from source. The first
+build can take a few minutes. To upgrade:
+
+```sh
+brew update
+brew upgrade colinperel/tap/trova
+```
+
+### Install from source
+
+If you prefer Cargo, build from a checkout instead.
 
 On Linux or macOS, install stable Rust **1.99+** and **GNU Readline 8.1–8.x**
 (headers and shared library). On Debian/Ubuntu use
@@ -31,8 +52,8 @@ If the shell can't find `trova`, add Cargo's bin directory (usually
 
 ## Try it without Prowlarr
 
-From the checkout, use Python 3.9+ to run the installed program against a
-fictional catalog:
+From a [source checkout](#install-from-source), use Python 3.9+ to run the
+installed program against a fictional catalog:
 
 ```sh
 python3 -I scripts/demo.py

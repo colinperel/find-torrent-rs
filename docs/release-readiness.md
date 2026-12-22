@@ -59,6 +59,16 @@ This checklist does not authorize publishing either.
   until they expire) so changing visibility does not expose linked
   binaries without separate authorization.
 
+## After publishing a source release
+
+- Confirm the published tag points to the reviewed commit. Verify the tag
+  archive against that commit and compute `shasum -a 256 <archive>`.
+- Manually update `url` and `sha256` together in the
+  [tap's `Formula/trova.rb`](https://github.com/colinperel/homebrew-tap/blob/main/Formula/trova.rb).
+  Before merging, follow the [tap checks](https://github.com/colinperel/homebrew-tap#maintaining-the-tap)
+  on macOS and Linux: check style and audit, install from source, run
+  `brew test colinperel/tap/trova` and verify linkage to Homebrew Readline.
+
 ## Additional requirements for binaries
 
 Follow the [native candidate instructions](binaries.md) on the exact
