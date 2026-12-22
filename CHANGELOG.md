@@ -14,7 +14,9 @@ Rust library internals are not stable automation interfaces.
 
 ## Unreleased
 
-### 0.3.2 (source only)
+## 0.3.2 — 2026-12-22
+
+Source-only release. [Build and install from source](README.md#install-from-source).
 
 - [Try the local demo](README.md#try-it-without-prowlarr) without a server
   or credentials. First-run messages explain setup and connectivity checks.
