@@ -170,8 +170,7 @@ impl TerminalEnv {
             .and_then(|v| v.parse().ok())
     }
 
-    /// Whether a stream accepts escape sequences, honoring the
-    /// `TTY_COMPATIBLE` and `FORCE_COLOR` overrides.
+    /// Rich's escape policy for rendering a listing or a prompt.
     fn escapes(&self, is_tty: bool) -> bool {
         match self.var("TTY_COMPATIBLE") {
             Some("0") => return false,
@@ -184,17 +183,19 @@ impl TerminalEnv {
         }
     }
 
-    fn dumb(&self, is_tty: bool) -> bool {
-        self.escapes(is_tty)
-            && self.var("TERM").is_some_and(|t| {
-                t.eq_ignore_ascii_case("dumb") || t.eq_ignore_ascii_case("unknown")
-            })
+    fn dumb_term(&self) -> bool {
+        self.var("TERM")
+            .is_some_and(|t| t.eq_ignore_ascii_case("dumb") || t.eq_ignore_ascii_case("unknown"))
     }
 
-    /// Whether a stream is a terminal that takes escape sequences: they are
-    /// on and the terminal is not dumb. Color preferences do not change it.
     fn capable(&self, is_tty: bool) -> bool {
-        self.escapes(is_tty) && !self.dumb(is_tty)
+        self.escapes(is_tty) && !self.dumb_term()
+    }
+
+    /// Readline uses escapes to request bracketed paste, independently
+    /// of styling. An empty FORCE_COLOR disables styling, not paste safety.
+    fn editor_escapes(&self) -> bool {
+        self.stdout_tty && self.var("TTY_COMPATIBLE") != Some("0") && !self.dumb_term()
     }
 
     fn ansi(&self, is_tty: bool, no_color: bool) -> Ansi {
@@ -213,7 +214,7 @@ impl TerminalEnv {
         match self.var("TTY_INTERACTIVE") {
             Some("0") => false,
             Some("1") => true,
-            _ => self.escapes(is_tty) && !self.dumb(is_tty),
+            _ => self.capable(is_tty),
         }
     }
 
@@ -228,7 +229,7 @@ impl TerminalEnv {
         };
         match fixed {
             Some(width) if self.number("LINES").is_some() => Some(width),
-            _ if self.dumb(is_tty) => Some(80),
+            _ if self.escapes(is_tty) && self.dumb_term() => Some(80),
             fixed => fixed,
         }
     }
@@ -319,7 +320,7 @@ impl TerminalUi {
             err: Mutex::new(err),
             editing: Terminal {
                 name: env.var("TERM").map(str::to_owned),
-                escapes: env.capable(env.stdout_tty),
+                escapes: env.editor_escapes(),
             },
         }
     }

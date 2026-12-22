@@ -203,13 +203,15 @@ mask that `trova` inherited.
 In interactive CLI prompts on escape-capable terminals, GNU Readline
 requests bracketed paste even when color is disabled. When the terminal
 wraps a paste in start/end markers, pasted newlines do not submit a prompt
-without an explicit Enter typed afterward. With separate input and display
-terminals, losing the display ends an idle prompt without accepting an
-answer. An open paste is still read through its closing marker or until
-input is lost. On a terminal without escapes
-(`TERM=dumb` or `TTY_COMPATIBLE=0`), or on an escape-capable terminal that
-does not honor bracketed paste, unmarked pasted lines are indistinguishable
-from typing and can answer prompts or confirm a grab.
+without an explicit Enter typed afterward. On a terminal without escapes
+(`TERM=dumb`, `TERM=unknown` or `TTY_COMPATIBLE=0`), or one that doesn't
+honor bracketed paste, unmarked pasted lines are indistinguishable from
+typing and can answer prompts or confirm a grab.
+
+Keep input and display on the same terminal for CLI prompts. If they are
+separate and the display disconnects, an idle prompt can keep waiting for
+input. Cancel with SIGINT (normally Ctrl+C) rather than typing an answer
+blind. During a paste, cancellation waits for the end marker or input loss.
 
 In the fullscreen interface, pastes belong to the interface. When the
 interface quits, stops, or is interrupted, it first reads any paste in

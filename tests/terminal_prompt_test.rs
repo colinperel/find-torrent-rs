@@ -1024,11 +1024,13 @@ fn multibyte_input_edits_by_character() {
 
 fn prompts_are_styled_like_the_reference() {
     const STYLED: &str = "\x1b[1mSelect releases to grab\x1b[0m\x1b[1;2m (1-5, ranges or 'all'; Enter or q exits): \x1b[0m";
-    for (vars, styled) in [
-        (&[("TERM", "xterm")][..], true),
-        (&[("TERM", "xterm"), ("NO_COLOR", "1")], true),
-        (&[("TERM", "xterm"), ("TTY_COMPATIBLE", "0")], false),
-        (&[("TERM", "dumb")], false),
+    for (vars, styled, editor_escapes) in [
+        (&[("TERM", "xterm")][..], true, true),
+        (&[("TERM", "xterm"), ("NO_COLOR", "1")], true, true),
+        (&[("FORCE_COLOR", "")], false, true),
+        (&[("TTY_COMPATIBLE", "1"), ("FORCE_COLOR", "")], true, true),
+        (&[("TERM", "xterm"), ("TTY_COMPATIBLE", "0")], false, false),
+        (&[("TERM", "dumb")], false, false),
     ] {
         let mut session = spec("prompts").vars(vars).start();
         session.answer(SELECT, 1, "\x04");
@@ -1043,6 +1045,14 @@ fn prompts_are_styled_like_the_reference() {
             finished.output
         );
         if !styled {
+            assert!(finished.output.contains("Select releases to grab (1-5,"));
+        }
+        assert_eq!(
+            finished.output.contains("\x1b[?2004h"),
+            editor_escapes,
+            "{vars:?}"
+        );
+        if !editor_escapes {
             assert!(
                 !finished.output.contains('\x1b'),
                 "{vars:?}: {:?}",
@@ -1168,6 +1178,11 @@ fn color_settings_keep_paste_protection() {
             spec("grab").var(NO_COLOR_FLAG, "1").var("NO_COLOR", "1"),
         ),
         ("no TERM", spec("grab").unset("TERM")),
+        ("empty FORCE_COLOR", spec("grab").var("FORCE_COLOR", "")),
+        (
+            "NO_COLOR with empty FORCE_COLOR",
+            spec("grab").vars(&[("NO_COLOR", "1"), ("FORCE_COLOR", "")]),
+        ),
     ];
     for (what, spec) in cases {
         paste_selection_and_yes(spec, what);
@@ -1251,6 +1266,7 @@ fn a_paste_read_as_keys_never_answers() {
 fn pastes_on_terminals_without_escapes_are_typing() {
     for spec in [
         spec("grab").var("TERM", "dumb"),
+        spec("grab").vars(&[("TERM", "unknown"), ("FORCE_COLOR", "")]),
         spec("grab").var("TTY_COMPATIBLE", "0"),
     ] {
         let mut session = spec.start();

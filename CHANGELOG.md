@@ -35,8 +35,8 @@ Rust library internals are not stable automation interfaces.
   markers. These corrections can change which rows pass filters, so check
   listings before using unattended grabs.
 - On Unix, fullscreen restores the terminal and finishes confirmed grabs
-  before exiting on SIGTERM or SIGHUP. CLI prompts retain bracketed paste
-  protection without color and stop on loss of a separate display.
+  before exiting on SIGTERM or SIGHUP. CLI prompts now request bracketed
+  paste even with an empty `FORCE_COLOR` on compatible terminals.
 
 No CLI flag, configuration, JSON schema or exit-code migration is required.
 

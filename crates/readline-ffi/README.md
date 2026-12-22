@@ -36,10 +36,9 @@ child; the program's state is untouched.
   and waits, so a large answer cannot deadlock it.
 - **Answers.** An answer is sent only after Readline restored the terminal
   and flushed its output without error; a failed write withholds it.
-  If input and display are different terminals, a display hangup ends an
-  idle prompt even without another keystroke. During a paste, the child
-  finishes reading through the end marker or input loss before returning
-  without an answer.
+  The child waits for input, signals and messages from the parent, not
+  for output readiness. A hangup on a separate display therefore need
+  not wake an idle prompt.
 - **Pastes.** On terminals with escapes, Readline is asked to bracket
   pastes, and every byte it reads is checked against the terminal's paste
   markers. A line is answered only when the byte that ended it was Enter
