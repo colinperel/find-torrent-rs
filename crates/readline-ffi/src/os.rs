@@ -420,6 +420,47 @@ pub(crate) fn poll_for(fds: &mut [libc::pollfd], timeout_ms: c_int) -> io::Resul
     }
 }
 
+/// Read-only `poll_for` fallback for a macOS controlling-terminal alias.
+#[cfg(target_os = "macos")]
+pub(crate) fn select_readable(fds: &mut [libc::pollfd], timeout_ms: c_int) -> io::Result<bool> {
+    // SAFETY: an all-zero fd_set is empty.
+    let mut read: libc::fd_set = unsafe { MaybeUninit::zeroed().assume_init() };
+    let mut nfds = 0;
+    for entry in fds.iter() {
+        if entry.fd.cast_unsigned() as usize >= libc::FD_SETSIZE {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        // SAFETY: the descriptor is in range and the set is writable.
+        unsafe { libc::FD_SET(entry.fd, &mut read) };
+        nfds = nfds.max(entry.fd + 1);
+    }
+    let mut timeout = libc::timeval {
+        tv_sec: (timeout_ms / 1000).into(),
+        tv_usec: (timeout_ms % 1000) * 1000,
+    };
+    let wait = if timeout_ms < 0 {
+        ptr::null_mut()
+    } else {
+        &mut timeout
+    };
+    // SAFETY: read includes only descriptors below nfds, the other sets
+    // are null, and wait is null or points at a writable timeval.
+    if unsafe { libc::select(nfds, &mut read, ptr::null_mut(), ptr::null_mut(), wait) } < 0 {
+        let error = io::Error::last_os_error();
+        return if error.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(error)
+        };
+    }
+    for entry in fds {
+        // SAFETY: the same range-checked descriptor and valid set.
+        let ready = unsafe { libc::FD_ISSET(entry.fd, &read) };
+        entry.revents = if ready { libc::POLLIN } else { 0 };
+    }
+    Ok(true)
+}
+
 pub(crate) fn pollfd(fd: c_int) -> libc::pollfd {
     libc::pollfd {
         fd,

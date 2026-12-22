@@ -533,15 +533,7 @@ impl State {
             // for the next reader. Watch it again once the paste ends.
             let in_paste = self.in_paste();
             let failed = !in_paste && output_failed();
-            let (watched, timeout) = if in_paste {
-                (3, -1)
-            } else if failed {
-                // Still check for EOF on a shared terminal.
-                (4, 0)
-            } else {
-                (4, DISPLAY_WAIT_MS)
-            };
-            match os::poll_for(&mut fds[..watched], timeout) {
+            match poll_prompt(&mut fds, in_paste, failed) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(_) => self.lose_terminal(Message::EndOfInput),
@@ -606,6 +598,64 @@ impl State {
             self.account(byte);
         }
     }
+}
+
+/// Watch input, the program, the signal wake-up, and (outside pastes)
+/// the display. On output failure still check for EOF on a shared tty.
+fn poll_prompt(fds: &mut [libc::pollfd; 4], in_paste: bool, failed: bool) -> io::Result<bool> {
+    let (watched, timeout) = if in_paste {
+        (3, -1)
+    } else if failed {
+        (4, 0)
+    } else {
+        (4, DISPLAY_WAIT_MS)
+    };
+    if !os::poll_for(&mut fds[..watched], timeout)? {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // macOS poll reports POLLNVAL even on a live /dev/tty. Select
+        // understands the input alias and still wakes for relays and
+        // signals. Check the display again before consuming any input.
+        let input_alias = fds[0].revents & libc::POLLNVAL != 0;
+        let display_alias = fds[3].revents & libc::POLLNVAL != 0;
+        if input_alias {
+            if !os::select_readable(&mut fds[..3], timeout)? {
+                return Ok(false);
+            }
+            if !in_paste && !display_alias && !os::poll_for(&mut fds[3..], 0)? {
+                return Ok(false);
+            }
+        } else if display_alias && !os::poll_for(&mut fds[..3], timeout)? {
+            // Leave the unsupported display out of the blocking wait
+            // rather than spinning on POLLNVAL.
+            return Ok(false);
+        }
+        if display_alias {
+            // A zero-byte write detects a hangup on the alias even when
+            // isatty and TIOCGWINSZ still succeed after the master closes.
+            // SAFETY: no bytes are read from the static buffer.
+            if unsafe { libc::write(libc::STDOUT_FILENO, b"".as_ptr().cast(), 0) } == 0 {
+                fds[3].revents &= !libc::POLLNVAL;
+            } else if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+        }
+        // Select reports EOF as readability, and poll can report only
+        // POLLIN if a key arrived just before hangup. On display loss,
+        // distinguish shared EOF from queued input without reading a key.
+        if fds[0].revents & libc::POLLIN != 0 && (failed || fds[3].revents & LOST != 0) {
+            let mut queued: c_int = 0;
+            // SAFETY: FIONREAD writes one int into `queued`.
+            if unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &mut queued) } != 0
+                || queued == 0
+            {
+                fds[0].revents |= libc::POLLHUP;
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Readline's own cleanup for `signal`: echo it, move below the line,

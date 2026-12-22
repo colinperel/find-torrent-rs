@@ -35,6 +35,8 @@ use trova::terminal::{ConfirmationAction, Terminal, TerminalUi, install_line_edi
 const CHILD: &str = "TROVA_PROMPT_CHILD";
 const REPORT: &str = "TROVA_PROMPT_REPORT";
 const CTTY: &str = "TROVA_PROMPT_CTTY";
+#[cfg(target_os = "macos")]
+const TTY_ALIAS: &str = "TROVA_PROMPT_TTY_ALIAS";
 const ASKS: &str = "TROVA_PROMPT_ASKS";
 const NO_COLOR_FLAG: &str = "TROVA_PROMPT_NO_COLOR_FLAG";
 /// Signal numbers, comma-separated, blocked on every thread.
@@ -84,6 +86,17 @@ fn main() -> ExitCode {
 /// after `grab`; `UNBLOCK_AFTER` unblocks at the end.
 fn fixture(mode: &str) -> ! {
     take_controlling_terminal();
+    // Only after the synthetic slave has become our controlling terminal.
+    #[cfg(target_os = "macos")]
+    if let Ok(streams) = std::env::var(TTY_ALIAS) {
+        if streams.contains("in") {
+            nix::unistd::dup2_stdin(File::open("/dev/tty").unwrap()).unwrap();
+        }
+        if streams.contains("out") {
+            let output = File::options().write(true).open("/dev/tty").unwrap();
+            nix::unistd::dup2_stdout(output).unwrap();
+        }
+    }
     if mode == "job" {
         run_job();
         std::process::exit(0);
@@ -317,6 +330,8 @@ fn take_controlling_terminal() {
     match std::env::var(CTTY).unwrap().as_str() {
         "none" => {}
         "slave" => rustix::process::ioctl_tiocsctty(std::io::stdin()).unwrap(),
+        #[cfg(target_os = "macos")]
+        "display" => rustix::process::ioctl_tiocsctty(std::io::stdout()).unwrap(),
         path => {
             let tty = File::options().read(true).write(true).open(path).unwrap();
             rustix::process::ioctl_tiocsctty(&tty).unwrap();
@@ -385,6 +400,10 @@ const TESTS: &[Test] = &[
     test!(signals_act_on_the_prompt_through_the_program_alone),
     test!(paste_marking_is_turned_off_whatever_the_modes),
     test!(signal_masks_do_not_strand_the_prompt),
+    #[cfg(target_os = "macos")]
+    test!(controlling_terminal_aliases_keep_editing),
+    #[cfg(target_os = "macos")]
+    test!(shared_alias_hangup_is_end_of_input),
     test!(losing_the_display_ends_the_prompt_without_an_answer),
     test!(losing_the_display_still_drains_an_open_paste),
     test!(session_state_survives_interrupts_and_end_of_input),
@@ -1953,6 +1972,69 @@ fn signal_masks_do_not_strand_the_prompt() {
     let mut session = spec("session").var(BLOCK_ALL, &chld).start();
     session.answer(SELECT, 1, "4\r");
     session.finish().expect(r#"ANSWER 0 Some("4") cooked"#);
+}
+
+/// macOS reports POLLNVAL on a live `/dev/tty`, unlike its PTY slave.
+/// Neither stream using the alias should end the prompt or block signals.
+#[cfg(target_os = "macos")]
+fn controlling_terminal_aliases_keep_editing() {
+    for streams in ["in", "out", "in+out"] {
+        let mut session = spec("session").var(TTY_ALIAS, streams).asks(3).start();
+        session.answer(SELECT, 1, &format!("{PASTE_START}12{PASTE_END}{LEFT}3\r"));
+        session.answer(SELECT, 2, "\x04");
+        session.wait_for(SELECT, 3);
+        session.signal(Signal::INT);
+        let finished = session.finish();
+        finished.expect(r#"ANSWER 0 Some("132") cooked"#);
+        finished.expect("ANSWER 1 None cooked");
+        finished.expect("ANSWER 2 Err(Interrupted) cooked");
+    }
+
+    // Either stream can be the alias when the display is separate. Block
+    // SIGHUP so even a controlling display must be noticed by the child.
+    for (alias, controlling) in [("in", "slave"), ("out", "display")] {
+        for moment in [Moment::Idle, Moment::Pasting] {
+            let mut session = spec("session")
+                .var(TTY_ALIAS, alias)
+                .var(CTTY, controlling)
+                .var(BLOCK_ALL, &Signal::HUP.as_raw().to_string())
+                .output_columns(100)
+                .start();
+            reach(&mut session, moment);
+            session.hang_up_output();
+            if matches!(moment, Moment::Pasting) {
+                pause();
+                assert!(!session.restored());
+                // A real Enter queued behind the paste must not submit
+                // the otherwise valid selection after display loss.
+                session.send(&format!("{PASTE_END}\r"));
+            }
+            session.finish().expect("ANSWER 0 Err(Other) cooked");
+        }
+    }
+}
+
+/// The input alias reports EOF as readability. On a shared hangup that
+/// still takes precedence over the simultaneous display failure.
+#[cfg(target_os = "macos")]
+fn shared_alias_hangup_is_end_of_input() {
+    for streams in ["in", "in+out", "out"] {
+        for moment in MOMENTS {
+            let mut session = spec("session")
+                .var(TTY_ALIAS, streams)
+                .var(BLOCK_ALL, &Signal::HUP.as_raw().to_string())
+                .start();
+            reach(&mut session, moment);
+            session.hang_up();
+            let finished = session.finish();
+            assert!(finished.status.success(), "{:?}", finished.status);
+            assert!(
+                finished.report.starts_with("ANSWER 0 None "),
+                "{streams} {moment:?}: {:?}",
+                finished.report
+            );
+        }
+    }
 }
 
 /// With input still connected, losing just the display restores the
