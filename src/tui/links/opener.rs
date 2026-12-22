@@ -4,8 +4,8 @@
 //! Each candidate is the `open` crate's own command (its launchers, their
 //! order, and its option-safe arguments), started with `posix_spawn` so
 //! the launcher gets the mask the program had before the fullscreen owner
-//! blocked SIGTSTP and SIGINT; `std::process::Command` would pass that
-//! block on. No handler is installed, so the launcher's dispositions are
+//! blocked SIGTSTP, SIGINT, SIGTERM and SIGHUP. `std::process::Command` would
+//! pass the block on. No handler is installed, so the launcher's dispositions are
 //! the program's. The policy is `open::that_detached`'s (open 5.4): on
 //! macOS wait for `/usr/bin/open`, which hands the page to LaunchServices;
 //! elsewhere start each launcher in a new session with null standard
@@ -167,9 +167,14 @@ mod tests {
         assert!(std::env::var_os("PROWLARR_API_KEY").is_none());
         assert!(std::env::var_os("PROWLARR_CONFIG_XML").is_none());
         let mask = SigSet::thread_get_mask().unwrap();
-        let blocked = [Signal::SIGINT, Signal::SIGTSTP]
-            .map(|signal| mask.contains(signal).to_string())
-            .join(" ");
+        let blocked = [
+            Signal::SIGINT,
+            Signal::SIGTSTP,
+            Signal::SIGTERM,
+            Signal::SIGHUP,
+        ]
+        .map(|signal| mask.contains(signal).to_string())
+        .join(" ");
         std::fs::write(path, blocked).unwrap();
     }
 
@@ -188,9 +193,11 @@ mod tests {
     fn launchers_get_the_given_mask() {
         let dir = tempfile::tempdir().unwrap();
         for (mask, want) in [
-            (SigSet::empty(), "false false"),
-            (SigSet::from(Signal::SIGINT), "true false"),
-            (SigSet::from(Signal::SIGTSTP), "false true"),
+            (SigSet::empty(), "false false false false"),
+            (SigSet::from(Signal::SIGINT), "true false false false"),
+            (SigSet::from(Signal::SIGTSTP), "false true false false"),
+            (SigSet::from(Signal::SIGTERM), "false false true false"),
+            (SigSet::from(Signal::SIGHUP), "false false false true"),
         ] {
             let report = dir.path().join("report");
             let _ = std::fs::remove_file(&report);

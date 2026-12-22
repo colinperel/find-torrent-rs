@@ -33,9 +33,9 @@ fn main() -> ExitCode {
 }
 
 /// Run `program` as the fullscreen trova program, which owns
-/// SIGTSTP and SIGINT while fullscreen. Called on the original thread
-/// before any other starts, as [`trova::tui::fullscreen::standalone`]
-/// requires.
+/// SIGTSTP, SIGINT, SIGTERM and SIGHUP while fullscreen. Called on the
+/// original thread before any other starts, as
+/// [`trova::tui::fullscreen::standalone`] requires.
 #[cfg(unix)]
 fn fullscreen<T>(program: impl FnOnce() -> T) -> T {
     use readline_ffi::signals::{is_ignored, is_pending};
