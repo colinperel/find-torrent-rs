@@ -347,6 +347,10 @@ impl App {
         self.workflows
             .review_airdates(status, self.results.rows.today())
     }
+    fn refresh_ownership(&mut self) {
+        self.workflows
+            .review_ownership(|r| self.results.rows.library_match(r));
+    }
     fn search_update(&mut self, update: SearchUpdate) -> bool {
         match update {
             SearchUpdate::Progressed => {
@@ -386,6 +390,7 @@ impl App {
             SearchUpdate::AirdatesLanded => {
                 self.next_derive = None;
                 self.derive(true);
+                self.refresh_ownership();
             }
         }
         true
@@ -420,6 +425,7 @@ impl App {
                 self.results.rows.library = Some(library);
                 self.results.rows.library_warnings = warnings;
                 self.derive(self.session.searching().is_some());
+                self.refresh_ownership();
             }
             Message::Background(Update::Probe(generation, result))
                 if generation == self.jobs.probe_generation =>

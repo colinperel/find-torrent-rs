@@ -204,7 +204,26 @@ async fn late_schedule_refines_visible_suspects_and_complete_library_packs() {
     );
     assert!(!before.contains("next S01E05"));
     recorded("held TVmaze", || fake.tvmaze_calls().len() == 1).await;
+    let position: usize = row(&before, "OWNEDPACK")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    driver.press_char('g');
+    for _ in 1..position {
+        driver.press(Down);
+    }
+    driver.press_char('d');
+    assert!(driver.paint().contains("checking air dates"));
     hold.release();
+    let review = visible(&mut driver, "y grab 1").await;
+    assert!(
+        review.contains("owned — VisionQuest") && review.contains("(complete)"),
+        "{review}"
+    );
+    driver.press(Esc);
+    assert!(fake.posts().is_empty());
     let after = landed(&mut driver, "2 owned").await;
     assert!(
         after.contains("3 suspect")

@@ -329,6 +329,12 @@ impl Workflows {
         }
     }
 
+    pub(super) fn review_ownership(&mut self, lookup: impl Fn(&Release) -> Option<String>) {
+        if let Some(Modal::ConfirmGrab(review)) = self.modals.top_mut() {
+            review.update_ownership(lookup);
+        }
+    }
+
     /// `d` while a batch runs: show its progress again.
     pub fn show_progress(&mut self) {
         self.grabs.show_progress(&mut self.modals);

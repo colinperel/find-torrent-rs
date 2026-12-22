@@ -44,7 +44,7 @@ fn fixture() -> (App, Arc<AtomicBool>, time::Date) {
     let releases = (0..20)
         .map(|i| {
             Release::from_payload(&serde_json::json!({
-                "title": format!("Fixture {i}"), "guid": format!("id-{i}"),
+                "title": format!("Fixture {i} (2001)"), "guid": format!("id-{i}"),
                 "protocol":"torrent", "indexerId":1, "seeders": 50-i,
             }))
             .unwrap()
@@ -58,6 +58,43 @@ fn fixture() -> (App, Arc<AtomicBool>, time::Date) {
     app.restored();
     assert_eq!(app.results.rows.len(), 20);
     (app, later, today)
+}
+
+#[tokio::test]
+async fn a_late_scan_invalidates_the_painted_review_if_the_pick_is_owned() {
+    use crate::library::{LibraryIndex, LibraryScan};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let (mut app, _, _) = fixture();
+    let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+    let press = |app: &mut App, key| {
+        app.event(Event::Key(KeyEvent::new(
+            KeyCode::Char(key),
+            KeyModifiers::NONE,
+        )))
+        .unwrap();
+    };
+    app.controls.focus_results(true);
+    app.paint(&mut terminal).unwrap();
+    let title = app.results.current().unwrap().release.title.clone();
+    press(&mut app, 'd');
+    app.paint(&mut terminal).unwrap();
+    assert!(terminal.backend().to_string().contains("y grab 1"));
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join(&title)).unwrap();
+    let scan = LibraryScan::new(LibraryIndex::scan(root.path()), None);
+    let update = Update::Scan(app.jobs.scan_generation, Arc::new(scan), vec![]);
+    assert!(app.apply(Message::Background(update)));
+    press(&mut app, 'y');
+    assert!(app.workflows.grabs().reports().is_empty());
+    app.paint(&mut terminal).unwrap();
+    assert!(
+        terminal
+            .backend()
+            .to_string()
+            .contains(&format!("owned — {title}"))
+    );
 }
 
 #[tokio::test]

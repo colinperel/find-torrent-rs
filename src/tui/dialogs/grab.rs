@@ -209,10 +209,27 @@ impl ConfirmGrab {
                 row.suspect = suspicion(&row.release, Some(schedule), today);
             }
         }
+        self.reset_review();
+        true
+    }
+
+    /// A library scan or a schedule for an owned pack can finish after
+    /// the dialog opens. Only a changed warning needs a new decision.
+    pub(super) fn update_ownership(
+        &mut self,
+        lookup: impl Fn(&crate::models::Release) -> Option<String>,
+    ) {
+        let matches: Vec<_> = self.send.iter().map(|row| lookup(&row.release)).collect();
+        if self.matches != matches {
+            self.matches = matches;
+            self.reset_review();
+        }
+    }
+
+    fn reset_review(&mut self) {
         self.review = Review::Hidden;
         self.focus = ConfirmFocus::Cancel;
         self.scroll = Scroll::default();
-        true
     }
 
     pub(super) fn into_plan(self) -> (Vec<ResultRow>, Vec<(ResultRow, ResultRow)>) {
