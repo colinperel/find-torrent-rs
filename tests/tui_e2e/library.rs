@@ -27,7 +27,7 @@ async fn search_renders_library_mark_and_local_filter_changes_do_not_refetch() {
 }
 
 #[tokio::test]
-async fn overlapping_rescans_keep_old_snapshot_until_latest_and_freeze_confirmation() {
+async fn overlapping_rescans_refresh_ownership_without_changing_the_grab_target() {
     let root = tempfile::tempdir().unwrap();
     make_library(root.path());
     let shows = root.path().join("TV Shows");
@@ -57,15 +57,25 @@ async fn overlapping_rescans_keep_old_snapshot_until_latest_and_freeze_confirmat
     driver.press_char('L');
     assert!(!driver.paint().contains("Flagged.Film"));
     driver.type_text("lgd");
-    let frozen = driver.paint();
-    assert!(frozen.contains("owned") && frozen.contains("Flagged Film (2012)"));
-    driver
+    let target = "Flagged.Film.2012.1080p.GOOD";
+    let before = driver.paint();
+    assert!(
+        before.contains(target) && before.contains("owned — Flagged Film (2012)"),
+        "{before}"
+    );
+    let after = driver
         .until("fresh scan applied while confirmation is open", |s| {
             !s.contains("library scanning") && !s.contains("keeping previous matches")
         })
         .await;
-    let after = driver.paint();
-    assert!(after.contains("owned") && after.contains("Flagged Film (2012)"));
+    assert!(
+        after.contains("Grab 1 release?") && after.contains(target),
+        "{after}"
+    );
+    assert!(
+        !after.contains("owned —") && !after.contains("Flagged Film (2012)"),
+        "{after}"
+    );
     driver.press(Esc);
     let stable = driver.settle(Duration::from_millis(150)).await;
     assert!(!row(&stable, "Flagged.Film").contains('◆'));
