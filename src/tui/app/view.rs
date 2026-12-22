@@ -494,6 +494,7 @@ impl App {
                 }
                 pickable
             }
+            HintAction::ClearSelection => cx.has_marks,
             HintAction::SelectAll => chrome.picks.can_select_all,
             // In compact grouped results the query row already advertises /.
             HintAction::FocusQuery

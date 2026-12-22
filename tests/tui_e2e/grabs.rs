@@ -103,6 +103,7 @@ async fn bulk_and_single_pick_skip_ungrabbable_rows_without_posting() {
         .size(150, 40)
         .build();
     landed(&mut driver, "3 of 5").await;
+    assert!(!driver.footer().contains("A clear picks"));
     driver.press_char('a');
     let picked = driver.paint();
     assert!(picked.contains("1 not grabbable skipped"));
